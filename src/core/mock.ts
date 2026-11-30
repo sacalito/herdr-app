@@ -47,6 +47,8 @@ class MockFeed implements ChatFeed {
   messages: ChatMessage[] = [];
   available = true;
   prompt: ChatPrompt | null = null;
+  /** true until the first read finished: here, a moment after the first subscriber */
+  loading = true;
   private subs = new Set<() => void>();
   private earlier: ChatMessage[][] = [];
 
@@ -59,8 +61,14 @@ class MockFeed implements ChatFeed {
 
   subscribe(cb: () => void) {
     this.subs.add(cb);
+    if (this.loading && !this.loadTimer)
+      this.loadTimer = setTimeout(() => {
+        this.loading = false;
+        for (const fn of this.subs) fn();
+      }, 450);
     return () => void this.subs.delete(cb);
   }
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
 
   emit() {
     this.messages = [...this.messages];

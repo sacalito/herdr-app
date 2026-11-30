@@ -92,6 +92,9 @@ export type ChatPrompt = {
 
 export interface ChatFeed {
   readonly messages: ChatMessage[];
+  /** true until the first read finished (transcript found and its last messages parsed, or known missing):
+   *  the UI shows a loader, never "no chat", while this is true */
+  readonly loading: boolean;
   /** false when there is no transcript (not Claude Code / Codex, or not found yet) */
   readonly available: boolean;
   readonly prompt: ChatPrompt | null;

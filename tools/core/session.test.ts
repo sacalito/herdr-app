@@ -67,6 +67,18 @@ describe("session", () => {
     // the hub's own core has no spaces: hidden; the remote machine is listed
     expect(s.world.machines).toEqual([{ name: "server-1", connected: true }]);
 
+    // chat(): one shared feed per address; a view's close() drops only its own subscriptions
+    const v1 = s.chat("t1");
+    const v2 = s.chat("t1");
+    const feeds = (s as any).feeds as Map<string, { watched: boolean; loading: boolean }>;
+    expect(feeds.size).toBe(1);
+    v1.subscribe(() => {});
+    v2.subscribe(() => {});
+    v1.close();
+    expect(feeds.get("t1")!.watched).toBe(true);
+    v2.close();
+    expect(feeds.get("t1")!.watched).toBe(false);
+
     lines[0]!.drop("network down");
     await until(() => s.state.kind === "reconnecting");
     expect(s.state).toMatchObject({ kind: "reconnecting", reason: "network down", attempt: 1 });

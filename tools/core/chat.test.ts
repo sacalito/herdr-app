@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AgentChat } from "../../src/core/chat";
+import { AgentChat, Limiter } from "../../src/core/chat";
 import type { HcTerminal } from "../../src/core/world-builder";
 import { base64Encode, concat, utf8Decode, utf8Encode } from "../../src/core/bytes";
 import { toLines, turn } from "./fixtures/claude";
@@ -18,13 +18,9 @@ function fakeMachine() {
       expect(p.on).toBe("srv");
       const [, , script, , ...args] = p.argv as string[];
       if (script!.includes(".claude/sessions")) {
-        calls.push("session");
-        return args.includes("4242") ? ok(JSON.stringify({ pid: 4242, sessionId: "abc-123", cwd: "/home/user/my.app" })) : { code: 3, stdout: "", stderr: "" };
-      }
-      if (script!.includes(".claude/projects")) {
+        // one exec: session file of the first pid that has one -> transcript path + size
         calls.push("find");
-        expect(args).toEqual(["-home-user-my-app", "abc-123"]);
-        return ok(`/home/user/.claude/projects/-home-user-my-app/abc-123.jsonl\n${file.length}\n`);
+        return args.includes("4242") ? ok(`/home/user/.claude/projects/-home-user-my-app/abc-123.jsonl\n${file.length}\n`) : { code: 3, stdout: "", stderr: "" };
       }
       const from = Number(script!.startsWith("wc") ? args[1] : args[1]) - 1;
       const len = Number(args[2]);
@@ -63,9 +59,16 @@ describe("AgentChat (Claude Code)", () => {
     m.append(toLines(all));
     let term: HcTerminal = { address: "srv/t3", cwd: "/home/user/my.app", state: "running", pid: 100, foreground: { name: "claude", pid: 4242, cwd: "/home/user/my.app" }, status: { app: "claude-code", state: "working" } };
     const feed = new AgentChat("srv/t3", { hc: () => m.hc as any, terminal: () => term });
+    expect([feed.loading, feed.available]).toEqual([true, false]);
     let fired = 0;
-    feed.subscribe(() => fired++);
-    await until(() => feed.messages.length >= 200);
+    let sawNoChatWhileLoaded = false;
+    feed.subscribe(() => {
+      fired++;
+      if (!feed.loading && !feed.available) sawNoChatWhileLoaded = true;
+    });
+    await until(() => !feed.loading);
+    expect(feed.messages.length).toBeGreaterThanOrEqual(200);
+    expect(sawNoChatWhileLoaded).toBe(false);
     expect(feed.available).toBe(true);
     // 3 messages per turn (prompt, thinking + tool call, answer)
     const last = feed.messages.at(-1)!;
@@ -135,12 +138,50 @@ describe("AgentChat (Claude Code)", () => {
     feed.close();
   }, 20000);
 
+  test("unwatched feeds keep the newest 300 messages; a watcher pages back again", async () => {
+    const m = fakeMachine();
+    const all: unknown[] = [];
+    for (let i = 1; i <= 1000; i++) all.push(...turn(i, " " + "y".repeat(500)));
+    m.append(toLines(all));
+    const term: HcTerminal = { address: "srv/t5", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const feed = new AgentChat("srv/t5", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading);
+    expect(feed.messages.length).toBe(300);
+    expect((feed.messages.at(-1)!.blocks[0] as any).text).toBe("answer 1000");
+    const off = feed.subscribe(() => {});
+    while (await feed.loadEarlier());
+    expect(feed.messages.length).toBe(3000);
+    expect(new Set(feed.messages.map((x) => x.id)).size).toBe(3000);
+    expect((feed.messages[0]!.blocks[0] as any).text.startsWith("question 1 ")).toBe(true);
+    expect(feed.messages.flatMap((x) => x.blocks).filter((b) => b.kind === "tool" && !b.result).length).toBeLessThanOrEqual(1);
+    off(); // the last watcher leaves: back to 300
+    expect(feed.messages.length).toBe(300);
+    feed.close();
+  }, 20000);
+
+  test("limiter: at most 3 at a time, a watched feed's call first", async () => {
+    const l = new Limiter(3);
+    let running = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const job = (name: string) => async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      order.push(name);
+      running--;
+    };
+    await Promise.all([...["a", "b", "c", "d", "e"].map((n) => l.run(job(n))), l.run(job("urgent"), true)]);
+    expect(peak).toBe(3);
+    expect(order.indexOf("urgent")).toBe(3);
+  });
+
   test("no transcript: not available", async () => {
     const m = fakeMachine();
     const term: HcTerminal = { address: "srv/t4", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 999, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
     const feed = new AgentChat("srv/t4", { hc: () => m.hc as any, terminal: () => term });
-    await until(() => m.calls.includes("session"));
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => m.calls.includes("find"));
+    await until(() => !feed.loading);
     expect(feed.available).toBe(false);
     expect(feed.messages).toEqual([]);
     feed.close();

@@ -10,16 +10,21 @@
 //   terminal's folder, else the newest with a user message, else the newest. Two codex processes on
 //   one machine can be mixed up, and an empty /new session shows the previous one.
 // Reading: the last ~200 messages first (backwards in 1 MB pieces), then only the new bytes
-// (`tail -c +N`), every second while the agent works, every 3 s otherwise. loadEarlier() goes back
-// a page at a time. A new session in the same terminal (/clear, a restart) starts the feed over.
+// (`tail -c +N`). Watched (the UI subscribed): every second while the agent works, every 3 s
+// otherwise. Unwatched (preloaded): every 8 s while it works, else only when its terminal changed
+// (status, turn, title) or every 3 min, keeping the newest 300 messages. loadEarlier() goes back a
+// page at a time. A new session in the same terminal (/clear, a restart) starts the feed over.
+// The blocked question is read from the screen only for watched or blocked agents.
 import type { ChatFeed, ChatMessage, ChatPrompt } from "./contract";
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
-import { Transcript, claudeProjectDir, parseLines } from "./transcript";
+import { Transcript, parseLines } from "./transcript";
 import { parsePrompt } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 
 export const FIRST_MESSAGES = 200;
+/** an unwatched feed keeps only the newest messages (loadEarlier pages back again when watched) */
+export const KEEP_MESSAGES = 300;
 const PAGE_MESSAGES = 100;
 /** bytes per read (hc exec output is capped at 8 MB) */
 const CHUNK = 1024 * 1024;
@@ -27,35 +32,71 @@ const CHUNK = 1024 * 1024;
 const MAX_LINE = 16 * 1024 * 1024;
 const MAX_FIRST_READ = 12 * 1024 * 1024;
 const MAX_PAGE_READ = 24 * 1024 * 1024;
-const FAST_MS = 1_000;
-const SLOW_MS = 3_000;
+/** watched (the UI subscribed): working / blocked agents, others */
+const WATCHED_FAST_MS = 1_000;
+const WATCHED_MS = 3_000;
+/** unwatched: working agents; blocked; idle / done ones are read only when their terminal changed */
+const BG_WORKING_MS = 8_000;
+const BG_BLOCKED_MS = 10_000;
+const BG_IDLE_MS = 20_000;
+/** an unwatched idle agent whose terminal did not change is still read this often */
+const BG_SAFETY_MS = 180_000;
+/** the transcript is located again every this many reads (a /clear starts a new file) */
 const RESOLVE_EVERY = 10;
+
+/** Runs hc calls at most `max` at a time; urgent ones (a watched feed) jump the queue. */
+export class Limiter {
+  private running = 0;
+  private queue: { fn: () => void; urgent: boolean }[] = [];
+  /** calls started, for measuring */
+  started = 0;
+  constructor(readonly max = 3) {}
+  run<T>(fn: () => Promise<T>, urgent = false): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const go = () => {
+        this.running++;
+        this.started++;
+        fn()
+          .then(resolve, reject)
+          .finally(() => {
+            this.running--;
+            this.queue.shift()?.fn();
+          });
+      };
+      if (this.running < this.max) go();
+      else if (urgent) {
+        const i = this.queue.findIndex((q) => !q.urgent);
+        this.queue.splice(i < 0 ? this.queue.length : i, 0, { fn: go, urgent });
+      } else this.queue.push({ fn: go, urgent });
+    });
+  }
+}
 
 export type ChatDeps = {
   /** the live connection, null while reconnecting */
   hc: () => HcClient | null;
   /** the terminal as the last terminal.list saw it */
   terminal: (address: string) => HcTerminal | undefined;
+  /** shared by every feed of a session (default: no limit) */
+  limiter?: Limiter;
 };
 
 type Found = { format: "claude" | "codex"; path: string; size: number };
 
 const on = (m: string | null) => (m ? { on: m } : {});
 
-async function exec(hc: HcClient, m: string | null, argv: string[], timeout = 20): Promise<{ code: number | null; out: Uint8Array; err: string }> {
-  const r = await hc.call("machine.exec", { argv, ...on(m), timeout }, { timeoutMs: (timeout + 10) * 1000 });
-  return { code: r.code ?? null, out: base64Decode(r.stdout ?? ""), err: b64text(r.stderr) };
-}
-
-const CLAUDE_SESSION = `for p in "$@"; do f="$HOME/.claude/sessions/$p.json"; [ -f "$f" ] && { cat "$f"; exit 0; }; done; exit 3`;
-const CLAUDE_FIND = `f="$HOME/.claude/projects/$1/$2.jsonl"
-[ -f "$f" ] || f=$(ls -t "$HOME"/.claude/projects/*/"$2".jsonl 2>/dev/null | head -n 1)
-[ -n "$f" ] && [ -f "$f" ] || exit 3
-printf '%s\\n' "$f"; wc -c < "$f"`;
-const CODEX_FIND = `cwd="$1"; shift
+/** One exec: the Claude session file of the first pid that has one -> its transcript path + size. */
+const CLAUDE_FIND = String.raw`s=""; for p in "$@"; do [ -f "$HOME/.claude/sessions/$p.json" ] && { s="$HOME/.claude/sessions/$p.json"; break; }; done
+[ -n "$s" ] || exit 3
+sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1)
+[ -n "$sid" ] || exit 3
+f=$(ls -t "$HOME"/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
+[ -n "$f" ] || exit 3
+printf '%s\n' "$f"; wc -c < "$f"`;
+const CODEX_FIND = String.raw`cwd="$1"; shift
 for p in "$@"; do for c in "$p" $(pgrep -P "$p" 2>/dev/null); do
   for fd in /proc/"$c"/fd/*; do l=$(readlink "$fd" 2>/dev/null) || continue
-    case "$l" in */rollout-*.jsonl) printf '%s\\n' "$l"; wc -c < "$l"; exit 0;; esac
+    case "$l" in */rollout-*.jsonl) printf '%s\n' "$l"; wc -c < "$l"; exit 0;; esac
   done
 done; done
 d="$HOME/.codex/sessions"; [ -d "$d" ] || exit 3
@@ -67,11 +108,11 @@ best=""; talk=""
 for f in $(ls -t $list); do
   grep -q '"role":"user"' "$f" || continue
   [ -n "$talk" ] || talk="$f"
-  head -n 1 "$f" | grep -qF "\\"cwd\\":\\"$cwd\\"" && { best="$f"; break; }
+  head -n 1 "$f" | grep -qF "\"cwd\":\"$cwd\"" && { best="$f"; break; }
 done
 [ -n "$best" ] || best="$talk"
 [ -n "$best" ] || best=$(ls -t $list | head -n 1)
-printf '%s\\n' "$best"; wc -c < "$best"`;
+printf '%s\n' "$best"; wc -c < "$best"`;
 const READ_RANGE = `tail -c +"$2" "$1" | head -c "$3"`;
 const READ_NEW = `wc -c < "$1" && tail -c +"$2" "$1" | head -c "$3"`;
 
@@ -79,9 +120,17 @@ function snapshot(m: ChatMessage): ChatMessage {
   return { ...m, blocks: m.blocks.map((b) => (b.kind === "tool" ? { ...b, result: b.result && { ...b.result } } : b)) };
 }
 
+/** What changes in a terminal when its agent writes to its transcript. */
+const signature = (t: HcTerminal | undefined) => (t ? [t.status?.state, t.status_ms, t.turn, t.foreground?.pid, t.title].join("|") : "");
+
+/**
+ * One agent's chat. A session keeps one per agent (preloaded, shared by every view of it): it reads
+ * fast while someone is subscribed, slowly otherwise, and is disposed when the terminal goes away.
+ */
 export class AgentChat implements ChatFeed {
   messages: ChatMessage[] = [];
   available = false;
+  loading = true;
   prompt: ChatPrompt | null = null;
 
   private listeners = new Set<() => void>();
@@ -104,6 +153,10 @@ export class AgentChat implements ChatFeed {
   private busy = false;
   private closed = false;
   private polls = 0;
+  private failures = 0;
+  /** the terminal's signature at the last read, and when that was */
+  private readSig = "";
+  private readAt = 0;
   /** bumped on every start-over, so late answers of the old file are dropped */
   private gen = 0;
   private earlier: Promise<boolean> | null = null;
@@ -123,13 +176,26 @@ export class AgentChat implements ChatFeed {
     this.schedule(0);
   }
 
+  /** someone (the UI) is looking: read fast, keep paged-back history */
+  get watched() {
+    return this.listeners.size > 0;
+  }
+
+  get disposed() {
+    return this.closed;
+  }
+
   subscribe(cb: () => void) {
+    const first = !this.listeners.size;
     this.listeners.add(cb);
+    if (first) this.poke();
     return () => {
       this.listeners.delete(cb);
+      if (!this.listeners.size) this.trim();
     };
   }
 
+  /** Stops reading for good (the session calls it when the terminal is gone). */
   close() {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
@@ -137,9 +203,15 @@ export class AgentChat implements ChatFeed {
     this.listeners.clear();
   }
 
-  /** Something changed (a world update): look now instead of at the next tick. */
+  /** Look now instead of at the next tick. */
   poke() {
     if (!this.closed && !this.busy) this.schedule(0);
+  }
+
+  /** A world update: read soon when this agent's terminal changed (cheap when it did not). */
+  onWorld() {
+    if (this.closed || this.busy) return;
+    if (signature(this.deps.terminal(this.address)) !== this.readSig) this.schedule(this.watched ? 0 : 300);
   }
 
   async loadEarlier(): Promise<boolean> {
@@ -161,16 +233,37 @@ export class AgentChat implements ChatFeed {
     return machineOf(this.address);
   }
 
+  /** hc calls of this feed: through the session's limiter, a watched feed first. */
+  private async exec(hc: HcClient, argv: string[], timeout = 20): Promise<{ code: number | null; out: Uint8Array; err: string }> {
+    const call = () => hc.call("machine.exec", { argv, ...on(this.machine()), timeout }, { timeoutMs: (timeout + 10) * 1000 });
+    const r = this.deps.limiter ? await this.deps.limiter.run(call, this.watched) : await call();
+    return { code: r.code ?? null, out: base64Decode(r.stdout ?? ""), err: b64text(r.stderr) };
+  }
+
+  /** Unwatched: drop all but the newest KEEP_MESSAGES (reading back starts again from there). */
+  private trim() {
+    if (this.watched || !this.transcript) return;
+    const at = this.transcript.trimTo(KEEP_MESSAGES);
+    if (at === null) return;
+    this.low = at;
+    this.head = new Uint8Array(0);
+    this.skipHead = false;
+    this.emit();
+  }
+
   private emit() {
     if (this.transcript) {
       const changed = this.transcript.takeChanged();
+      const live = new Set<string>();
       const next = this.transcript.messages.map((m) => {
+        live.add(m.id);
         const old = this.cache.get(m.id);
         if (old && !changed.has(m.id)) return old;
         const s = snapshot(m);
         this.cache.set(m.id, s);
         return s;
       });
+      if (this.cache.size > next.length) for (const id of this.cache.keys()) if (!live.has(id)) this.cache.delete(id);
       this.messages = next;
     } else {
       this.messages = [];
@@ -185,24 +278,44 @@ export class AgentChat implements ChatFeed {
     this.timer = setTimeout(() => this.tick(), ms);
   }
 
+  private interval(st: string | undefined): number {
+    if (this.watched) return st === "working" || st === "blocked" ? WATCHED_FAST_MS : WATCHED_MS;
+    return st === "working" ? BG_WORKING_MS : st === "blocked" ? BG_BLOCKED_MS : BG_IDLE_MS;
+  }
+
   private async tick() {
     this.timer = null;
     if (this.closed || this.busy) return;
-    this.busy = true;
     const t = this.deps.terminal(this.address);
     const st = t ? statusOf(t) : undefined;
+    const sig = signature(t);
+    // an unwatched quiet agent whose terminal did not change has written nothing new
+    const quiet = !this.watched && st !== "working" && st !== "blocked" && !this.loading && sig === this.readSig && Date.now() - this.readAt < BG_SAFETY_MS;
+    if (quiet) return this.schedule(this.interval(st));
+    this.busy = true;
+    let done = false;
     try {
       const hc = this.deps.hc();
-      if (hc?.alive && t)
+      if (hc?.alive && t) {
         await this.serial(async () => {
           await this.follow(hc, t);
-          await this.checkPrompt(hc, t, st === "blocked");
+          if (this.watched || st === "blocked" || this.prompt) await this.checkPrompt(hc, t, st === "blocked");
         });
+        this.readSig = sig;
+        this.readAt = Date.now();
+        done = true;
+      }
     } catch {
       // a failed read is tried again next tick
     } finally {
       this.busy = false;
-      this.schedule(st === "working" || st === "blocked" ? FAST_MS : SLOW_MS);
+      // the first answer (or three failed tries) ends `loading`
+      if (this.loading && (done || ++this.failures >= 3)) {
+        this.loading = false;
+        this.emit();
+      }
+      if (!this.watched) this.trim();
+      this.schedule(this.interval(st));
     }
   }
 
@@ -220,8 +333,9 @@ export class AgentChat implements ChatFeed {
         return;
       }
       if (!this.found || found.path !== this.found.path || found.size < this.next) {
-        this.reset(found);
-        await this.loadTail(hc, this.gen);
+        const gen = this.reset(found);
+        await this.loadTail(hc, gen);
+        // `loading` ends with the first messages, not before (tick clears it right after)
         this.emit();
         return;
       }
@@ -229,7 +343,7 @@ export class AgentChat implements ChatFeed {
     if (await this.readNew(hc, this.gen)) this.emit();
   }
 
-  private reset(found: Found | null) {
+  private reset(found: Found | null): number {
     this.gen++;
     this.found = found;
     this.transcript = found ? new Transcript(found.format) : null;
@@ -239,36 +353,27 @@ export class AgentChat implements ChatFeed {
     this.head = new Uint8Array(0);
     this.tail = new Uint8Array(0);
     this.skipHead = this.skipTail = false;
+    return this.gen;
   }
 
   /** Where this terminal's transcript is, or null (not an agent we read, or not written yet). */
   private async locate(hc: HcClient, t: HcTerminal, pids: number[]): Promise<Found | null> {
     const prog = programOf(t)?.key;
-    const m = this.machine();
     if (prog === "claude") {
       if (!pids.length) return null;
-      const s = await exec(hc, m, ["sh", "-c", CLAUDE_SESSION, "sh", ...pids.map(String)]);
-      if (s.code !== 0) return null;
-      let session: { sessionId?: string; cwd?: string };
-      try {
-        session = JSON.parse(utf8Decode(s.out));
-      } catch {
-        return null;
-      }
-      if (!session.sessionId || !/^[\w-]+$/.test(session.sessionId)) return null;
-      const f = await exec(hc, m, ["sh", "-c", CLAUDE_FIND, "sh", claudeProjectDir(session.cwd ?? ""), session.sessionId]);
+      const f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", ...pids.map(String)]);
       return f.code === 0 ? foundOf("claude", f.out) : null;
     }
     if (prog === "codex") {
       const cwd = t.foreground?.cwd ?? t.cwd;
-      const f = await exec(hc, m, ["sh", "-c", CODEX_FIND, "sh", cwd, ...pids.map(String)]);
+      const f = await this.exec(hc, ["sh", "-c", CODEX_FIND, "sh", cwd, ...pids.map(String)]);
       return f.code === 0 ? foundOf("codex", f.out) : null;
     }
     return null;
   }
 
   private async readRange(hc: HcClient, from: number, length: number): Promise<Uint8Array> {
-    const r = await exec(hc, this.machine(), ["sh", "-c", READ_RANGE, "sh", this.found!.path, String(from + 1), String(length)], 60);
+    const r = await this.exec(hc, ["sh", "-c", READ_RANGE, "sh", this.found!.path, String(from + 1), String(length)], 60);
     if (r.code !== 0) throw new Error(r.err || "read failed");
     return r.out;
   }
@@ -355,7 +460,7 @@ export class AgentChat implements ChatFeed {
   private async readNew(hc: HcClient, gen: number): Promise<boolean> {
     let any = false;
     for (let round = 0; round < 8; round++) {
-      const r = await exec(hc, this.machine(), ["sh", "-c", READ_NEW, "sh", this.found!.path, String(this.next + 1), String(CHUNK * 4)], 60);
+      const r = await this.exec(hc, ["sh", "-c", READ_NEW, "sh", this.found!.path, String(this.next + 1), String(CHUNK * 4)], 60);
       if (gen !== this.gen) return false;
       if (r.code !== 0) {
         this.found = null; // gone: locate again next tick
@@ -401,7 +506,8 @@ export class AgentChat implements ChatFeed {
   private async checkPrompt(hc: HcClient, t: HcTerminal, blocked: boolean) {
     let next: ChatPrompt | null = null;
     if (blocked) {
-      const r = await hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
+      const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
+      const r = this.deps.limiter ? await this.deps.limiter.run(read, this.watched) : await read();
       next = parsePrompt(r.text ?? "", t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
     }
     if (JSON.stringify(next) !== JSON.stringify(this.prompt)) {

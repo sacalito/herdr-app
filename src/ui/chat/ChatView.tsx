@@ -3,9 +3,9 @@
 // you back); older messages load when you reach the top; a blocked agent's question sits above the message box.
 import { ArrowDown, MessagesSquare, SquareTerminal } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { FlatList, Platform, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
+import { FlatList, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Agent, ChatFeed, ChatMessage, HerdrSession } from "../../core/contract";
 import { Spinner } from "../bits";
@@ -34,6 +34,10 @@ const useStyles = themed((t) => ({
   emptyText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 22, textAlign: "center" },
   top: { alignItems: "center", paddingVertical: 16 },
   topText: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.5 },
+  skel: { flex: 1, justifyContent: "flex-end", paddingHorizontal: 16, paddingBottom: 22 },
+  skelBubble: { alignSelf: "flex-end", height: 44, borderRadius: 21, borderBottomRightRadius: 7, backgroundColor: t.colors.raised },
+  skelLine: { height: 13, borderRadius: 7, backgroundColor: t.colors.hover },
+  skelTool: { height: 44, borderRadius: 14, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border },
   divider: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: 12, marginBottom: 14 },
 }));
 
@@ -45,7 +49,7 @@ function useFeed(feed: ChatFeed) {
     () => version.current,
     () => 0,
   );
-  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /** Three dots breathing while the agent works. */
@@ -74,7 +78,7 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const feed = useMemo(() => session.chat(address), [session, address]);
-  const { messages, prompt, available } = useFeed(feed);
+  const { messages, prompt, available, loading } = useFeed(feed);
   const now = useNow();
   const list = useRef<FlatList<ChatMessage>>(null);
   const [away, setAway] = useState(false);
@@ -122,7 +126,18 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
 
   const working = agent?.status === "working";
 
-  if (!available) {
+  // The keyboard: this view's bottom edge is the bottom of the screen, so padding it by the keyboard's height
+  // puts the message box right on top of the keyboard and makes the list shorter (the newest message stays in
+  // view: the list is inverted). Nothing is moved or laid over the header, so its buttons keep working.
+  // (KeyboardAvoidingView is not used: it measures from its own top, which sits under the header here, and its
+  // "translate" mode slides the whole view up over the header.)
+  const keyboard = useReanimatedKeyboardAnimation();
+  const restInset = Math.max(insets.bottom, 10);
+  const lift = useAnimatedStyle(() => ({ paddingBottom: Math.max(0, -keyboard.height.value) }));
+  // with the keyboard up there is no home indicator to clear: the box sits 8 px above the keys
+  const dockInset = useAnimatedStyle(() => ({ paddingBottom: interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
+
+  if (!available && !loading) {
     return (
       <View style={s.empty}>
         <View style={s.emptyIcon}>
@@ -138,7 +153,9 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
   const body = (
     <>
       <View style={{ flex: 1 }}>
-        {messages.length === 0 ? (
+        {loading && messages.length === 0 ? (
+          <Skeleton />
+        ) : messages.length === 0 ? (
           <View style={s.empty}>
             <View style={s.emptyIcon}>
               <MessagesSquare size={28} color={t.colors.muted} />
@@ -192,19 +209,37 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
           </Animated.View>
         )}
       </View>
-      <View style={[s.dock, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+      <Animated.View style={[s.dock, dockInset]}>
         <View style={[s.item, { gap: 8 }]}>
           {prompt && <PromptCard key={prompt.question} prompt={prompt} onPick={(keys) => session.keys(address, keys).catch((e) => toast(`Answer: ${e instanceof Error ? e.message : String(e)}`))} />}
           <Composer session={session} address={address} working={working} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
         </View>
-      </View>
+      </Animated.View>
     </>
   );
 
-  if (Platform.OS === "web") return <View style={{ flex: 1 }}>{body}</View>;
+  return <Animated.View style={[{ flex: 1 }, lift]}>{body}</Animated.View>;
+}
+
+/** The chat while its first read is on the way: grey bubbles breathing where messages will be. */
+function Skeleton() {
+  const s = useStyles();
+  const pulse = useSharedValue(0.45);
+  useEffect(() => {
+    pulse.value = withRepeat(withSequence(withTiming(1, { duration: 750 }), withTiming(0.45, { duration: 750 })), -1);
+  }, [pulse]);
+  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  const line = (w: `${number}%`, key: number) => <View key={key} style={[s.skelLine, { width: w }]} />;
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior="translate-with-padding">
-      {body}
-    </KeyboardAvoidingView>
+    <Animated.View style={[s.skel, style]} accessibilityLabel="Loading the conversation">
+      <View style={[s.item, { gap: 22 }]}>
+        <View style={[s.skelBubble, { width: "62%" }]} />
+        <View style={{ gap: 10 }}>{[line("92%", 0), line("84%", 1), line("56%", 2)]}</View>
+        <View style={s.skelTool} />
+        <View style={{ gap: 10 }}>{[line("88%", 3), line("70%", 4)]}</View>
+        <View style={[s.skelBubble, { width: "44%" }]} />
+        <View style={{ gap: 10 }}>{[line("80%", 5), line("38%", 6)]}</View>
+      </View>
+    </Animated.View>
   );
 }

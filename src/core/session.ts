@@ -23,7 +23,7 @@ import type {
 import { HcClient, HcError, type Channel } from "./hc";
 import { WorldBuilder, EMPTY_WORLD } from "./world-builder";
 import { runLayout } from "./layout";
-import { AgentChat } from "./chat";
+import { AgentChat, Limiter } from "./chat";
 import { base64Encode, utf8Encode } from "./bytes";
 import * as files from "./files";
 
@@ -51,7 +51,10 @@ class Session implements HerdrSession, SessionExtras {
   private hc: HcClient | null = null;
   private builder: WorldBuilder;
   private listeners = new Set<() => void>();
-  private feeds = new Set<AgentChat>();
+  /** one shared chat per agent address, preloaded in the background */
+  private feeds = new Map<string, AgentChat>();
+  /** every feed's hc calls, at most 3 at a time */
+  readonly limiter = new Limiter(3);
   private attempt = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private ended = false;
@@ -61,9 +64,9 @@ class Session implements HerdrSession, SessionExtras {
     private secrets: ProfileSecrets,
     private connectFn: Connect,
   ) {
-    this.builder = new WorldBuilder(() => {
+    this.builder = new WorldBuilder((w) => {
+      if (w.connected) this.syncFeeds(w);
       this.emit();
-      for (const f of this.feeds) f.poke();
     });
     this.dial();
   }
@@ -160,18 +163,39 @@ class Session implements HerdrSession, SessionExtras {
     this.builder.soon();
   }
 
+  /** The shared feed of an address (made when missing). close() on what this returns only drops its own subscriptions. */
   chat(address: string): ChatFeed {
-    const feed = new AgentChat(address, {
-      hc: () => (this.hc?.alive ? this.hc : null),
-      terminal: (a) => this.builder.terminal(a),
-    });
-    this.feeds.add(feed);
-    const close = feed.close.bind(feed);
-    feed.close = () => {
-      this.feeds.delete(feed);
-      close();
-    };
-    return feed;
+    return new FeedView(this.feed(address));
+  }
+
+  private feed(address: string): AgentChat {
+    let f = this.feeds.get(address);
+    if (!f || f.disposed) {
+      f = new AgentChat(address, {
+        hc: () => (this.hc?.alive ? this.hc : null),
+        terminal: (a) => this.builder.terminal(a),
+        limiter: this.limiter,
+      });
+      this.feeds.set(address, f);
+    }
+    return f;
+  }
+
+  /**
+   * After every world refresh: a feed for every agent (new ones preloaded, blocked / working /
+   * newest first: the limiter runs them in that order), feeds of gone terminals disposed, and
+   * every feed told, so the ones whose terminal changed read soon.
+   */
+  private syncFeeds(w: World) {
+    for (const [a, f] of this.feeds)
+      if (!this.builder.terminal(a)) {
+        f.close();
+        this.feeds.delete(a);
+      }
+    const rank = { blocked: 0, working: 1, done: 2, idle: 3 } as const;
+    const agents = [...w.agents].sort((x, y) => rank[x.status] - rank[y.status] || y.since - x.since);
+    for (const a of agents) if (a.program.key === "claude" || a.program.key === "codex") this.feed(a.address);
+    for (const f of this.feeds.values()) f.onWorld();
   }
 
   async send(address: string, text: string): Promise<void> {
@@ -298,12 +322,46 @@ class Session implements HerdrSession, SessionExtras {
     if (this.ended) return;
     this.ended = true;
     if (this.retry) clearTimeout(this.retry);
-    for (const f of [...this.feeds]) f.close();
+    for (const f of this.feeds.values()) f.close();
+    this.feeds.clear();
     this.builder.stop();
     const hc = this.hc;
     this.hc = null;
     hc?.close();
     this.setState({ kind: "closed" });
     this.listeners.clear();
+  }
+}
+
+/** What chat() hands out: the shared feed, with this view's own subscriptions (close() drops only those). */
+class FeedView implements ChatFeed {
+  private subs = new Set<() => void>();
+  constructor(private feed: AgentChat) {}
+  get messages() {
+    return this.feed.messages;
+  }
+  get loading() {
+    return this.feed.loading;
+  }
+  get available() {
+    return this.feed.available;
+  }
+  get prompt() {
+    return this.feed.prompt;
+  }
+  subscribe(cb: () => void) {
+    const off = this.feed.subscribe(cb);
+    this.subs.add(off);
+    return () => {
+      off();
+      this.subs.delete(off);
+    };
+  }
+  loadEarlier() {
+    return this.feed.loadEarlier();
+  }
+  close() {
+    for (const off of this.subs) off();
+    this.subs.clear();
   }
 }

@@ -154,8 +154,29 @@ export class Transcript {
   private tools = new Map<string, ToolBlock>();
   private orphans = new Map<string, ToolResult>();
   private changed = new Set<string>();
+  /** byte offset of each message's first line (trimTo moves the read start there) */
+  private firstAt = new Map<string, number>();
+  private curAt = 0;
 
   constructor(readonly format: "claude" | "codex") {}
+
+  /**
+   * Keeps the newest `keep` messages and forgets the rest. Returns the byte offset of the first kept
+   * message's first line (where reading back must start again), or null when nothing was dropped.
+   */
+  trimTo(keep: number): number | null {
+    if (this.messages.length <= keep) return null;
+    const drop = this.messages.slice(0, this.messages.length - keep);
+    this.messages = this.messages.slice(-keep);
+    for (const m of drop) {
+      this.byId.delete(m.id);
+      this.firstAt.delete(m.id);
+      this.changed.delete(m.id);
+      for (const b of m.blocks) if (b.kind === "tool") this.tools.delete(b.id);
+    }
+    this.orphans.clear();
+    return this.firstAt.get(this.messages[0]!.id) ?? null;
+  }
 
   takeChanged(): Set<string> {
     const c = this.changed;
@@ -189,12 +210,14 @@ export class Transcript {
       if (last && last.role === role) m = last;
     }
     if (m) {
+      if (front) this.firstAt.set(m.id, Math.min(this.firstAt.get(m.id) ?? this.curAt, this.curAt));
       m.blocks = front ? [...blocks, ...m.blocks] : [...m.blocks, ...blocks];
       this.touch(m);
       return;
     }
     m = { id, role, time: t, blocks };
     this.byId.set(id, m);
+    this.firstAt.set(id, this.curAt);
     out.push(m);
     this.touch(m);
   }
@@ -219,6 +242,7 @@ export class Transcript {
   }
 
   private take(e: Entry, out: ChatMessage[], older = false) {
+    this.curAt = e.at;
     if (this.format === "claude") this.claude(e, out, older);
     else this.codex(e, out);
   }
