@@ -133,7 +133,25 @@ export type LayoutCommand =
   | { command: "tab.close"; args: { id: string } }
   | { command: "space.rename"; args: { id: string; name: string } }
   | { command: "tab.rename"; args: { id: string; name: string } }
-  | { command: "agent.unread"; args: { terminal: string } };
+  | { command: "agent.unread"; args: { terminal: string } }
+  | { command: "space.move"; args: { id: string; to: number } }
+  | { command: "tab.move"; args: { id: string; to: number } }
+  | { command: "pane.swap"; args: { pane: string; target: string } };
+
+/** One row of a folder listing (herdr-web server/files.ts). */
+export type FileEntry = {
+  name: string;
+  /** absolute path on its machine */
+  path: string;
+  dir: boolean;
+  size: number;
+  /** ms epoch */
+  mtime: number;
+  link?: boolean;
+};
+
+/** A machine's load (herdr-web /api/load): percent 0-100, disk = the fullest /dev/* filesystem. */
+export type MachineLoad = { cpu: number; mem: number; disk: number };
 
 export interface HerdrSession {
   readonly state: SessionState;
@@ -159,6 +177,21 @@ export interface HerdrSession {
   machineAdd(target: string, name?: string): Promise<void>;
   machineRename(name: string, to: string): Promise<void>;
   machineRemove(name: string): Promise<void>;
+  /** the hub's own ssh public key, to authorize on a machine before machineAdd */
+  hubPublicKey(): Promise<string>;
+  /** machine = null: the hub itself */
+  machineLoad(machine: string | null): Promise<MachineLoad>;
+
+  // Files on a machine (herdr-web files panel). Big files go in pieces: read/write with offset.
+  ls(machine: string | null, path: string): Promise<FileEntry[]>;
+  readFile(machine: string | null, path: string, opts?: { offset?: number; length?: number }): Promise<Uint8Array>;
+  fileSize(machine: string | null, path: string): Promise<number>;
+  /** into a folder; never overwrites (name-2.ext on a clash); resolves the final path. onProgress = bytes sent */
+  upload(machine: string | null, dir: string, name: string, bytes: Uint8Array, onProgress?: (sent: number) => void): Promise<string>;
+  /** asks nothing: the UI asks first. Refuses "/" and top-level folders */
+  remove(machine: string | null, path: string): Promise<void>;
+  /** zips a folder on its machine; resolves the zip's path (then readFile it) */
+  zip(machine: string | null, path: string): Promise<string>;
 
   close(): void;
 }
