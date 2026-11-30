@@ -257,7 +257,8 @@ export function PushBridge() {
     });
     const take = (r: Notifications.NotificationResponse | null) => {
       if (!r) return;
-      const key = `${r.notification.request.identifier}:${r.actionIdentifier}`;
+      // identifier alone repeats on iOS (APNs collapse-id = the agent), so the delivery date makes each notification unique
+      const key = `${r.notification.request.identifier}:${r.notification.date}:${r.actionIdentifier}`;
       if (handled.current.has(key)) return;
       handled.current.add(key);
       const a = toAnswer(r);
