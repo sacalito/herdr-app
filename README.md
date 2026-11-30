@@ -1,0 +1,44 @@
+# herdr-app
+
+Native iOS and Android app for [herdr-core](https://herdr.dev/core): your machines, spaces and coding agents,
+with a live terminal view and a chat view of each agent (Claude Code, Codex).
+
+Status: planning, nothing built yet.
+
+## How it works
+
+The app talks to herdr-core directly. No server of its own:
+
+```
+phone ──ssh (your key)──> host ── hc connect ──> herdr-core ──> your machines
+```
+
+- One **host** runs herdr-core with your machines added (`hc machine add`). The app opens SSH to it and runs
+  `hc connect` (or any command you set, e.g. `docker exec -i herdr-web herdr-core connect`), then speaks the
+  herdr-core protocol. herdr-core reaches every other machine for it.
+- **Two ways to reach the host:**
+  - Plain SSH (LAN, VPN, Twingate, Tailscale...).
+  - Cloudflare Tunnel + Access: an `ssh://` route with a Service Auth policy. The app opens
+    `wss://<hostname>` with `Cf-Access-Client-Id` / `Cf-Access-Client-Secret` and carries SSH inside it, like
+    `cloudflared access ssh --service-token-id ... --service-token-secret ...`.
+- **Chat view** reads the agent's own transcript on its machine (Claude Code: `~/.claude/sessions/<pid>.json`
+  -> `~/.claude/projects/<dir>/<session>.jsonl`) and sends with `terminal.send`, `terminal.keys`, `terminal.interrupt`.
+- **Terminal view**: xterm.js over `terminal.attach`.
+
+## Your settings stay on your phone
+
+The app asks for everything at setup and keeps it only on the device (iOS Keychain / Android Keystore,
+behind Face ID / fingerprint): host, port, user, the command to run, your SSH private key (imported or
+generated in the app), and the Cloudflare service token. Nothing is built into the app or sent anywhere else.
+
+Lock the key to the API on the host (`~/.ssh/authorized_keys`):
+
+```
+command="hc connect",restrict ssh-ed25519 AAAA... phone
+```
+
+Note: the herdr-core API can run commands on every machine added to it. Treat this key like a root key.
+
+## License
+
+Apache-2.0

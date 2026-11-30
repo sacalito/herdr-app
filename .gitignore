@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.expo/
+ios/build/
+android/build/
+android/app/build/
+*.keystore
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+.env
