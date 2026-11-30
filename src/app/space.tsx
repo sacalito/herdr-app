@@ -6,82 +6,63 @@ import { useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, LinearTransition } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { HerdrSession, LayoutNode, Pane, Space, Tab } from "../core/contract";
-import { ProgramIcon, SpaceAvatar, StatusDot, StatusMark } from "../ui/bits";
-import { gitTail } from "../ui/format";
+import type { Agent, HerdrSession, LayoutNode, Pane, Space, Tab } from "../core/contract";
+import { ProgramIcon, ProgramTile, SpaceAvatar, StatusDot, StatusMark } from "../ui/bits";
+import { duration, gitTail, useNow } from "../ui/format";
 import * as haptics from "../ui/haptics";
 import { Button, Center, Header, IconButton, Screen, Tap } from "../ui/kit";
 import { machineLabel } from "../ui/machines";
 import { tabTitle } from "../ui/names";
-import { attempt, confirm, prompt, sheet, toast } from "../ui/overlay";
+import { attempt, confirm, prompt, sheet } from "../ui/overlay";
 import { useSession, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
 
 const useStyles = themed((t) => ({
   title: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 17 },
   sub: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.5 },
-  tab: { marginHorizontal: GUTTER, marginTop: 14, backgroundColor: t.colors.background, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, overflow: "hidden" },
-  tabHead: { height: 48, flexDirection: "row", alignItems: "center", gap: 9, paddingLeft: 14, paddingRight: 4 },
-  tabName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 15.5, flexShrink: 1 },
-  tabCount: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
-  canvas: { backgroundColor: t.colors.canvas, padding: 7, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.colors.border },
-  pane: { flex: 1, minHeight: 58, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.background, paddingHorizontal: 10, paddingVertical: 9, justifyContent: "space-between", gap: 6 },
-  paneTop: { flexDirection: "row", alignItems: "center", gap: 7 },
-  paneTitle: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
-  paneCwd: { color: t.colors.dim, fontFamily: font.mono, fontSize: 11 },
+  tab: { marginHorizontal: GUTTER, marginTop: 10, backgroundColor: t.colors.background, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, overflow: "hidden" },
+  tabRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 12, paddingRight: 14, paddingVertical: 11 },
+  tabTop: { flexDirection: "row", alignItems: "center", gap: 8 },
+  tabName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16, flexShrink: 1 },
+  age: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.5, fontVariant: ["tabular-nums"] },
+  cwd: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12, marginTop: 4 },
+  sep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 62 },
+  paneLine: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 42, paddingLeft: 62, paddingRight: 14 },
+  paneTitle: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 14, flexShrink: 1 },
+  paneCwd: { flex: 1, minWidth: 40, color: t.colors.dim, fontFamily: font.mono, fontSize: 11.5, textAlign: "right" },
   swapBar: { marginHorizontal: GUTTER, marginTop: 14, borderRadius: radius.md, padding: 12, flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: alpha(t.colors.accent, 0.1), borderWidth: StyleSheet.hairlineWidth, borderColor: alpha(t.colors.accent, 0.4) },
   swapText: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 14 },
   gone: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 32 },
   goneText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15.5, textAlign: "center" },
 }));
 
-type Swap = { pane: string; tab: string } | null;
+/** Swapping two panes of a tab: pane = the first one tapped (null = none yet). */
+type Swap = { tab: string; pane: string | null } | null;
 
 function leaves(n: LayoutNode): string[] {
   return n.terminal ? [n.terminal] : (n.children ?? []).flatMap(leaves);
 }
 
-/** A tab's splits: rows lay children side by side, columns stack them, sized by weight. */
-function Split({ node, panes, depth, swap, onPane, onHold }: { node: LayoutNode; panes: Map<string, Pane>; depth: number; swap: Swap; onPane: (id: string) => void; onHold: (id: string) => void }) {
+function TabCard({ tab, index, space, session, panes, agents, now, swap, setSwap }: { tab: Tab; index: number; space: Space; session: HerdrSession; panes: Map<string, Pane>; agents: Agent[]; now: number; swap: Swap; setSwap: (s: Swap) => void }) {
   const s = useStyles();
   const t = useTheme();
-  if (node.terminal) {
-    const pane = panes.get(node.terminal);
-    const picked = swap?.pane === node.terminal;
-    return (
-      <Tap style={[s.pane, { flexGrow: node.weight || 1 }, swap && !picked && { borderColor: t.colors.accent, borderStyle: "dashed", borderWidth: 1 }, picked && { opacity: 0.5 }]} scale={0.97} onPress={() => onPane(node.terminal!)} onLongPress={() => onHold(node.terminal!)}>
-        <View style={s.paneTop}>
-          <ProgramIcon program={pane?.program} size={15} />
-          <Text style={s.paneTitle} numberOfLines={1}>{pane?.title ?? "Gone"}</Text>
-          {pane?.status === "blocked" ? <StatusDot status="blocked" size={8} /> : <StatusMark status={pane?.status} size={13} />}
-        </View>
-        {!!pane && <Text style={s.paneCwd} numberOfLines={1}>{pane.cwd}</Text>}
-      </Tap>
-    );
-  }
-  const kids = node.children ?? [];
-  if (!kids.length) return null;
-  // phones are narrow: a row deeper than the first level stacks, so no pane gets too thin to read
-  const row = node.type !== "column" && depth === 0 && kids.length <= 2;
-  return (
-    <View style={{ flex: 1, flexGrow: node.weight || 1, flexDirection: row ? "row" : "column", gap: 7 }}>
-      {kids.map((c) => (
-        <Split key={c.id} node={c} panes={panes} depth={depth + 1} swap={swap} onPane={onPane} onHold={onHold} />
-      ))}
-    </View>
-  );
-}
-
-function TabCard({ tab, index, space, session, panes, swap, setSwap }: { tab: Tab; index: number; space: Space; session: HerdrSession; panes: Map<string, Pane>; swap: Swap; setSwap: (s: Swap) => void }) {
-  const s = useStyles();
-  const count = leaves(tab.root).length;
+  const ids = leaves(tab.root);
+  const count = ids.length;
   const name = tabTitle(tab, index);
   const swapping = swap?.tab === tab.id ? swap : null;
+  // the pane a tap on the tab opens: its agent's, else its first
+  const agent = agents.filter((a) => a.tab === tab.id).sort((a, b) => b.since - a.since)[0];
+  const main = agent?.address ?? ids[0];
+  const status = agent?.status ?? tab.status;
+
+  const open = (id: string | undefined) => id && router.push({ pathname: "/pane", params: { address: id } });
 
   const menu = () =>
     sheet({
       title: name,
+      message: count === 1 ? panes.get(ids[0]!)?.cwd : undefined,
       actions: [
+        { label: "Files", icon: FolderOpen, disabled: !main, onPress: () => main && router.push({ pathname: "/files", params: { address: main } }) },
         {
           label: "Rename",
           icon: Pencil,
@@ -92,6 +73,7 @@ function TabCard({ tab, index, space, session, panes, swap, setSwap }: { tab: Ta
         },
         { label: "Move up", icon: ArrowUp, disabled: index === 0, onPress: () => attempt("Move", () => session.do({ command: "tab.move", args: { id: tab.id, to: index - 1 } })) },
         { label: "Move down", icon: ArrowDown, disabled: index === space.tabs.length - 1, onPress: () => attempt("Move", () => session.do({ command: "tab.move", args: { id: tab.id, to: index + 1 } })) },
+        ...(count > 1 ? [{ label: "Swap two panes", icon: ArrowLeftRight, onPress: () => setSwap({ tab: tab.id, pane: null }) }] : []),
         {
           label: "Close tab",
           icon: X,
@@ -106,42 +88,51 @@ function TabCard({ tab, index, space, session, panes, swap, setSwap }: { tab: Ta
       ],
     });
 
+  // swapping: the first pane tapped is picked, the second trades places with it
   const onPane = (id: string) => {
-    if (swapping) {
-      if (id !== swapping.pane) {
-        haptics.success();
-        attempt("Swap", () => session.do({ command: "pane.swap", args: { pane: swapping.pane, target: id } }));
-      }
-      return setSwap(null);
+    if (!swapping) return open(id);
+    if (!swapping.pane) return setSwap({ tab: tab.id, pane: id });
+    if (id !== swapping.pane) {
+      haptics.success();
+      attempt("Swap", () => session.do({ command: "pane.swap", args: { pane: swapping.pane!, target: id } }));
     }
-    router.push({ pathname: "/pane", params: { address: id } });
+    setSwap(null);
   };
 
-  const onHold = (id: string) => {
-    const pane = panes.get(id);
-    sheet({
-      title: pane?.title ?? id,
-      message: pane?.cwd,
-      actions: [
-        { label: "Files in its folder", icon: FolderOpen, onPress: () => router.push({ pathname: "/files", params: { address: id } }) },
-        ...(count > 1 ? [{ label: "Swap with another pane", icon: ArrowLeftRight, onPress: () => (setSwap({ pane: id, tab: tab.id }), toast("Tap the pane to swap it with", "info")) }] : []),
-      ],
-    });
-  };
+  const single = count === 1 ? panes.get(ids[0]!) : undefined;
 
   return (
     <Animated.View layout={LinearTransition.duration(220)} entering={FadeIn.duration(200)} style={s.tab}>
-      <View style={s.tabHead}>
-        <ProgramIcon program={tab.program} size={17} />
-        <Text style={s.tabName} numberOfLines={1}>{name}</Text>
-        {tab.status && <StatusDot status={tab.status} size={7} />}
-        <View style={{ flex: 1 }} />
-        <Text style={s.tabCount}>{count} {count === 1 ? "pane" : "panes"}</Text>
-        <IconButton icon={Ellipsis} size={20} label={`More for ${name}`} onPress={menu} style={{ width: 40, height: 40 }} />
-      </View>
-      <View style={[s.canvas, { minHeight: count > 1 ? 112 : undefined }]}>
-        <Split node={tab.root} panes={panes} depth={0} swap={swapping} onPane={onPane} onHold={onHold} />
-      </View>
+      <Tap style={s.tabRow} scale={0.985} onPress={() => open(main)} onLongPress={menu}>
+        <ProgramTile program={tab.program ?? single?.program} size={38} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View style={s.tabTop}>
+            <Text style={s.tabName} numberOfLines={1}>{name}</Text>
+            {status === "blocked" ? null : <StatusMark status={status} size={13} />}
+            <View style={{ flex: 1 }} />
+            {!!agent && agent.since > 0 && <Text style={s.age}>{duration(now - agent.since)}</Text>}
+          </View>
+          {single ? <Text style={s.cwd} numberOfLines={1} ellipsizeMode="head">{single.cwd}</Text> : <Text style={s.cwd} numberOfLines={1}>{count} panes</Text>}
+          {status === "blocked" && <View style={{ alignSelf: "flex-start", marginTop: 6 }}><StatusMark status="blocked" /></View>}
+        </View>
+        <IconButton icon={Ellipsis} size={20} label={`More for ${name}`} onPress={menu} style={{ width: 38, height: 38, marginRight: -6 }} />
+      </Tap>
+      {count > 1 &&
+        ids.map((id) => {
+          const pane = panes.get(id);
+          const picked = swapping?.pane === id;
+          return (
+            <View key={id}>
+              <View style={s.sep} />
+              <Tap style={[s.paneLine, picked && { opacity: 0.45 }]} scale={0.99} onPress={() => onPane(id)}>
+                <ProgramIcon program={pane?.program} size={15} />
+                <Text style={[s.paneTitle, swapping && !picked && { color: t.colors.accent }]} numberOfLines={1}>{pane?.title ?? "Gone"}</Text>
+                <Text style={s.paneCwd} numberOfLines={1} ellipsizeMode="head">{pane?.cwd}</Text>
+                {pane?.status === "blocked" ? <StatusDot status="blocked" size={8} /> : <StatusMark status={pane?.status} size={12} />}
+              </Tap>
+            </View>
+          );
+        })}
     </Animated.View>
   );
 }
@@ -155,6 +146,7 @@ export default function SpaceScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const space = world.spaces.find((x) => x.id === id);
   const [swap, setSwap] = useState<Swap>(null);
+  const now = useNow();
 
   if (!session) return null;
   if (!space) {
@@ -208,14 +200,14 @@ export default function SpaceScreen() {
           {swap && (
             <Animated.View entering={FadeIn.duration(160)} style={s.swapBar}>
               <ArrowLeftRight size={17} color={t.colors.accent} />
-              <Text style={s.swapText}>Tap the pane to swap it with</Text>
+              <Text style={s.swapText}>{swap.pane ? "Now tap the pane to swap it with" : "Tap the first pane to swap"}</Text>
               <Button label="Cancel" kind="plain" small onPress={() => setSwap(null)} style={{ height: 30, paddingHorizontal: 6 }} />
             </Animated.View>
           )}
           {space.tabs.map((tab, i) => (
-            <TabCard key={tab.id} tab={tab} index={i} space={space} session={session} panes={panes} swap={swap} setSwap={setSwap} />
+            <TabCard key={tab.id} tab={tab} index={i} space={space} session={session} panes={panes} agents={world.agents} now={now} swap={swap} setSwap={setSwap} />
           ))}
-          <Button label="New tab" icon={Plus} kind="ghost" onPress={newTab} style={{ marginHorizontal: GUTTER, marginTop: 16, height: 48 }} />
+          <Button label="New tab" icon={Plus} kind="ghost" onPress={newTab} style={{ marginHorizontal: GUTTER, marginTop: 14, height: 48 }} />
         </Center>
       </ScrollView>
     </Screen>
