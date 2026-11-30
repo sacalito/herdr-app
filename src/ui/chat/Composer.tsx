@@ -70,7 +70,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
   const snippets = useSnippets();
   const [canPaste, setCanPaste] = useState(false);
   const [picker, setPicker] = useState<"history" | "snippets" | null>(null);
-  // the box grows with its text, up to about six lines
+  // web preview only: the text's height (phones size the box natively, see the TextInput below)
   const [height, setHeight] = useState(40);
   const machine = machineOf(address);
 
@@ -315,8 +315,14 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
             <Plus size={23} color={t.colors.muted} strokeWidth={2.1} />
           </Tap>
           <TextInput
-            style={[s.input, { height: text ? Math.max(40, Math.min(148, height)) : 40 }, Platform.OS === "web" && ({ outlineStyle: "none" } as object)]}
-            onContentSizeChange={(e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height) + (Platform.OS === "ios" ? 18 : 0))}
+            // On phones the box sizes itself: a multiline input grows with its text between the style's minHeight
+            // (one line) and maxHeight (about six), then scrolls. No height is set from JS there. It used to be
+            // (height = content height + 18, with scrolling off below the max), and on iOS a text view that cannot
+            // scroll reports its own frame as its content size: each report made the box taller, until the max
+            // turned scrolling on, the real (small) size came back, the box shrank, and round again.
+            // Only the web preview needs the height worked out (a textarea does not grow by itself).
+            style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
+            onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
             onChangeText={(v) => setDraft(address, v)}
             onFocus={lookAtClipboard}
@@ -326,7 +332,6 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
             keyboardAppearance={t.light ? "light" : "dark"}
             multiline
             textAlignVertical="center"
-            scrollEnabled={height > 148}
             accessibilityLabel="Message"
           />
           {!hasContent && !working && history.length > 0 && (
