@@ -19,12 +19,10 @@ import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "./mac
 import { attempt, confirm, prompt, sheet } from "./overlay";
 import { useNav, useShown } from "./nav";
 import { setPrefs, usePrefs } from "./prefs";
-import { DEMO_PROFILE } from "./profiles";
 import { ReorderList, type ReorderScroll } from "./reorder";
 import { useHosts, useSessionControl, type HostView } from "./session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "./theme";
 import { openUpdate, skipUpdate, useUpdate } from "./update";
-import { realSessionsWired } from "./wiring";
 
 /** height of a space row (the reorder list needs one fixed height) */
 const SPACE_ROW = 58;
