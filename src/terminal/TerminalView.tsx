@@ -45,8 +45,17 @@ export type TerminalViewProps = {
   session: HerdrSession;
   /** terminal address: t7, server-1/t7 */
   address: string;
-  /** the terminal is on screen. false = detached (the WebView stays, so coming back is quick) */
+  /** the terminal is on screen: it takes touches and keys, and may size the shared terminal */
   active: boolean;
+  /**
+   * Keep the stream open while not active: a pooled, hidden terminal whose screen stays current (TerminalPool).
+   * Hidden, it never resizes or focuses the shared terminal. Default = active (not shown = detached).
+   */
+  attached?: boolean;
+  /** xterm's scrollback in lines, also the most "Load more history" loads. Default 10000 */
+  scrollback?: number;
+  /** a hidden attached terminal attaches again this many ms after the app is back in the foreground. Default 0 */
+  resumeDelay?: number;
   /** 7-24, default 12 */
   fontSize?: number;
   /** pinch changed the size. final = the fingers lifted: save it then */
@@ -104,25 +113,34 @@ function sessionStatus(s: SessionState): Status {
   }
 }
 
-/** Focus in/out reports xterm.js adds to the keys: they become stream.focus(), never program input. */
-const FOCUS_REPORT = /\x1b\[[IO]/;
 /** One injectJavaScript call carries at most this many bytes of output. */
 const OUT_PIECE = 192 * 1024;
 const RETRY_MS = 1500;
+/** A hidden terminal may stream this much per minute; more = detached until it is shown (the history is replayed then). */
+const HIDDEN_BUDGET = 1024 * 1024;
+const BUDGET_WINDOW_MS = 60_000;
+/** The replay right after an attach is not counted against the budget. */
+const BUDGET_GRACE_MS = 3000;
 
 /**
  * How much of `view` the keyboard covers, in px. Measured, not assumed: it is right whether the view reaches
  * the bottom of the screen or sits above a tab bar, and whether Android resized the window itself or not.
  */
-function useKeyboardOverlap(view: RefObject<HostInstance | null>): number {
+function useKeyboardOverlap(view: RefObject<HostInstance | null>, enabled: boolean): number {
   const [overlap, setOverlap] = useState(0);
+  // a hidden (pooled) terminal does not follow the keyboard: ten WebViews must not re-fit on every key press
+  const [was, setWas] = useState(enabled);
+  if (was !== enabled) {
+    setWas(enabled);
+    if (!enabled) setOverlap(0);
+  }
   useEffect(() => {
+    if (!enabled) return;
+    const measureTop = (top: number) =>
+      view.current?.measureInWindow((_x: number, y: number, _w: number, h: number) => setOverlap(Math.max(0, Math.round(y + h - top))));
     const measure = (e: KeyboardEvent) => {
-      const top = e.endCoordinates.screenY;
-      view.current?.measureInWindow((_x: number, y: number, _w: number, h: number) => {
-        if (Platform.OS === "ios") Keyboard.scheduleLayoutAnimation(e);
-        setOverlap(Math.max(0, Math.round(y + h - top)));
-      });
+      if (Platform.OS === "ios") Keyboard.scheduleLayoutAnimation(e);
+      measureTop(e.endCoordinates.screenY);
     };
     const hide = (e: KeyboardEvent) => {
       if (Platform.OS === "ios" && e) Keyboard.scheduleLayoutAnimation(e);
@@ -132,15 +150,21 @@ function useKeyboardOverlap(view: RefObject<HostInstance | null>): number {
       Platform.OS === "ios"
         ? [Keyboard.addListener("keyboardWillChangeFrame", measure), Keyboard.addListener("keyboardWillHide", hide)]
         : [Keyboard.addListener("keyboardDidShow", measure), Keyboard.addListener("keyboardDidHide", hide)];
+    // shown while a keyboard is already up (it came with another screen's input)
+    const now = Keyboard.metrics();
+    if (Keyboard.isVisible() && now) measureTop(now.screenY);
     return () => subs.forEach((s) => s.remove());
-  }, [view]);
-  return overlap;
+  }, [view, enabled]);
+  return enabled ? overlap : 0;
 }
 
 export function TerminalView({
   session,
   address,
   active,
+  attached = active,
+  scrollback = HISTORY_STEPS[HISTORY_STEPS.length - 1],
+  resumeDelay = 0,
   fontSize = FONT_SIZE_DEFAULT,
   onFontSizeChange,
   colors,
@@ -188,7 +212,18 @@ export function TerminalView({
   /** bumped by "Load more history": attach again */
   const [again, setAgain] = useState(0);
 
-  const overlap = useKeyboardOverlap(box);
+  /** the app is not in the background */
+  const [foreground, setForeground] = useState(AppState.currentState !== "background");
+  /**
+   * Why a hidden terminal has no stream: the app went to the background, or it streamed more than its budget.
+   * Being shown clears it.
+   */
+  const [paused, setPaused] = useState<null | "background" | "busy">(null);
+  if (active && paused) setPaused(null);
+  /** the most history this view loads: the last step that fits its scrollback */
+  const lastStep = Math.max(0, HISTORY_STEPS.findLastIndex((n) => n <= scrollback));
+
+  const overlap = useKeyboardOverlap(box, active);
 
   const send = useCallback((m: ToPage) => {
     web.current?.injectJavaScript(`window.__sacherd&&window.__sacherd.recv(${JSON.stringify(m)});true;`);
@@ -225,8 +260,16 @@ export function TerminalView({
     chunks.current = [];
     for (let at = 0; at < all.length; at += OUT_PIECE) send({ t: "out", d: base64Encode(all.subarray(at, at + OUT_PIECE)) });
   }, [send]);
+  const budget = useRef({ from: 0, bytes: 0 });
   const push = useCallback(
     (bytes: Uint8Array) => {
+      if (!activeRef.current) {
+        // nobody is looking: a very busy terminal is cut off until it is shown again
+        const b = budget.current;
+        const now = Date.now();
+        if (now - b.from > BUDGET_WINDOW_MS) budget.current = { from: now, bytes: bytes.length };
+        else if (now >= b.from && (b.bytes += bytes.length) > HIDDEN_BUDGET) return setPaused("busy");
+      }
       chunks.current.push(bytes);
       if (!frame.current) frame.current = requestAnimationFrame(flush);
     },
@@ -238,8 +281,9 @@ export function TerminalView({
     step.current = 0;
   }, [session, address]);
 
+  const wanted = ready && foreground && (active || (attached && !paused));
   useEffect(() => {
-    if (!active || !ready) return;
+    if (!wanted) return;
     let gone = false;
     let mine: TermStream | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -265,11 +309,12 @@ export function TerminalView({
       const keep = keepPlace.current;
       keepPlace.current = false;
       setStatus({ kind: "busy", text: keep ? "Loading history" : "Attaching" });
-      session.attach(address, { cols: z.cols, rows: z.rows, history: HISTORY_STEPS[step.current] }).then(
+      session.attach(address, { cols: z.cols, rows: z.rows, history: HISTORY_STEPS[Math.min(step.current, lastStep)] }).then(
         (s) => {
           if (gone) return s.close();
           mine = stream.current = s;
           failures = 0;
+          budget.current = { from: Date.now() + BUDGET_GRACE_MS, bytes: 0 };
           sentSize.current = `${z.cols}x${z.rows}`;
           // wipe the old screen; the replay is drawn hidden and shown once it is all there ("shown")
           send({ t: "begin", keep });
@@ -291,7 +336,7 @@ export function TerminalView({
           });
           // the keyboard may have moved while the attach was on its way
           applySize();
-          if (focusedRef.current) s.focus(true);
+          if (focusedRef.current && activeRef.current) s.focus(true);
         },
         (e: unknown) => {
           if (gone) return;
@@ -314,26 +359,46 @@ export function TerminalView({
       if (stream.current === mine) stream.current = null;
       mine?.close();
     };
-  }, [session, address, active, ready, again, send, push, flush, applySize]);
+  }, [session, address, wanted, again, lastStep, send, push, flush, applySize]);
 
   // leaving the screen: the keyboard goes too
   useEffect(() => {
+    if (!ready) return;
     if (active) {
-      if (ready) send({ t: "fit" });
-    } else if (ready) send({ t: "blur" });
-  }, [active, ready, send]);
+      send({ t: "fit" });
+      // attached while hidden, perhaps at another size: now this view's size counts
+      applySize();
+    } else send({ t: "blur" });
+  }, [active, ready, send, applySize]);
 
-  // back from the background: this viewer is here again, so its size counts again
+  // In the background every stream is closed (no bytes for a screen nobody sees). Back in the foreground the
+  // shown terminal attaches at once (this viewer is here again, its size counts again); hidden ones follow
+  // after resumeDelay, or when they are shown.
+  const resume = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") {
+      clearTimeout(resume.current);
+      if (state === "background") {
+        setForeground(false);
+        setPaused((p) => p ?? "background");
+        return;
+      }
+      if (state !== "active") {
+        if (activeRef.current) stream.current?.focus(false);
+        return;
+      }
+      setForeground(true);
+      if (activeRef.current) {
         send({ t: "fit" });
         applySize();
         if (focusedRef.current) stream.current?.focus(true);
-      } else stream.current?.focus(false);
+      } else resume.current = setTimeout(() => setPaused((p) => (p === "background" ? null : p)), resumeDelay);
     });
-    return () => sub.remove();
-  }, [send, applySize]);
+    return () => {
+      sub.remove();
+      clearTimeout(resume.current);
+    };
+  }, [send, applySize, resumeDelay]);
 
   useEffect(() => {
     if (!ready || fontRef.current === fontSize) return;
@@ -364,7 +429,7 @@ export function TerminalView({
           return applySize();
         case "keys": {
           const s = stream.current;
-          if (!s) return;
+          if (!s || !activeRef.current) return;
           const bytes = base64Decode(m.d);
           // typing makes this phone the active viewer: make sure the terminal has its size
           applySize();
@@ -373,6 +438,8 @@ export function TerminalView({
         case "focus":
           focusedRef.current = m.on;
           setFocused(m.on);
+          // a hidden terminal never takes the shared terminal's focus
+          if (!activeRef.current) return;
           if (m.on) applySize();
           return stream.current?.focus(m.on);
         case "shown":
@@ -449,19 +516,19 @@ export function TerminalView({
 
   const loadMoreHistory = useCallback((): string => {
     if (!stream.current) return "Terminal not attached yet";
-    const last = HISTORY_STEPS.length - 1;
+    const last = lastStep;
     if (step.current >= last) return `All ${HISTORY_STEPS[last].toLocaleString()} lines already loaded`;
     step.current++;
     if (step.current >= last) setMaxed({ session, address });
     keepPlace.current = true;
     setAgain((n) => n + 1);
     return `Loading ${HISTORY_STEPS[step.current]!.toLocaleString()} lines of history`;
-  }, [session, address]);
+  }, [session, address, lastStep]);
 
   useImperativeHandle(ref, () => ({ insertText: (t) => void insertText(t), insertPath, loadMoreHistory, focus, blur, scrollToBottom: () => send({ t: "bottom" }) }), [insertText, insertPath, loadMoreHistory, focus, blur, send]);
 
   // the page starts with the font size and theme it is first given; later changes go through the bridge
-  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme })};true;`);
+  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback })};true;`);
   const reload = useCallback(() => {
     setReady(false);
     size.current = null;

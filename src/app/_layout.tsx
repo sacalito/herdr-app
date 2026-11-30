@@ -24,6 +24,7 @@ import { loadPrefs } from "../ui/prefs";
 import { loadProfiles } from "../ui/profiles";
 import { SessionProvider, useWorld } from "../ui/session-context";
 import { useLooking } from "../ui/looking";
+import { TerminalPool } from "../ui/terminal-slot";
 import { useTheme } from "../ui/theme";
 
 installCrashLog();
@@ -66,6 +67,8 @@ export default function RootLayout() {
                   <Stack.Screen name="profile" options={{ presentation: "modal" }} />
                   <Stack.Screen name="machine-add" options={{ presentation: "modal" }} />
                 </Stack>
+                {/* the live terminals, drawn over the pane screen's slot; under the lock */}
+                <TerminalPool />
               </LockGate>
               <OverlayHost />
             </SessionProvider>

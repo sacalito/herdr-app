@@ -20,7 +20,7 @@ import {
 type Host = {
   ReactNativeWebView?: { postMessage(s: string): void };
   /** set by TerminalView before the page loads */
-  __sacherdInit?: { fontSize?: number; theme?: TermTheme };
+  __sacherdInit?: { fontSize?: number; theme?: TermTheme; scrollback?: number };
   /** a test harness (no React Native) listens here */
   __sacherdPost?: (m: FromPage) => void;
   __sacherd?: { recv(m: ToPage): void; term: Terminal };
@@ -88,7 +88,8 @@ const t = new Terminal({
   fontWeight: 500,
   fontWeightBold: 700,
   lineHeight: 1,
-  scrollback: HISTORY_STEPS[HISTORY_STEPS.length - 1],
+  // what one WebView may hold: a pooled terminal gets less (TerminalPool)
+  scrollback: init.scrollback ?? HISTORY_STEPS[HISTORY_STEPS.length - 1],
   theme: xtermTheme(theme),
   allowProposedApi: true,
   macOptionIsMeta: false,

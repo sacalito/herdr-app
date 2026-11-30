@@ -48,3 +48,8 @@ export function TerminalSlot({ address, session }: { address: string; session: H
     </View>
   );
 }
+
+/** Phones keep their terminals in a pool at the root (terminal-slot.tsx); the web preview has none. */
+export function TerminalPool() {
+  return null;
+}
