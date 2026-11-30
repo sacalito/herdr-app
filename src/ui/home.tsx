@@ -205,14 +205,6 @@ export function HomeBody({ sidebar = false }: { sidebar?: boolean }) {
               <Button label="Get it" kind="ghost" small onPress={() => openUpdate(update.url)} />
             </Animated.View>
           )}
-          {!realSessionsWired() && profile && profile.id !== DEMO_PROFILE.id && (
-            <Animated.View entering={FadeInDown.duration(240)} style={[s.banner, { backgroundColor: alpha(t.colors.accent, 0.08), borderColor: alpha(t.colors.accent, 0.25) }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={[s.bannerTitle, { color: t.colors.accent }]}>Demo data</Text>
-                <Text style={s.bannerText}>This build does not connect to hosts yet. Your profile is saved; what you see is the demo.</Text>
-              </View>
-            </Animated.View>
-          )}
 
           <Animated.View layout={LinearTransition.duration(220)}>
             <View style={s.spacesHead}>
@@ -282,7 +274,7 @@ export function HomeBody({ sidebar = false }: { sidebar?: boolean }) {
   );
 }
 
-/** Tap the host name: switch to another saved host, the demo, or add one. */
+/** Tap the host name: switch to another saved host, or add one. */
 function switchHost() {
   router.push("/hosts");
 }

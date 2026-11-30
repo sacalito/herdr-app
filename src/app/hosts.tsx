@@ -2,7 +2,7 @@
 // host open next to the one in use; Home then shows them together.
 import { router } from "expo-router";
 import { Check, FlaskConical, Pencil, Plus, Server, Trash2 } from "lucide-react-native";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Profile } from "../core/contract";
 import * as haptics from "../ui/haptics";
@@ -102,8 +102,12 @@ export default function Hosts() {
               <Hint style={{ paddingHorizontal: GUTTER + 4 }}>These stay connected next to the host you are on. Home shows their machines, spaces and agents together, each with its host&apos;s name. Each one asks for its key when the app opens.</Hint>
             </>
           )}
-          <SectionTitle>Demo</SectionTitle>
-          <Card>{row(DEMO_PROFILE, true)}</Card>
+          {Platform.OS === "web" && (
+            <>
+              <SectionTitle>Demo</SectionTitle>
+              <Card>{row(DEMO_PROFILE, true)}</Card>
+            </>
+          )}
         </Center>
       </ScrollView>
     </Screen>

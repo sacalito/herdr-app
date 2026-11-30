@@ -1,7 +1,7 @@
 // First run, and the door when no session is open: add a host, pick a saved one, or try the demo.
 import { router } from "expo-router";
 import { ChevronRight, KeyRound, MessagesSquare, Plus, Server, SquareTerminal } from "lucide-react-native";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button, Center, Screen, Tap } from "../ui/kit";
@@ -98,7 +98,7 @@ export default function Welcome() {
 
           <Animated.View entering={FadeInDown.delay(160).duration(420)} style={{ gap: 10 }}>
             <Button label={saved.length ? "Add another host" : "Add a host"} icon={Plus} onPress={() => router.push("/profile")} />
-            <Button label="Try the demo" kind="ghost" onPress={() => start(DEMO_PROFILE)} />
+            {Platform.OS === "web" && <Button label="Try the demo" kind="ghost" onPress={() => start(DEMO_PROFILE)} />}
             <Text style={s.note}>
               Unofficial. Not made by or affiliated with the Herdr team.{"\n"}Herdr, its name and logo belong to them.{" "}
               <Text style={s.noteLink} accessibilityRole="link" onPress={() => openLink(PRIVACY_URL)}>
