@@ -1,0 +1,407 @@
+// Agent transcripts -> ChatMessage[]. Pure: no I/O, so tests feed it synthetic lines.
+//
+// Claude Code (~/.claude/projects/<dir>/<session>.jsonl), one JSON entry per line:
+// - `assistant`: one content block per line (text | thinking | tool_use), lines of one API message
+//   share `message.id`: they become one ChatMessage.
+// - `user`: a typed prompt (string or text/image blocks), or `tool_result` blocks that belong to an
+//   earlier tool_use (attached to it, no message of their own). `isMeta` / `<system-reminder>` /
+//   `<local-command-caveat>` are noise. `<command-name>` = a slash command. `<task-notification>` = system.
+// - `attachment` type `queued_command`: a prompt typed while the agent was working (shown as user).
+// - everything else (api-request, file-history, mode, turn_duration...) and `isSidechain` entries: skipped.
+//
+// Codex (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl): `response_item` entries: `message` (user /
+// assistant; developer = instructions), `reasoning` (summary), `function_call` / `custom_tool_call`
+// and their `*_output` (attached by call_id).
+import type { ChatBlock, ChatMessage } from "./contract";
+import { utf8Decode } from "./bytes";
+
+export type ToolBlock = Extract<ChatBlock, { kind: "tool" }>;
+type ToolResult = NonNullable<ToolBlock["result"]>;
+
+/** Longest tool result text kept (the chat shows a collapsed row; the rest is in the terminal). */
+export const RESULT_MAX = 20_000;
+const SUMMARY_MAX = 160;
+
+/** One line, cut to `max`. */
+export function oneLine(s: string, max = SUMMARY_MAX): string {
+  const line = s.replace(/\s*\n[\s\S]*$/, (m) => (m.trim() ? " …" : "")).trim();
+  return line.length > max ? line.slice(0, max - 1) + "…" : line;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** The collapsed row of a tool call: the command, the file, the pattern. */
+export function toolSummary(name: string, input: unknown): string {
+  const i = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const pick = (...keys: string[]) => {
+    for (const k of keys) if (typeof i[k] === "string" && i[k]) return i[k] as string;
+    return "";
+  };
+  switch (name) {
+    case "Bash":
+    case "PowerShell":
+      return oneLine(pick("command") || pick("description"));
+    case "Read":
+    case "Write":
+    case "Edit":
+    case "MultiEdit":
+      return oneLine(pick("file_path", "path"));
+    case "NotebookEdit":
+      return oneLine(pick("notebook_path"));
+    case "Grep": {
+      const p = pick("pattern");
+      const where = pick("path", "glob");
+      return oneLine(where ? `${p} in ${where}` : p);
+    }
+    case "Glob":
+      return oneLine(pick("pattern"));
+    case "WebFetch":
+      return oneLine(pick("url"));
+    case "WebSearch":
+      return oneLine(pick("query"));
+    case "Task":
+    case "Agent":
+      return oneLine(pick("description", "prompt"));
+    case "TodoWrite":
+      return Array.isArray(i.todos) ? `${i.todos.length} todos` : "";
+    case "Skill":
+      return oneLine(pick("skill", "command"));
+    case "exec": // codex: a script; its first line
+      return oneLine(typeof input === "string" ? input : pick("cmd", "command"));
+    case "shell":
+    case "shell_command":
+    case "exec_command": {
+      const c = i.command ?? i.cmd;
+      return oneLine(Array.isArray(c) ? c.join(" ") : str(c));
+    }
+    case "apply_patch": {
+      const text = typeof input === "string" ? input : pick("input", "patch");
+      const file = /\*\*\* (?:Update|Add|Delete) File: (.+)/.exec(text)?.[1];
+      return oneLine(file ?? text);
+    }
+  }
+  if (typeof input === "string") return oneLine(input);
+  // anything else (MCP tools...): the first short string argument
+  for (const v of Object.values(i)) if (typeof v === "string" && v) return oneLine(v);
+  return "";
+}
+
+/** A tool result's text, whatever shape it came in. */
+function resultText(content: unknown): string {
+  let t = "";
+  if (typeof content === "string") t = content;
+  else if (Array.isArray(content))
+    t = content
+      .map((c: any) => (typeof c === "string" ? c : c?.type === "text" || c?.type === "input_text" || c?.type === "output_text" ? str(c.text) : c?.type === "image" || c?.type === "input_image" ? "[image]" : ""))
+      .filter(Boolean)
+      .join("\n");
+  return t.length > RESULT_MAX ? t.slice(0, RESULT_MAX) + "\n…" : t;
+}
+
+const time = (ts: unknown) => {
+  const n = typeof ts === "string" ? Date.parse(ts) : typeof ts === "number" ? ts : NaN;
+  return Number.isFinite(n) ? n : 0;
+};
+
+const tag = (s: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim() ?? "";
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
+/** What a typed user string is: a prompt, a slash command, system news, or noise (null). */
+function classifyUserText(s: string): { role: "user" | "system"; text: string } | null {
+  const t = s.trim();
+  if (!t) return null;
+  if (t.startsWith("<command-name>") || t.startsWith("<command-message>")) {
+    const name = tag(t, "command-name");
+    const args = tag(t, "command-args");
+    return name ? { role: "user", text: args ? `${name} ${args}` : name } : null;
+  }
+  if (t.startsWith("<local-command-stdout>") || t.startsWith("<local-command-stderr>")) {
+    const out = stripAnsi(tag(t, "local-command-stdout") || tag(t, "local-command-stderr"));
+    return out ? { role: "system", text: out } : null;
+  }
+  if (t.startsWith("<task-notification>")) {
+    const summary = tag(t, "summary") || tag(t, "status") || "Task notification";
+    return { role: "system", text: summary };
+  }
+  if (t.startsWith("[Request interrupted")) return { role: "system", text: t.replace(/^\[|\]$/g, "") };
+  // reminders, caveats, hook output and other tags the model sees, not the person
+  if (/^<[a-z][\w-]*>/.test(t)) return null;
+  return { role: "user", text: t };
+}
+
+function imageBlock(b: any): ChatBlock | null {
+  const src = b?.source;
+  if (src?.type === "base64") return { kind: "image", mediaType: str(src.media_type) || "image/png", base64: str(src.data) };
+  if (b?.type === "input_image" && typeof b.image_url === "string") {
+    const m = /^data:([^;]+);base64,(.*)$/.exec(b.image_url);
+    return m ? { kind: "image", mediaType: m[1]!, base64: m[2]! } : { kind: "image", mediaType: "image/png" };
+  }
+  return src ? { kind: "image", mediaType: str(src.media_type) || "image/png" } : null;
+}
+
+/** An entry with the byte offset of its line in the file (for stable ids where the entry has none). */
+export type Entry = { at: number; value: any };
+
+/**
+ * The parsed conversation. append() takes newer entries, prepend() older ones (loadEarlier); tool
+ * results find their tool call either way. Messages are mutable inside; `changed` lists the ids
+ * touched since the last takeChanged().
+ */
+export class Transcript {
+  messages: ChatMessage[] = [];
+  private byId = new Map<string, ChatMessage>();
+  private tools = new Map<string, ToolBlock>();
+  private orphans = new Map<string, ToolResult>();
+  private changed = new Set<string>();
+
+  constructor(readonly format: "claude" | "codex") {}
+
+  takeChanged(): Set<string> {
+    const c = this.changed;
+    this.changed = new Set();
+    return c;
+  }
+
+  append(entries: Entry[]) {
+    const out = this.messages;
+    for (const e of entries) this.take(e, out);
+  }
+
+  prepend(entries: Entry[]) {
+    const older: ChatMessage[] = [];
+    for (const e of entries) this.take(e, older, true);
+    this.messages = [...older, ...this.messages];
+  }
+
+  private touch(m: ChatMessage) {
+    this.changed.add(m.id);
+  }
+
+  /** Adds blocks to message `id` (made when new). `front` = these blocks are older than what it has. */
+  private add(out: ChatMessage[], id: string, role: ChatMessage["role"], t: number, blocks: ChatBlock[], front = false, mergeLast = false) {
+    if (!blocks.length) return;
+    for (const b of blocks) if (b.kind === "tool") this.registerTool(b);
+    let m = this.byId.get(id);
+    if (!m && mergeLast) {
+      // codex: consecutive assistant items are one message
+      const last = out[out.length - 1];
+      if (last && last.role === role) m = last;
+    }
+    if (m) {
+      m.blocks = front ? [...blocks, ...m.blocks] : [...m.blocks, ...blocks];
+      this.touch(m);
+      return;
+    }
+    m = { id, role, time: t, blocks };
+    this.byId.set(id, m);
+    out.push(m);
+    this.touch(m);
+  }
+
+  private registerTool(b: ToolBlock) {
+    this.tools.set(b.id, b);
+    const r = this.orphans.get(b.id);
+    if (r) {
+      b.result = r;
+      this.orphans.delete(b.id);
+    }
+  }
+
+  private result(toolId: string, r: ToolResult) {
+    const b = this.tools.get(toolId);
+    if (!b) {
+      this.orphans.set(toolId, r);
+      return;
+    }
+    b.result = r;
+    for (const m of this.messages) if (m.blocks.includes(b)) this.touch(m);
+  }
+
+  private take(e: Entry, out: ChatMessage[], older = false) {
+    if (this.format === "claude") this.claude(e, out, older);
+    else this.codex(e, out);
+  }
+
+  private claude({ at, value: d }: Entry, out: ChatMessage[], older: boolean) {
+    if (!d || typeof d !== "object" || d.isSidechain) return;
+    const t = time(d.timestamp);
+    const id = str(d.uuid) || `l${at}`;
+    if (d.type === "assistant") {
+      const msg = d.message ?? {};
+      const blocks: ChatBlock[] = [];
+      for (const b of Array.isArray(msg.content) ? msg.content : []) {
+        if (b?.type === "text" && str(b.text).trim()) blocks.push({ kind: "text", text: b.text });
+        else if (b?.type === "thinking" && str(b.thinking).trim()) blocks.push({ kind: "thinking", text: b.thinking });
+        else if (b?.type === "tool_use") blocks.push({ kind: "tool", id: str(b.id), name: str(b.name), summary: toolSummary(str(b.name), b.input), input: b.input });
+        else if (b?.type === "image") {
+          const img = imageBlock(b);
+          if (img) blocks.push(img);
+        }
+      }
+      // older pages arrive in file order too, but an API message split across two pages merges at its front
+      const mid = str(msg.id) || id;
+      const existing = this.byId.get(mid);
+      this.add(out, mid, "assistant", existing?.time || t, blocks, older && !!existing && !out.includes(existing));
+      return;
+    }
+    if (d.type === "user") {
+      if (d.isMeta || d.isCompactSummary || d.isVisibleInTranscriptOnly) return;
+      if (d.origin?.kind === "task-notification") {
+        const c = d.message?.content;
+        const text = typeof c === "string" ? classifyUserText(c)?.text : "";
+        if (text) this.add(out, id, "system", t, [{ kind: "text", text }]);
+        return;
+      }
+      const c = d.message?.content;
+      if (typeof c === "string") {
+        const k = classifyUserText(c);
+        if (k) this.add(out, id, k.role, t, [{ kind: "text", text: k.text }]);
+        return;
+      }
+      if (!Array.isArray(c)) return;
+      const blocks: ChatBlock[] = [];
+      let role: ChatMessage["role"] = "user";
+      for (const b of c) {
+        if (b?.type === "tool_result") {
+          this.result(str(b.tool_use_id), { text: resultText(b.content), isError: !!b.is_error });
+        } else if (b?.type === "text") {
+          const k = classifyUserText(str(b.text));
+          if (!k) continue;
+          if (k.role === "system") role = "system";
+          blocks.push({ kind: "text", text: k.text });
+        } else if (b?.type === "image") {
+          const img = imageBlock(b);
+          if (img) blocks.push(img);
+        }
+      }
+      this.add(out, id, role, t, blocks);
+      return;
+    }
+    if (d.type === "attachment" && d.attachment?.type === "queued_command") {
+      const a = d.attachment;
+      const kind = a.origin?.kind;
+      if (kind && kind !== "human" && kind !== "task-notification") return; // peers, tools: not the person
+      const p = a.prompt;
+      const blocks: ChatBlock[] = [];
+      let role: ChatMessage["role"] = kind === "task-notification" || a.commandMode === "task-notification" ? "system" : "user";
+      const texts = typeof p === "string" ? [p] : Array.isArray(p) ? p.filter((b: any) => b?.type === "text").map((b: any) => str(b.text)) : [];
+      for (const x of texts) {
+        const k = classifyUserText(x);
+        if (!k) continue;
+        if (k.role === "system") role = "system";
+        blocks.push({ kind: "text", text: k.text });
+      }
+      if (Array.isArray(p))
+        for (const b of p)
+          if (b?.type === "image") {
+            const img = imageBlock(b);
+            if (img) blocks.push(img);
+          }
+      this.add(out, id, role, t, blocks);
+      return;
+    }
+    if (d.type === "system") {
+      if (d.subtype === "compact_boundary") this.add(out, id, "system", t, [{ kind: "text", text: "Conversation compacted" }]);
+      else if (d.subtype === "informational" && str(d.content).trim()) this.add(out, id, "system", t, [{ kind: "text", text: stripAnsi(d.content) }]);
+      else if ((d.level === "error" || d.level === "warning") && d.subtype !== "local_command" && str(d.content).trim())
+        this.add(out, id, "system", t, [{ kind: "text", text: stripAnsi(d.content) }]);
+    }
+  }
+
+  private codex({ at, value: d }: Entry, out: ChatMessage[]) {
+    if (!d || typeof d !== "object") return;
+    const t = time(d.timestamp);
+    const p = d.payload ?? {};
+    const id = `c${at}`;
+    if (d.type === "compacted") {
+      this.add(out, id, "system", t, [{ kind: "text", text: "Conversation compacted" }]);
+      return;
+    }
+    if (d.type !== "response_item") return;
+    switch (p.type) {
+      case "message": {
+        if (p.role !== "user" && p.role !== "assistant") return; // developer / system = instructions
+        const blocks: ChatBlock[] = [];
+        for (const c of Array.isArray(p.content) ? p.content : []) {
+          if (c?.type === "input_text" || c?.type === "output_text" || c?.type === "text") {
+            const text = str(c.text);
+            if (p.role === "user") {
+              const k = classifyUserText(text); // <environment_context>, <user_instructions>... = noise
+              if (k) blocks.push({ kind: "text", text: k.text });
+            } else if (text.trim()) blocks.push({ kind: "text", text });
+          } else if (c?.type === "input_image") {
+            const img = imageBlock(c);
+            if (img) blocks.push(img);
+          }
+        }
+        this.add(out, id, p.role, t, blocks, false, p.role === "assistant");
+        return;
+      }
+      case "reasoning": {
+        const text = (Array.isArray(p.summary) ? p.summary : [])
+          .map((s: any) => str(s?.text))
+          .filter(Boolean)
+          .join("\n\n");
+        if (text.trim()) this.add(out, id, "assistant", t, [{ kind: "thinking", text }], false, true);
+        return;
+      }
+      case "function_call":
+      case "custom_tool_call":
+      case "local_shell_call": {
+        let input: unknown = p.input ?? p.action;
+        if (p.type === "function_call") {
+          try {
+            input = JSON.parse(str(p.arguments));
+          } catch {
+            input = p.arguments;
+          }
+        }
+        const name = str(p.name) || (p.type === "local_shell_call" ? "shell" : "tool");
+        const callId = str(p.call_id) || str(p.id) || id;
+        this.add(out, id, "assistant", t, [{ kind: "tool", id: callId, name, summary: toolSummary(name, input), input }], false, true);
+        return;
+      }
+      case "function_call_output":
+      case "custom_tool_call_output":
+      case "local_shell_call_output": {
+        let o = p.output;
+        if (typeof o === "string") {
+          // function outputs are often JSON {output, metadata}
+          try {
+            const j = JSON.parse(o);
+            if (j && typeof j === "object" && typeof j.output === "string") o = j.output;
+          } catch {}
+        }
+        this.result(str(p.call_id), { text: resultText(o), isError: false });
+        return;
+      }
+    }
+  }
+}
+
+/**
+ * Splits bytes into complete JSON lines. Returns the entries (with the byte offset of their line:
+ * `baseOffset` = where `bytes` starts in the file) and how many bytes were consumed, up to and
+ * including the last newline; an unfinished last line is left for later.
+ */
+export function parseLines(bytes: Uint8Array, baseOffset: number): { entries: Entry[]; consumed: number } {
+  const entries: Entry[] = [];
+  let off = 0;
+  for (;;) {
+    const nl = bytes.indexOf(0x0a, off);
+    if (nl < 0) break;
+    if (nl > off) {
+      const line = utf8Decode(bytes.subarray(off, nl));
+      if (line.trim())
+        try {
+          entries.push({ at: baseOffset + off, value: JSON.parse(line) });
+        } catch {}
+    }
+    off = nl + 1;
+  }
+  return { entries, consumed: off };
+}
+
+/** Claude Code's project folder name for a cwd: every character but a-z A-Z 0-9 becomes "-". */
+export const claudeProjectDir = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, "-");

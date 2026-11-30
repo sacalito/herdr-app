@@ -92,7 +92,7 @@ export type ChatPrompt = {
 
 export interface ChatFeed {
   readonly messages: ChatMessage[];
-  /** null when there is no transcript (not Claude Code, or not found yet) */
+  /** false when there is no transcript (not Claude Code / Codex, or not found yet) */
   readonly available: boolean;
   readonly prompt: ChatPrompt | null;
   /** fires on any change of messages / prompt / available */
@@ -156,6 +156,8 @@ export type MachineLoad = { cpu: number; mem: number; disk: number };
 export interface HerdrSession {
   readonly state: SessionState;
   readonly world: World;
+  /** SHA256:... host key seen by the current connection; the UI saves it to Profile.hostKey on first connect */
+  readonly hostKey?: string | null;
   /** fires on any change of state or world */
   subscribe(cb: () => void): () => void;
 
