@@ -7,7 +7,7 @@
 import { Platform } from "react-native";
 import { connect as sshConnect } from "../../modules/sacherd-ssh";
 import { createSession } from "../core";
-import type { Connect, HerdrSession, Profile, ProfileSecrets } from "../core/contract";
+import type { Connect, HerdrSession, Profile, ProfileSecrets, SessionSnapshot } from "../core/contract";
 import { createMockSession } from "../core/mock";
 import { DEMO_PROFILE } from "./profiles";
 
@@ -21,7 +21,11 @@ export function setConnect(fn: Connect | null) {
 /** false while real hosts are not wired yet: the UI says so instead of pretending. */
 export const realSessionsWired = () => connect !== null;
 
-export function openSession(profile: Profile, secrets: ProfileSecrets): HerdrSession {
+/** createSession with the options the core takes since the instant start (a 3-argument core ignores them). */
+type Create = (profile: Profile, secrets: ProfileSecrets, connect: Connect, opts?: { snapshot?: SessionSnapshot }) => HerdrSession;
+
+/** `snapshot` = what this profile looked like last time (snapshots.ts): the session paints it while it connects. */
+export function openSession(profile: Profile, secrets: ProfileSecrets, snapshot?: SessionSnapshot | null): HerdrSession {
   if (profile.id === DEMO_PROFILE.id || !connect) return createMockSession();
-  return createSession(profile, secrets, connect);
+  return (createSession as Create)(profile, secrets, connect, snapshot ? { snapshot } : undefined);
 }

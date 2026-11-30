@@ -1,13 +1,17 @@
-// What a blocked agent is waiting on: its question and one big button per choice.
-// A press sends that choice's keys to the terminal (session.keys).
-import { ChevronDown, CircleHelp } from "lucide-react-native";
+// What a blocked agent is waiting on: its question, WHAT it wants to do (the command, the diff, the plan),
+// and one big button per choice. A press picks that option (feed.choose re-reads the screen first, so the
+// keys are right). A question with several answers allowed: the options toggle, then Submit.
+import { Check, ChevronDown, CircleHelp } from "lucide-react-native";
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
-import type { ChatPrompt } from "../../core/contract";
+import type { ChatFeed, ChatPrompt, HerdrSession } from "../../core/contract";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
+import { toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
+import { CodeBlock, Markdown } from "./Markdown";
+import { ToolDiff, editsOf, patchOf } from "./Tools";
 
 const useStyles = themed((t) => ({
   card: { borderRadius: 20, borderWidth: 1, borderColor: alpha(t.colors.blocked, 0.5), backgroundColor: t.colors.popover, padding: 13, gap: 9, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 10 },
@@ -17,20 +21,88 @@ const useStyles = themed((t) => ({
   question: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16.5, lineHeight: 23 },
   detailBox: { borderRadius: 10, backgroundColor: t.colors.chrome, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, paddingHorizontal: 12, paddingVertical: 10 },
   detail: { color: t.colors.terminal_foreground, fontFamily: font.mono, fontSize: 13, lineHeight: 19 },
+  what: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.chrome, overflow: "hidden" },
+  whatNote: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 12, paddingTop: 9 },
   option: { minHeight: 46, borderRadius: 14, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingVertical: 8 },
   key: { width: 24, height: 24, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   keyText: { fontFamily: font.monoMedium, fontSize: 12.5 },
   optionText: { flex: 1, fontFamily: font.semibold, fontSize: 15, lineHeight: 20 },
 }));
 
-export function PromptCard({ prompt, onPick }: { prompt: ChatPrompt; onPick: (keys: string[]) => Promise<void> | void }) {
+/** What the agent is asking to do, drawn from the pending tool call. */
+function What({ prompt }: { prompt: ChatPrompt }) {
+  const s = useStyles();
+  const tool = prompt.tool;
+  if (!tool) return null;
+  const input = tool.input as Record<string, unknown> | null;
+  const text = (k: string) => (input && typeof input[k] === "string" ? (input[k] as string) : "");
+  let body = null;
+  if (tool.name === "Bash" && text("command"))
+    body = (
+      <>
+        {!!text("description") && <Text style={s.whatNote}>{text("description")}</Text>}
+        <CodeBlock flat code={text("command")} lang="bash" title="command" maxHeight={150} />
+      </>
+    );
+  else if (editsOf(tool).length || patchOf(tool)) body = <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled><ToolDiff tool={tool} max={120} /></ScrollView>;
+  else if (text("plan"))
+    body = (
+      <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ padding: 12 }} nestedScrollEnabled>
+        <Markdown text={text("plan")} />
+      </ScrollView>
+    );
+  else if (text("url") || text("query") || text("pattern") || text("file_path")) body = <CodeBlock flat code={text("url") || text("query") || text("pattern") || text("file_path")} title={tool.name} />;
+  if (!body) return null;
+  return <View style={s.what}>{body}</View>;
+}
+
+export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPrompt; feed: ChatFeed; session: HerdrSession; address: string }) {
   const s = useStyles();
   const t = useTheme();
   const [sent, setSent] = useState<number | null>(null);
   // folded = one line, so the conversation above can be read before answering
   const [folded, setFolded] = useState(false);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
   const [question, ...rest] = prompt.question.split("\n");
-  const detail = rest.join("\n").trim();
+  // the question's own extra lines repeat the command when the tool is shown: the tool view wins
+  const detail = prompt.tool ? "" : rest.join("\n").trim();
+  const multi = !!prompt.multiSelect;
+
+  const fail = (e: unknown) => toast(`Answer: ${e instanceof Error ? e.message : String(e)}`);
+
+  const pick = async (i: number) => {
+    haptics.bump();
+    if (multi) {
+      // toggles on the agent's own menu too, so what is checked here is what gets submitted
+      setChecked((old) => {
+        const next = new Set(old);
+        if (!next.delete(i)) next.add(i);
+        return next;
+      });
+      return feed.choose(i).catch(fail);
+    }
+    setSent(i);
+    try {
+      await feed.choose(i);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setTimeout(() => setSent(null), 1200);
+    }
+  };
+
+  const submit = async () => {
+    haptics.bump();
+    setSent(-1);
+    try {
+      await session.keys(address, prompt.submitKeys ?? ["enter"]);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setTimeout(() => setSent(null), 1200);
+    }
+  };
+
   return (
     <Animated.View entering={FadeInDown.springify().damping(20).stiffness(220)} exiting={FadeOutDown.duration(160)} style={s.card}>
       <Tap style={s.head} onPress={() => setFolded((f) => !f)} scale={0.99} hitSlop={8} accessibilityLabel={folded ? "Show the choices" : "Hide the choices"}>
@@ -41,41 +113,40 @@ export function PromptCard({ prompt, onPick }: { prompt: ChatPrompt; onPick: (ke
         <ChevronDown size={18} color={t.colors.dim} style={{ transform: [{ rotate: folded ? "180deg" : "0deg" }] }} />
       </Tap>
       {!folded && <Text style={s.question}>{question}</Text>}
+      {!folded && <What prompt={prompt} />}
       {!folded && !!detail && (
         <View style={s.detailBox}>
           <Text style={s.detail} selectable numberOfLines={5}>{detail}</Text>
         </View>
       )}
-      {!folded && <View style={{ gap: 7, marginTop: 2 }}>
-        {prompt.options.map((o, i) => {
-          const primary = i === 0;
-          const no = /^(no\b|cancel|deny|reject)/i.test(o.label);
-          const bg = primary ? t.colors.solid : t.colors.hover;
-          const fg = primary ? t.colors.solid_foreground : no ? t.colors.muted : t.colors.foreground;
-          return (
-            <Tap
-              key={i}
-              disabled={sent !== null}
-              haptic={false}
-              style={[s.option, { backgroundColor: bg }, !primary && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border }, sent !== null && sent !== i && { opacity: 0.4 }]}
-              onPress={async () => {
-                haptics.bump();
-                setSent(i);
-                try {
-                  await onPick(o.keys);
-                } finally {
-                  setTimeout(() => setSent(null), 1200);
-                }
-              }}
-            >
-              <View style={[s.key, { backgroundColor: primary ? alpha(t.colors.solid_foreground, 0.12) : t.colors.hover }]}>
-                <Text style={[s.keyText, { color: primary ? t.colors.solid_foreground : t.colors.dim }]}>{o.keys.length === 1 && o.keys[0]!.length === 1 ? o.keys[0] : i + 1}</Text>
-              </View>
-              <Text style={[s.optionText, { color: fg }]}>{o.label}</Text>
+      {!folded && (
+        <View style={{ gap: 7, marginTop: 2 }}>
+          {prompt.options.map((o, i) => {
+            const on = multi && checked.has(i);
+            const primary = !multi && i === 0;
+            const no = /^(no\b|cancel|deny|reject)/i.test(o.label);
+            const bg = primary ? t.colors.solid : on ? alpha(t.colors.accent, 0.14) : t.colors.hover;
+            const fg = primary ? t.colors.solid_foreground : no ? t.colors.muted : t.colors.foreground;
+            return (
+              <Tap key={i} disabled={sent !== null} haptic={false} accessibilityRole={multi ? "checkbox" : "button"} accessibilityState={multi ? { checked: on } : undefined} style={[s.option, { backgroundColor: bg }, !primary && { borderWidth: StyleSheet.hairlineWidth, borderColor: on ? alpha(t.colors.accent, 0.6) : t.colors.border }, sent !== null && sent !== i && { opacity: 0.4 }]} onPress={() => pick(i)}>
+                {multi ? (
+                  <View style={[s.key, { borderWidth: 1.5, borderColor: on ? t.colors.accent : t.colors.dim, backgroundColor: on ? t.colors.accent : "transparent" }]}>{on && <Check size={14} color={t.colors.accent_foreground} strokeWidth={3.2} />}</View>
+                ) : (
+                  <View style={[s.key, { backgroundColor: primary ? alpha(t.colors.solid_foreground, 0.12) : t.colors.hover }]}>
+                    <Text style={[s.keyText, { color: primary ? t.colors.solid_foreground : t.colors.dim }]}>{o.keys.length === 1 && o.keys[0]!.length === 1 ? o.keys[0] : i + 1}</Text>
+                  </View>
+                )}
+                <Text style={[s.optionText, { color: fg }]}>{o.label}</Text>
+              </Tap>
+            );
+          })}
+          {multi && (
+            <Tap disabled={sent !== null || checked.size === 0} haptic={false} style={[s.option, { backgroundColor: t.colors.solid, justifyContent: "center" }]} onPress={submit} accessibilityLabel="Submit the answers">
+              <Text style={{ color: t.colors.solid_foreground, fontFamily: font.semibold, fontSize: 15 }}>{checked.size ? `Submit ${checked.size} ${checked.size === 1 ? "answer" : "answers"}` : "Pick one or more"}</Text>
             </Tap>
-          );
-        })}
-      </View>}
+          )}
+        </View>
+      )}
     </Animated.View>
   );
 }

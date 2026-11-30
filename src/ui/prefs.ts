@@ -20,10 +20,19 @@ export type Prefs = {
   agentsCollapsed: boolean;
   /** the profile opened last */
   lastProfile: string | null;
+  /** profile ids that stay connected next to the one in use; Home shows them together */
+  keepConnected: string[];
+  /** notify when an agent needs you or is done (push; asked in Settings > Notifications) */
+  push: boolean;
+  /** Android: when GitHub was last asked for a newer release (ms epoch), and the version the user said "later" to */
+  updateCheckedAt: number;
+  updateSkipped: string | null;
+  /** Android: the newer release found by the last check */
+  updateFound: { version: string; url: string } | null;
 };
 
 const KEY = "sacherd.prefs";
-const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null };
+const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null, keepConnected: [], push: false, updateCheckedAt: 0, updateSkipped: null, updateFound: null };
 
 let current: Prefs = DEFAULTS;
 let loaded = false;

@@ -53,3 +53,10 @@ export function TerminalSlot({ address, session }: { address: string; session: H
 export function TerminalPool() {
   return null;
 }
+
+// The same names as terminal-slot.tsx exports for Settings and the pane menu; the stores work, nothing reads them here.
+export { getMacros, setMacros, useMacros, type Macro } from "../terminal/macros";
+export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly } from "../terminal/view-only";
+export const openMacroEditor = () => {};
+export const getPoolMax = () => 0;
+export const setPoolMax = (_n: number | null) => {};

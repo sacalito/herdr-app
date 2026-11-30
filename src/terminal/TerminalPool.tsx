@@ -1,4 +1,4 @@
-// The terminal pool: the last 10 terminals shown stay alive (WebView + xterm + stream), so going back to one
+// The terminal pool: the last terminals shown (4 on a phone, 10 on a tablet) stay alive (WebView + xterm + stream), so going back to one
 // is instant. Like herdr-web, which keeps its last 10 tabs mounted, hidden at full size (web/App.tsx).
 //
 // One layer over the whole app (<TerminalPoolHost />, at the root, after the navigator) holds every pooled
@@ -6,11 +6,35 @@
 // rectangle" (showTerminal); the host puts that terminal exactly over the slot. The others stay where they
 // were last shown, invisible and untouchable.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
-import { StyleSheet, View, type HostInstance } from "react-native";
+import { Dimensions, Platform, StyleSheet, View, type HostInstance } from "react-native";
 
-/** How many terminals stay alive. Each is a WebView: on iOS its own process, roughly 40-60 MB with xterm
- * loaded, plus its scrollback (about 1 KB a line at phone width: 5 MB for 5000 lines). */
-export const POOL_MAX = 10;
+/** How many terminals stay alive: 4 on a phone, 10 on a tablet. Each is a WebView: on iOS its own process,
+ * roughly 40-60 MB with xterm loaded, plus its scrollback (about 1 KB a line at phone width: 5 MB for 5000 lines). */
+export const POOL_MAX_PHONE = 4;
+export const POOL_MAX_TABLET = 10;
+function isTablet(): boolean {
+  if (Platform.OS === "ios") return Platform.isPad;
+  const { width, height } = Dimensions.get("window");
+  return Math.min(width, height) >= 600;
+}
+let poolMax: number | null = null;
+export const getPoolMax = () => poolMax ?? (isTablet() ? POOL_MAX_TABLET : POOL_MAX_PHONE);
+/** A setting: how many terminals to keep (1-10); null = by device. Extra ones are dropped at once, oldest first. */
+export function setPoolMax(n: number | null) {
+  poolMax = n === null ? null : Math.min(POOL_MAX_TABLET, Math.max(1, Math.round(n)));
+  const entries = trim(pool.entries, pool.shown?.address);
+  if (entries.length !== pool.entries.length) set({ ...pool, entries });
+}
+/** Drops the least recently shown entries past the limit, never `keep`. */
+function trim(entries: Entry[], keep: string | undefined): Entry[] {
+  while (entries.length > getPoolMax()) {
+    const oldest = entries.reduce((a, b) => (b.address !== keep && (a.address === keep || b.used < a.used) ? b : a));
+    entries = entries.filter((e) => e !== oldest);
+  }
+  return entries;
+}
+/** The pooled terminals, most recently shown first (Cmd+1..9). */
+export const pooledAddresses = () => [...pool.entries].sort((a, b) => b.used - a.used).map((e) => e.address);
 /** xterm scrollback of a pooled terminal (a lone TerminalView keeps 10000). */
 export const POOL_SCROLLBACK = 5000;
 
@@ -33,17 +57,13 @@ const sameRect = (a: PoolRect, b: PoolRect) => a.x === b.x && a.y === b.y && a.w
 let slots = 0;
 export const newSlot = () => ++slots;
 
-/** Shows `address` over `rect`, for the slot that asks. The least recently shown terminal is dropped past POOL_MAX. */
+/** Shows `address` over `rect`, for the slot that asks. The least recently shown terminal is dropped past the pool's size. */
 export function showTerminal(slot: number, address: string, rect: PoolRect) {
   const old = pool.entries.find((e) => e.address === address);
   const same = pool.shown?.slot === slot && pool.shown.address === address;
   if (old && same && sameRect(old.rect, rect)) return;
   // entries keep their order (new ones at the end): the native views are never moved, only added and removed
-  let entries = old ? pool.entries.map((e) => (e === old ? { ...e, rect, used: same ? e.used : ++clock } : e)) : [...pool.entries, { address, rect, used: ++clock }];
-  while (entries.length > POOL_MAX) {
-    const oldest = entries.reduce((a, b) => (b.address !== address && (a.address === address || b.used < a.used) ? b : a));
-    entries = entries.filter((e) => e !== oldest);
-  }
+  const entries = trim(old ? pool.entries.map((e) => (e === old ? { ...e, rect, used: same ? e.used : ++clock } : e)) : [...pool.entries, { address, rect, used: ++clock }], address);
   set({ entries, shown: { slot, address } });
 }
 

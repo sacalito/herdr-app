@@ -3,6 +3,9 @@
 import { useSyncExternalStore } from "react";
 import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
 import { publicKeyOf } from "./keygen";
+import { prefs, setPrefs } from "./prefs";
+import { deleteSnapshot } from "./snapshots";
+import { keyRead } from "./unlock";
 import { ProtectedReadError, getJson, getProtected, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
 
 const LIST_KEY = "sacherd.profiles";
@@ -76,6 +79,8 @@ export async function deleteProfile(id: string): Promise<void> {
   await setJson(LIST_KEY, list);
   await removeProtected(secretKey(id));
   await removeItem(metaKey(id));
+  deleteSnapshot(id);
+  if (prefs().keepConnected.includes(id)) setPrefs({ keepConnected: prefs().keepConnected.filter((x) => x !== id) });
   changed();
 }
 
@@ -87,7 +92,17 @@ export async function loadSecrets(id: string): Promise<ProfileSecrets> {
   if (id === DEMO_PROFILE.id) return { privateKey: "" };
   const meta = await keyMeta(id);
   if (!meta) throw new ProtectedReadError("invalidated", "No key is saved for this host.");
-  const raw = await getProtected(secretKey(id), meta.protection, unlockPrompt(profileById(id)));
+  // the system's own prompt counts as the app's unlock (lock.tsx): tell it how the read went
+  const asks = meta.protection !== "none";
+  if (asks) keyRead("start");
+  let raw: string;
+  try {
+    raw = await getProtected(secretKey(id), meta.protection, unlockPrompt(profileById(id)));
+  } catch (e) {
+    if (asks) keyRead("fail");
+    throw e;
+  }
+  if (asks) keyRead("ok");
   try {
     return JSON.parse(raw) as ProfileSecrets;
   } catch {

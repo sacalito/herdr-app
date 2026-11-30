@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseActivity, parsePrompt } from "../../src/core/prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parsePartial, parsePrompt } from "../../src/core/prompt";
 
 // Synthetic screens, shaped like Claude Code / Codex menus.
 const boxed = `
@@ -173,5 +173,44 @@ describe("parseActivity", () => {
   test("nothing to show", () => {
     expect(parseActivity("$ ls\na b\n$ ")).toBeNull();
     expect(parseActivity("● Done. All tests pass.\n> ")).toBeNull();
+  });
+});
+
+describe("partial answer (item 27)", () => {
+  test("the text block above the spinner", () => {
+    const screen = `
+> why is it slow
+
+● The world is rebuilt every 5 s because
+  each refresh calls doc.get per machine.
+
+  A cache would fix it.
+
+✻ Herding… (8s · ↓ 300 tokens · esc to interrupt)
+──────────
+> `;
+    expect(parsePartial(screen)).toBe("The world is rebuilt every 5 s because\neach refresh calls doc.get per machine.\n\nA cache would fix it.");
+  });
+  test("a tool call or no answer yet: null", () => {
+    expect(parsePartial(claudeWorking)).toBeNull();
+    expect(parsePartial("> hi\n\n✻ Herding… (1s · esc to interrupt)\n")).toBeNull();
+    expect(parsePartial("● Done.\n> ")).toBeNull();
+  });
+});
+
+describe("enrichPrompt / keysOnScreen (items 3, 19, 24)", () => {
+  const tool = { kind: "tool" as const, id: "q1", name: "AskUserQuestion", summary: "", input: { questions: [{ question: "Which?", multiSelect: true, options: [] }] } };
+  test("AskUserQuestion multi-select: submit option taken out, tell-instead = Type something", () => {
+    const p = enrichPrompt(
+      { question: "Which?", options: [{ label: "A", keys: ["1"] }, { label: "B", keys: ["2"] }, { label: "Type something.", keys: ["3"] }, { label: "Submit", keys: ["4"] }, { label: "Cancel", keys: ["esc"] }] },
+      tool,
+    );
+    expect([p.multiSelect, p.submitKeys, p.tellInsteadKeys, p.options.length, p.tool?.id]).toEqual([true, ["4"], ["3"], 4, "q1"]);
+  });
+  test("keys follow the label on the new screen", () => {
+    const seen = { question: "q", options: [{ label: "Yes", keys: ["1"] }, { label: "No", keys: ["2"] }] };
+    expect(keysOnScreen(seen, 1, { question: "q", options: [{ label: "Maybe", keys: ["1"] }, { label: "Yes", keys: ["2"] }, { label: "No", keys: ["3"] }] })).toEqual(["3"]);
+    expect(keysOnScreen(seen, 1, null)).toBeNull();
+    expect(keysOnScreen(seen, 0, { question: "other", options: [{ label: "Z", keys: ["1"] }] })).toBeNull();
   });
 });

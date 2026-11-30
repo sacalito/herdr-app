@@ -73,6 +73,8 @@ export type ChatBlock =
       input: unknown;
       /** filled when its result arrives */
       result?: { text: string; isError: boolean };
+      /** Task / Agent tool: the subagent's progress from its sidechain entries */
+      subagent?: { messages: number; lastTool?: string; done: boolean };
     }
   | { kind: "image"; mediaType: string; base64?: string };
 
@@ -83,6 +85,26 @@ export type ChatMessage = {
   time: number;
   blocks: ChatBlock[];
 };
+
+export type ChatMeta = {
+  /** e.g. "claude-opus-5-5" */
+  model?: string;
+  /** 0-100: last turn's input + cache tokens vs the model's context window */
+  contextPct?: number;
+  /** "default" | "acceptEdits" | "plan" | "bypassPermissions" | ... as Claude Code writes it */
+  mode?: string;
+};
+
+export type TodoItem = { text: string; status: "pending" | "in_progress" | "completed" };
+
+/** A slash command or skill available to an agent (from ~/.claude and the project's .claude on its machine). */
+export type SlashCommand = { name: string; description?: string; source: "builtin" | "user" | "project" | "skill" };
+
+/** One match of a search across agents' transcripts. */
+export type SearchHit = { address?: string; sessionId: string; title?: string; machine: string | null; text: string; time: number };
+
+/** What a session saved on the phone to paint instantly next time (World + each agent's last messages). */
+export type SessionSnapshot = { savedAt: number; world: World; chats: Record<string, ChatMessage[]> };
 
 /** A past Claude Code session of an agent's folder (for the resume picker). */
 export type PastSession = {
@@ -116,6 +138,13 @@ export type ChatPrompt = {
   question: string;
   /** each option = the keys that pick it (terminal.keys names: "1", "enter", "esc", "down") */
   options: { label: string; keys: string[] }[];
+  /** the pending tool call this prompt approves (Bash command, Edit diff, ExitPlanMode plan), from the transcript */
+  tool?: Extract<ChatBlock, { kind: "tool" }>;
+  /** AskUserQuestion with several answers allowed: options toggle with their keys, confirm with `submitKeys` */
+  multiSelect?: boolean;
+  submitKeys?: string[];
+  /** the option that means "No, and tell the agent what to do instead" (typing while the prompt is open picks it first) */
+  tellInsteadKeys?: string[];
 };
 
 export interface ChatFeed {
@@ -131,8 +160,19 @@ export interface ChatFeed {
   /** while the agent works: its live status line read from its screen (Claude Code's spinner line, Codex's
    *  "Working" line), e.g. { line: "Herding…", elapsed: "13s", detail: "↓ 1.3k tokens" }; null when not working */
   readonly activity: ChatActivity | null;
+  /** model / context / permission mode, from the transcript (null = unknown yet) */
+  readonly meta: ChatMeta | null;
+  /** the latest TodoWrite list (null = none in this session) */
+  readonly todos: TodoItem[] | null;
+  /** while working: the answer being written right now, read from the screen (not yet in the transcript) */
+  readonly partial: string | null;
   /** fires on any change of messages / prompt / available */
   subscribe(cb: () => void): () => void;
+  /** why the transcript can't be read right now (machine offline, reconnecting); it keeps retrying. null = fine */
+  readonly readError?: string | null;
+  /** pick prompt option `index` (re-reads the screen first so the keys are right). With `text`: picks the
+   *  "tell it what to do instead" option, then sends the text */
+  choose(index: number | null, text?: string): Promise<void>;
   /** older messages; resolves false when there are no more */
   loadEarlier(): Promise<boolean>;
   close(): void;
@@ -207,6 +247,24 @@ export interface HerdrSession {
   interrupt(address: string): Promise<void>;
   /** past sessions of this agent's folder on its machine, newest first (Claude Code; [] when unknown) */
   sessions(address: string): Promise<PastSession[]>;
+  /** the app came to the foreground: check the link now (3 s), redial at once if dead */
+  wake(): void;
+  /** re-read the world now (pull to refresh); reconnects only when not connected */
+  refresh(): Promise<void>;
+  /** the user looked at this agent's finished turn (sets herdr.seen = turn, like the Herdr app) */
+  markSeen(address: string): Promise<void>;
+  /** a new tab running a program in a folder, optionally sending a first prompt; resolves the new terminal address */
+  startAgent(opts: { space?: string; machine?: string | null; folder: string; program: "claude" | "claude-resume" | "codex" | "shell"; prompt?: string }): Promise<string>;
+  /** search agents' transcripts on their machines (all agents when address is omitted) */
+  search(query: string, opts?: { address?: string; limit?: number }): Promise<SearchHit[]>;
+  /** slash commands and skills the agent can use */
+  commands(address: string): Promise<SlashCommand[]>;
+  /** what to save on the phone for an instant next start */
+  snapshot(): SessionSnapshot;
+  /** register this phone for push (Needs you / Done) on the hub: platform token stored in a herdr-core document */
+  registerPush(device: { platform: "ios" | "android"; token: string; name: string }): Promise<void>;
+  /** remove this phone from the hub's push list */
+  unregisterPush(token: string): Promise<void>;
   /** switch the agent to that session (`/resume <id>`); its ChatFeed follows within ~1 s */
   resume(address: string, sessionId: string): Promise<void>;
   /** a file beside the terminal (terminal.put); resolves the path it landed at */

@@ -41,10 +41,10 @@ class CfTunnel(
   @Volatile private var server: ServerSocket? = null
   @Volatile private var socket: Socket? = null
   @Volatile private var closed = false
+  private val opened = CountDownLatch(1)
 
   /** Opens the WebSocket (blocking) and returns the local port sshj connects to. */
   fun open(): Int {
-    val opened = CountDownLatch(1)
     var failure: SshException? = null
     val url = urlOverride ?: "https://" + hostname.removePrefix("https://").removePrefix("wss://").trimEnd('/') + "/"
     val request = Request.Builder()
@@ -90,6 +90,7 @@ class CfTunnel(
       throw SshException("net", "timed out opening wss://$hostname")
     }
     failure?.let { close(); throw it }
+    if (closed) throw SshException("net", "closed while opening wss://$hostname")
 
     val srv = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
     server = srv
@@ -144,6 +145,7 @@ class CfTunnel(
   fun close() {
     if (closed) return
     closed = true
+    opened.countDown() // wake open() when the connect watchdog closes us
     ws?.close(1000, null)
     try { socket?.close() } catch (_: Exception) {}
     try { server?.close() } catch (_: Exception) {}

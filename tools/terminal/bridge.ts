@@ -2,9 +2,11 @@
 // Bundled by tools/terminal/build.ts into src/terminal/xterm-html.generated.ts. Protocol: src/terminal/protocol.ts.
 // Set up like herdr-web's web/components/Terminal.tsx (font, weights, addons, history replay drawn hidden).
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Terminal, type IMarker, type ITheme } from "@xterm/xterm";
 import {
   DEFAULT_TERM_THEME,
   FONT_SIZE_DEFAULT,
@@ -13,6 +15,7 @@ import {
   HISTORY_STEPS,
   type FromPage,
   type KeyName,
+  type PageInit,
   type TermTheme,
   type ToPage,
 } from "../../src/terminal/protocol";
@@ -20,10 +23,10 @@ import {
 type Host = {
   ReactNativeWebView?: { postMessage(s: string): void };
   /** set by TerminalView before the page loads */
-  __sacherdInit?: { fontSize?: number; theme?: TermTheme; scrollback?: number };
+  __sacherdInit?: PageInit;
   /** a test harness (no React Native) listens here */
   __sacherdPost?: (m: FromPage) => void;
-  __sacherd?: { recv(m: ToPage): void; term: Terminal };
+  __sacherd?: { recv(m: ToPage): void; o(d: string): void; term: Terminal };
 };
 const host = window as unknown as Host;
 
@@ -61,7 +64,10 @@ function xtermTheme(th: TermTheme): ITheme {
 
 const clampFont = (n: number) => Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(n)));
 
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
 function b64ToBytes(s: string): Uint8Array {
+  // native where the engine has it (Safari 18.2, Chrome 140): about 10x the loop below
+  if (fromBase64) return fromBase64(s);
   const bin = atob(s);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -131,9 +137,34 @@ t.onData((d) => {
 });
 t.onBinary((d) => sendKeys(d, true));
 // Shift+Enter (a hardware keyboard): a new line, not Enter. ESC CR, which Claude Code and Codex read as one.
+// Cmd shortcuts (iPad with a keyboard): handled here or handed to the app, never sent to the program.
+// Esc, Ctrl+letter, arrows and the rest of a hardware keyboard are xterm's own business.
 t.attachCustomKeyEventHandler((e) => {
   if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Enter") {
     if (e.type === "keydown") sendKeys("\x1b\r");
+    return false;
+  }
+  if (e.metaKey && !e.ctrlKey && !e.altKey) {
+    const k = e.key.toLowerCase();
+    const down = e.type === "keydown";
+    const font = k === "=" || k === "+" ? 1 : k === "-" ? -1 : 0;
+    if (k === "c") {
+      // copy = what a finished long-press does
+      const text = t.getSelection();
+      if (down && text) post({ t: "select", phase: "end", text });
+    } else if (k === "v") down && post({ t: "cmd", k: "paste" });
+    else if (k === "k") down && t.clear();
+    else if (k === "f") down && post({ t: "cmd", k: "search" });
+    else if (k === "t") down && post({ t: "cmd", k: "new-tab" });
+    else if (/^[1-9]$/.test(k)) down && post({ t: "cmd", k: "switch", n: Number(k) });
+    else if (font) {
+      if (down) {
+        setFont((t.options.fontSize ?? FONT_SIZE_DEFAULT) + font);
+        post({ t: "fontSize", size: t.options.fontSize ?? FONT_SIZE_DEFAULT, final: true });
+      }
+    } else return true;
+    // ours: the browser must not also paste, find or zoom
+    e.preventDefault();
     return false;
   }
   return true;
@@ -141,18 +172,147 @@ t.attachCustomKeyEventHandler((e) => {
 t.onBell(() => post({ t: "bell" }));
 
 function namedKey(k: KeyName): string {
-  // arrows follow the program's cursor mode, as a real keyboard's do
-  const arrow = (c: string) => `\x1b${t.modes.applicationCursorKeysMode ? "O" : "["}${c}`;
+  // arrows, Home and End follow the program's cursor mode, as a real keyboard's do
+  const cursor = (c: string) => `\x1b${t.modes.applicationCursorKeysMode ? "O" : "["}${c}`;
   switch (k) {
     case "esc": return "\x1b";
     case "tab": return "\t";
     case "shift+tab": return "\x1b[Z";
     case "enter": return "\r";
-    case "up": return arrow("A");
-    case "down": return arrow("B");
-    case "left": return arrow("D");
-    case "right": return arrow("C");
+    case "up": return cursor("A");
+    case "down": return cursor("B");
+    case "left": return cursor("D");
+    case "right": return cursor("C");
+    case "home": return cursor("H");
+    case "end": return cursor("F");
+    case "pgup": return "\x1b[5~";
+    case "pgdn": return "\x1b[6~";
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Renderer: WebGL (one canvas, a glyph atlas: several times the DOM renderer on a busy screen), and the DOM
+// renderer whenever WebGL is refused or its context is lost (a WebView in the background loses it).
+
+let gl: WebglAddon | null = null;
+let glTries = 0;
+function useWebgl() {
+  if (gl || init.renderer === "dom" || glTries >= 3 || !t.element) return;
+  glTries++;
+  try {
+    const addon = new WebglAddon();
+    addon.onContextLoss(() => {
+      // xterm goes back to the DOM renderer when the addon is disposed; "fit" (the view is shown) tries again
+      addon.dispose();
+      gl = null;
+      post({ t: "renderer", kind: "dom" });
+    });
+    t.loadAddon(addon);
+    gl = addon;
+    post({ t: "renderer", kind: "webgl" });
+  } catch {
+    gl = null;
+    glTries = 3;
+    post({ t: "renderer", kind: "dom" });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Search in the scrollback: every match highlighted, the current one stronger.
+
+const search = new SearchAddon();
+t.loadAddon(search);
+search.onDidChangeResults((r) => post({ t: "searchResult", index: r.resultIndex + 1, count: r.resultCount }));
+/** #rrggbb `a` over `b`, `k` of a */
+function mix(a: string, b: string, k: number): string {
+  const ch = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2].map((i) => Math.round(ch(a, i) * k + ch(b, i) * (1 - k)).toString(16).padStart(2, "0")).join("")}`;
+}
+function find(q: string, dir: "next" | "prev") {
+  if (!q) {
+    search.clearDecorations();
+    return post({ t: "searchResult", index: 0, count: 0 });
+  }
+  const yellow = theme.ansi[3] ?? "#e5c07b";
+  const opts = {
+    decorations: {
+      matchBackground: mix(yellow, theme.background, 0.4),
+      activeMatchBackground: mix(yellow, theme.background, 0.85),
+      matchOverviewRuler: yellow,
+      activeMatchColorOverviewRuler: yellow,
+    },
+  };
+  if (dir === "next") search.findNext(q, opts);
+  else search.findPrevious(q, opts);
+}
+
+// ---------------------------------------------------------------------------------------------
+// "Copy last command output", best effort. A shell with shell integration says where output starts and ends
+// (OSC 133 C / D). Without it: the lines between the prompt the cursor is on and the prompt before it, a
+// prompt being a line that starts like the current one (or holds its prompt sign). Nothing found: the screen.
+
+let outFrom: IMarker | undefined; // OSC 133 C of the command that runs or ran last
+let outTo: IMarker | undefined; // its OSC 133 D
+t.parser.registerOscHandler(133, (data) => {
+  if (data[0] === "C") {
+    outFrom?.dispose();
+    outTo?.dispose();
+    outFrom = t.registerMarker(0);
+    outTo = undefined;
+  } else if (data[0] === "D" && outFrom && !outTo) outTo = t.registerMarker(0);
+  return false;
+});
+/** Buffer lines [from, to) as text: wrapped rows joined, trailing blanks and blank edges dropped. */
+function textOf(from: number, to: number): string {
+  const b = t.buffer.active;
+  const out: string[] = [];
+  for (let i = Math.max(0, from); i < Math.min(to, b.length); i++) {
+    const line = b.getLine(i);
+    if (!line) continue;
+    const wraps = b.getLine(i + 1)?.isWrapped && i + 1 < to;
+    const text = line.translateToString(!wraps);
+    if (line.isWrapped && out.length) out[out.length - 1] += text;
+    else out.push(text);
+  }
+  while (out.length && !out[0]!.trim()) out.shift();
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  return out.join("\n").slice(-400_000);
+}
+function lastOutput(): { text: string; what: "command" | "screen" } {
+  const b = t.buffer.active;
+  const screen = () => ({ text: textOf(b.viewportY, b.viewportY + t.rows), what: "screen" as const });
+  if (b.type === "alternate") return screen();
+  const cursor = b.baseY + b.cursorY;
+  if (outFrom && outFrom.line >= 0) {
+    const to = outTo && outTo.line >= 0 ? outTo.line : cursor + 1;
+    const text = textOf(outFrom.line, to);
+    if (text) return { text, what: "command" };
+  }
+  // the first row of the (wrapped) line the cursor is on = the prompt now
+  let now = cursor;
+  while (now > 0 && b.getLine(now)?.isWrapped) now--;
+  const typed = (b.getLine(now)?.translateToString(true) ?? "").slice(0, now === cursor ? b.cursorX : undefined).trimEnd();
+  const sign = /[$#%❯➜»]$/.exec(typed)?.[0];
+  const isPrompt = (line: string) => {
+    if (typed.length >= 2 && line.startsWith(typed)) return true;
+    const at = sign ? line.indexOf(`${sign} `) : -1;
+    return at >= 0 && at < 120;
+  };
+  if (!typed) return screen();
+  let end = now;
+  for (let i = now - 1, seen = 0; i >= 0 && now - i < 20_000 && seen < 4; i--) {
+    const line = b.getLine(i);
+    if (!line || line.isWrapped || !isPrompt(line.translateToString(true))) continue;
+    // the command's own line may wrap: its output starts after it
+    let first = i + 1;
+    while (first < end && b.getLine(first)?.isWrapped) first++;
+    const text = textOf(first, end);
+    if (text) return { text, what: "command" };
+    // a command that printed nothing: the one before it
+    end = i;
+    seen++;
+  }
+  return screen();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -484,6 +644,19 @@ function recv(m: ToPage) {
       return sendKeys(namedKey(m.k));
     case "input":
       return t.input(m.d, true);
+    case "raw":
+      t.clearSelection();
+      t.scrollToBottom();
+      return sendKeys(m.d);
+    case "search":
+      return find(m.q, m.dir);
+    case "searchEnd":
+      search.clearDecorations();
+      return t.clearSelection();
+    case "lastOutput":
+      return post({ t: "lastOutput", ...lastOutput() });
+    case "clear":
+      return t.clear();
     case "paste":
       return t.paste(m.d);
     case "ctrl":
@@ -493,6 +666,8 @@ function recv(m: ToPage) {
     case "blur":
       return t.blur();
     case "fit":
+      // sent when the view is shown: a lost WebGL context gets another try
+      useWebgl();
       return refit();
     case "font":
       return setFont(m.size);
@@ -509,7 +684,12 @@ function recv(m: ToPage) {
       return t.clearSelection();
   }
 }
-host.__sacherd = { recv, term: t };
+// output has its own door: no object to build and take apart for every frame of it
+function out(d: string) {
+  queue.push(b64ToBytes(d));
+  schedule();
+}
+host.__sacherd = { recv, o: out, term: t };
 
 // ---------------------------------------------------------------------------------------------
 // Start: measure with the real font, open once the page has a size, then say what fits.
@@ -518,6 +698,7 @@ let fontReady = false;
 function start() {
   if (t.element || !fontReady || !el.clientWidth || !el.clientHeight) return;
   t.open(el);
+  useWebgl();
   fit.fit();
   t.textarea?.addEventListener("focus", () => post({ t: "focus", on: true }));
   t.textarea?.addEventListener("blur", () => post({ t: "focus", on: false }));

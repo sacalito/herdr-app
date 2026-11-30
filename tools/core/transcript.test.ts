@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Transcript, claudeProjectDir, clipJsonLine, parseLines, toolSummary } from "../../src/core/transcript";
 import { utf8Encode } from "../../src/core/bytes";
 import { assistant, noise, toLines, toolResult, turn, user, userBlocks } from "./fixtures/claude";
+import { applySubagents } from "../../src/core/chat";
 import { codexLines } from "./fixtures/codex";
 
 const entries = (xs: unknown[]) => parseLines(utf8Encode(toLines(xs)), 0).entries;
@@ -111,5 +112,55 @@ describe("clipJsonLine", () => {
     expect(back.data).toBe("D".repeat(30));
     const big = JSON.parse(clipJsonLine(JSON.stringify({ source: { data: "Z".repeat(1024 * 1024 + 1) } })));
     expect(big.source.data).toBe("");
+  });
+});
+
+describe("meta, todos, pending tool, subagents (items 10, 29, 3)", () => {
+  test("model, context, mode, todos from the newest entries, even when older pages come later", () => {
+    const usage = (n: number) => ({ input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: n });
+    const lines = [
+      { type: "permission-mode", permissionMode: "default", sessionId: "s" },
+      { ...assistant("a1", { type: "text", text: "old" }), message: { id: "a1", role: "assistant", model: "claude-old", usage: usage(1000), content: [{ type: "text", text: "old" }] } },
+      { ...assistant("a2", { type: "tool_use", id: "td", name: "TodoWrite", input: { todos: [{ content: "write tests", status: "completed" }, { content: "ship", status: "in_progress", activeForm: "Shipping" }] } }) },
+      { type: "permission-mode", permissionMode: "plan", sessionId: "s" },
+      { ...assistant("a3", { type: "text", text: "new" }), message: { id: "a3", role: "assistant", model: "claude-new", usage: usage(99_990), content: [{ type: "text", text: "new" }] } },
+    ];
+    const all = entries(lines);
+    const t = new Transcript("claude");
+    t.append(all.slice(3));
+    t.prepend(all.slice(0, 3));
+    expect(t.meta).toEqual({ mode: "plan", model: "claude-new", contextPct: 50 });
+    expect(t.todos).toEqual([
+      { text: "write tests", status: "completed" },
+      { text: "ship", status: "in_progress" },
+    ]);
+    // more than 200k used once: a 1M window
+    t.append(parseLines(utf8Encode(toLines([{ ...assistant("a4", { type: "text", text: "x" }), message: { id: "a4", role: "assistant", model: "claude-new", usage: usage(400_000), content: [] } }])), 1_000_000).entries);
+    expect(t.meta!.contextPct).toBe(40);
+  });
+
+  test("codex: model, approval policy, context from token_count", () => {
+    const t = new Transcript("codex");
+    t.append(
+      entries([
+        { type: "turn_context", payload: { model: "gpt-x", approval_policy: "on-request" } },
+        { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 64_000 }, model_context_window: 256_000 } } },
+      ]),
+    );
+    expect(t.meta).toEqual({ model: "gpt-x", mode: "on-request", contextPct: 25 });
+  });
+
+  test("the pending tool call and subagent progress", () => {
+    const t = new Transcript("claude");
+    t.append(entries([...turn(1), assistant("m9", { type: "tool_use", id: "ag", name: "Agent", input: { description: "explore" } }), assistant("m9", { type: "tool_use", id: "p", name: "Bash", input: { command: "ls" } })]));
+    expect(t.pendingTool()?.id).toBe("p");
+    expect(t.openSubagents()).toEqual(["ag"]);
+    applySubagents(t, "ag\t0\t12\tRead\nunknown\t1\t3\t\n");
+    const ag = t.messages.at(-1)!.blocks[0] as any;
+    expect(ag.subagent).toEqual({ messages: 12, lastTool: "Read", done: false });
+    applySubagents(t, "ag\t1\t20\tBash\n");
+    expect(t.openSubagents()).toEqual([]);
+    t.append(entries([toolResult("p", "ok")]));
+    expect(t.pendingTool()).toBeNull();
   });
 });

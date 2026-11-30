@@ -165,7 +165,7 @@ export default function FileScreen() {
   else if (kind === "text" && /\.(md|markdown)$/i.test(name))
     body = (
       <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 28 }}>
-        <Markdown text={text ?? ""} />
+        <Markdown text={text ?? ""} selectable />
       </ScrollView>
     );
   else if (kind === "text")

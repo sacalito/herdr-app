@@ -1,15 +1,22 @@
 // One chat message: user bubbles on the right, the assistant's text across the width (markdown),
 // thinking folded, tool calls as rows, images as thumbnails.
 import { Image } from "expo-image";
-import { ChevronRight, Lightbulb } from "lucide-react-native";
+import * as Clipboard from "expo-clipboard";
+import { ChevronRight, Copy, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon } from "lucide-react-native";
 import { memo, useState } from "react";
-import { Text, View } from "react-native";
+import { Platform, Pressable, Share, Text, View } from "react-native";
 import Animated, { FadeIn, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import type { ChatBlock, ChatMessage } from "../../core/contract";
+import { Spinner } from "../bits";
+import { getDraft, setDraft } from "../drafts";
 import { clock } from "../format";
+import * as haptics from "../haptics";
 import { Tap } from "../kit";
-import { font, themed, useTheme } from "../theme";
+import { sheet, toast } from "../overlay";
+import { alpha, font, themed, useTheme } from "../theme";
+import { useChat } from "./context";
 import { Markdown } from "./Markdown";
+import { openImage, sendMessage, type Out } from "./store";
 import { ToolGroup, type ToolBlock } from "./Tools";
 
 const useStyles = themed((t) => ({
@@ -22,6 +29,9 @@ const useStyles = themed((t) => ({
   think: { flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start", paddingVertical: 3 },
   thinkLabel: { color: t.colors.dim, fontFamily: font.medium, fontSize: 14 },
   thinkBody: { borderLeftWidth: 2, borderLeftColor: t.colors.border, paddingLeft: 12, marginTop: 6, marginLeft: 6 },
+  outAction: { color: t.colors.muted, fontFamily: font.semibold, fontSize: 12.5 },
+  found: { borderWidth: 1.5, borderColor: t.colors.working },
+  foundWide: { borderRadius: 12, backgroundColor: alpha(t.colors.working, 0.1), marginHorizontal: -8, paddingHorizontal: 8, paddingVertical: 6 },
   image: { width: 220, height: 134, borderRadius: 16, backgroundColor: t.colors.raised },
   imageMissing: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: t.colors.hover, overflow: "hidden" },
 }));
@@ -50,8 +60,87 @@ function Thinking({ text }: { text: string }) {
 function Picture({ block }: { block: Extract<ChatBlock, { kind: "image" }> }) {
   const s = useStyles();
   if (!block.base64) return <Text style={s.imageMissing}>Image</Text>;
-  return <Image source={{ uri: `data:${block.mediaType};base64,${block.base64}` }} style={s.image} contentFit="cover" transition={150} />;
+  const uri = `data:${block.mediaType};base64,${block.base64}`;
+  return (
+    <Tap onPress={() => openImage(uri)} scale={0.98} accessibilityLabel="Open the image">
+      <Image source={{ uri }} style={s.image} contentFit="cover" transition={150} />
+    </Tap>
+  );
 }
+
+/** A message's words: its text blocks joined (markdown as written). */
+export const messageText = (m: ChatMessage) => m.blocks.map((b) => (b.kind === "text" ? b.text : "")).filter(Boolean).join("\n\n");
+
+/** Markdown with its marks taken off, for a plain copy. */
+const plain = (md: string) =>
+  md
+    .replace(/```[a-z]*\n?/gi, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+
+/** Long-press on a message: copy, share, quote it into the message box, send a prompt again. */
+function useActions(m: ChatMessage) {
+  const chat = useChat();
+  return () => {
+    const body = messageText(m);
+    if (!body) return;
+    haptics.bump();
+    sheet({
+      title: m.role === "user" ? "Your message" : "The agent's answer",
+      message: body.length > 140 ? `${body.slice(0, 140).trim()}…` : body,
+      actions: [
+        { label: "Copy", icon: Copy, onPress: () => void Clipboard.setStringAsync(m.role === "user" ? body : plain(body)).then(() => toast("Copied", "ok")) },
+        ...(m.role === "assistant" ? [{ label: "Copy as Markdown", icon: FileCode2, onPress: () => void Clipboard.setStringAsync(body).then(() => toast("Copied", "ok")) }] : []),
+        ...(Platform.OS !== "web" ? [{ label: "Share", icon: ShareIcon, onPress: () => void Share.share({ message: body }).catch(() => {}) }] : []),
+        ...(chat
+          ? [
+              {
+                label: "Quote in my message",
+                icon: Quote,
+                onPress: () => {
+                  const quoted = body.split("\n").map((l) => `> ${l}`).join("\n");
+                  const now = getDraft(chat.address);
+                  setDraft(chat.address, `${now ? `${now.trimEnd()}\n\n` : ""}${quoted}\n\n`);
+                },
+              },
+              ...(m.role === "user" ? [{ label: "Send this prompt again", icon: RotateCcw, onPress: () => void sendMessage(chat.session, chat.feed, chat.address, body, { busy: false }) }] : []),
+            ]
+          : []),
+      ],
+    });
+  };
+}
+
+const OUT_LABEL: Record<Out["state"], string> = { sending: "Sending…", queued: "Queued: it reads this when the turn ends", sent: "Sent", failed: "Not sent" };
+
+/** A message that was just sent and is not in the transcript yet, with where it is. */
+export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop }: { out: Out; now: number; onRetry: () => void; onDrop: () => void }) {
+  const s = useStyles();
+  const t = useTheme();
+  const slow = out.state === "sending" && now - out.time > 5000;
+  return (
+    <View style={s.user}>
+      <View style={[s.bubble, out.state !== "sent" && { opacity: out.state === "failed" ? 1 : 0.72 }, out.state === "failed" && { borderWidth: 1, borderColor: t.colors.blocked }]}>
+        <Text style={s.userText} selectable>{out.text}</Text>
+      </View>
+      {out.state === "failed" ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginRight: 4 }}>
+          <Text style={[s.time, { color: t.colors.blocked }]} numberOfLines={1}>Not sent{out.error ? `: ${out.error}` : ""}</Text>
+          <Tap onPress={onRetry} hitSlop={10} accessibilityLabel="Try sending again"><Text style={[s.outAction, { color: t.colors.accent }]}>Retry</Text></Tap>
+          <Tap onPress={onDrop} hitSlop={10} accessibilityLabel="Remove this message"><Text style={s.outAction}>Remove</Text></Tap>
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginRight: 4 }}>
+          {out.state === "sending" && <Spinner size={11} color={t.colors.dim} />}
+          <Text style={s.time}>{slow ? "Still sending…" : OUT_LABEL[out.state]}</Text>
+        </View>
+      )}
+    </View>
+  );
+});
+
 
 type Part = { kind: "tools"; tools: ToolBlock[]; key: string } | { kind: "block"; block: Exclude<ChatBlock, { kind: "tool" }>; key: string };
 
@@ -68,8 +157,9 @@ function parts(blocks: ChatBlock[]): Part[] {
   return out;
 }
 
-export const Message = memo(function Message({ message: m, now }: { message: ChatMessage; now: number }) {
+export const Message = memo(function Message({ message: m, now, found }: { message: ChatMessage; now: number; /** the in-chat search is on this message */ found?: boolean }) {
   const s = useStyles();
+  const actions = useActions(m);
   if (m.role === "system") {
     const text = m.blocks.map((b) => (b.kind === "text" ? b.text : "")).join(" ").trim();
     return text ? <Text style={s.system}>{text}</Text> : null;
@@ -81,16 +171,16 @@ export const Message = memo(function Message({ message: m, now }: { message: Cha
       <View style={s.user}>
         {images.map((b, i) => <Picture key={i} block={b} />)}
         {!!text && (
-          <View style={s.bubble}>
-            <Text style={s.userText} selectable>{text}</Text>
-          </View>
+          <Pressable style={[s.bubble, found && s.found]} onLongPress={actions} delayLongPress={350}>
+            <Text style={s.userText}>{text}</Text>
+          </Pressable>
         )}
         <Text style={s.time}>{clock(m.time, now)}</Text>
       </View>
     );
   }
   return (
-    <View style={s.assistant}>
+    <Pressable style={[s.assistant, found && s.foundWide]} onLongPress={actions} delayLongPress={350}>
       {parts(m.blocks).map((p) =>
         p.kind === "tools" ? (
           <ToolGroup key={p.key} tools={p.tools} />
@@ -102,6 +192,6 @@ export const Message = memo(function Message({ message: m, now }: { message: Cha
           <Picture key={p.key} block={p.block} />
         ),
       )}
-    </View>
+    </Pressable>
   );
 });

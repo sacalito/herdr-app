@@ -74,6 +74,8 @@ export type Pane = {
   path: string;
   program?: Program;
   status?: Status;
+  /** the shared terminal's size now, when herdr-core reports it */
+  size?: { cols: number; rows: number };
 };
 
 export type World = {

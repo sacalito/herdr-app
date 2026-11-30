@@ -137,3 +137,53 @@ describe("framing", () => {
     expect(await hc.closed).toContain("refused hello");
   });
 });
+
+describe("channels (item 22) and suspect calls (item 2)", () => {
+  test("frames of a closed channel are dropped; a late answer to a timed-out attach is closed", async () => {
+    const f = fakeHc();
+    const hc = new HcClient(f.transport);
+    f.push(utf8Encode(HELLO));
+    await hc.ready;
+    let suspect = "";
+    hc.onSuspect = (m) => (suspect = m);
+    // attach that times out
+    const late = hc.call("terminal.attach", { terminal: "t1" }, { timeoutMs: 30, handlers: { onData: () => {}, onClose: () => {} } });
+    await tick();
+    f.drain();
+    const req = JSON.parse(utf8Decode(f.frames.at(-1)!.payload));
+    await expect(late).rejects.toMatchObject({ kind: "timeout" });
+    expect(suspect).toBe("terminal.attach");
+    f.answer(req.id, { channel: 77 });
+    f.drain();
+    const closeFrame = f.frames.at(-1)!;
+    expect([closeFrame.channel, closeFrame.kind]).toEqual([77, FRAME.CLOSE]);
+    // its frames are dropped, not held forever
+    f.push(frame(77, FRAME.DATA, "late output"));
+    expect((hc as any).early.has(77)).toBe(false);
+    // a channel closed by hc: same
+    const seen: string[] = [];
+    const o = hc.open("events.subscribe", {}, { onData: (b) => seen.push(utf8Decode(b)), onClose: () => seen.push("closed") });
+    await tick();
+    f.drain();
+    f.answer(JSON.parse(utf8Decode(f.frames.at(-1)!.payload)).id, { channel: 78 });
+    await o;
+    f.push(frame(78, FRAME.CLOSE, new Uint8Array(0)));
+    f.push(frame(78, FRAME.DATA, "after close"));
+    expect(seen).toEqual(["closed"]);
+    expect((hc as any).early.has(78)).toBe(false);
+  });
+
+  test("a 2 MB frame in 1 KB chunks is assembled once (item 12)", () => {
+    const big = new Uint8Array(2 * 1024 * 1024).map((_, i) => i & 255);
+    const all = frame(3, FRAME.DATA, big);
+    let got: Uint8Array | null = null;
+    const r = new FrameReader((_c, _k, p) => (got = p));
+    const t0 = performance.now();
+    for (let i = 0; i < all.length; i += 1024) r.push(all.subarray(i, i + 1024));
+    const ms = performance.now() - t0;
+    expect(got!.length).toBe(big.length);
+    expect(got![123456]).toBe(big[123456]!);
+    expect(ms).toBeLessThan(500);
+  });
+});
+

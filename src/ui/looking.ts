@@ -17,3 +17,6 @@ export function useLooking() {
     () => null,
   );
 }
+
+/** The pane on screen right now, read outside React (the notification handler). */
+export const lookingAt = () => looking;

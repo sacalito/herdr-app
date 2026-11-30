@@ -57,7 +57,28 @@ export const FONT_SIZE_MAX = 24;
 export const HISTORY_STEPS = [500, 2000, 5000, 10000] as const;
 
 /** Keys the key bar sends by name: the page turns them into bytes (arrows follow the cursor mode). */
-export type KeyName = "esc" | "tab" | "shift+tab" | "enter" | "up" | "down" | "left" | "right";
+export type KeyName = "esc" | "tab" | "shift+tab" | "enter" | "up" | "down" | "left" | "right" | "pgup" | "pgdn" | "home" | "end";
+
+/** What the page is first given (window.__sacherdInit, set before it loads). */
+export type PageInit = {
+  fontSize?: number;
+  theme?: TermTheme;
+  /** xterm scrollback in lines */
+  scrollback?: number;
+  /** "webgl" (default) draws on the GPU and falls back to "dom" by itself when it cannot */
+  renderer?: "webgl" | "dom";
+};
+
+/** A hardware keyboard's Cmd shortcut the page hands to the app. */
+export type TermCommand =
+  /** Cmd+V */
+  | { k: "paste" }
+  /** Cmd+T */
+  | { k: "new-tab" }
+  /** Cmd+F */
+  | { k: "search" }
+  /** Cmd+1..9: the n-th pooled terminal */
+  | { k: "switch"; n: number };
 
 /** React Native -> page */
 export type ToPage =
@@ -70,6 +91,16 @@ export type ToPage =
   | { t: "key"; k: KeyName }
   /** typed as is (through xterm, so an armed Ctrl applies) */
   | { t: "input"; d: string }
+  /** sent to the program as is: control codes, a macro (nothing is applied to it) */
+  | { t: "raw"; d: string }
+  /** find in the scrollback: highlights every match, moves to the next / previous one. "" = nothing */
+  | { t: "search"; q: string; dir: "next" | "prev" }
+  /** search is over: highlights off */
+  | { t: "searchEnd" }
+  /** asks for the last command's output; answered with "lastOutput" */
+  | { t: "lastOutput" }
+  /** forget the scrollback (Cmd+K) */
+  | { t: "clear" }
   /** pasted (bracketed when the program asked for it) */
   | { t: "paste"; d: string }
   | { t: "ctrl"; on: boolean }
@@ -103,5 +134,12 @@ export type FromPage =
   /** the armed Ctrl was used */
   | { t: "ctrl"; on: boolean }
   | { t: "link"; url: string }
+  /** which renderer draws now ("dom" after WebGL was refused or its context was lost) */
+  | { t: "renderer"; kind: "webgl" | "dom" }
+  /** search: the match shown (1-based, 0 = none) of how many */
+  | { t: "searchResult"; index: number; count: number }
+  /** what = "command": between the last two prompts; "screen": no prompt found, the screen as it is */
+  | { t: "lastOutput"; text: string; what: "command" | "screen" }
+  | ({ t: "cmd" } & TermCommand)
   | { t: "bell" }
   | { t: "error"; message: string };

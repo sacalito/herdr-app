@@ -27,6 +27,9 @@ export type HcTerminal = {
   status?: { app?: string; state?: string; kind?: string | null; msg?: string } | null;
   status_ms?: number | null;
   foreground?: { name?: string; cwd?: string; pid?: number; argv?: string[] } | null;
+  /** the shared terminal's size now (set by its active viewer) */
+  cols?: number;
+  rows?: number;
 };
 
 export type DocNode = { id: string; type: string; children?: DocNode[]; content?: { terminal?: string }; size?: { weight?: number } };
@@ -136,7 +139,25 @@ export class WorldBuilder {
   private stopped = false;
   private hc: HcClient | null = null;
 
-  constructor(private onWorld: (w: World) => void) {}
+  /** the last published world, serialized: an unchanged world is not published again (item 11) */
+  private lastJson = "";
+  /** ms epoch of the last events.subscribe bytes (heartbeats every 15 s): the session's watchdog */
+  lastEventAt = 0;
+
+  /**
+   * onWorld: the world changed (UI). onRefresh: after every refresh, changed or not (feeds look at
+   * their terminal's raw facts, which the world does not carry).
+   */
+  constructor(
+    private onWorld: (w: World) => void,
+    private onRefresh?: (w: World) => void,
+  ) {}
+
+  /** A world saved on the phone, shown (marked not connected) until the first refresh (item 7). */
+  seed(w: World) {
+    if (this.world.spaces.length || this.world.machines.length) return;
+    this.world = { ...w, connected: false };
+  }
 
   get current() {
     return this.world;
@@ -165,12 +186,14 @@ export class WorldBuilder {
   /** Start on a fresh connection (first connect and every reconnect). */
   async attach(hc: HcClient) {
     this.hc = hc;
+    this.lastEventAt = Date.now();
     this.homes.clear();
     if (!this.tick) this.tick = setInterval(() => this.refresh(), REFRESH_MS);
     const lines = new JsonLines();
     try {
       await hc.open("events.subscribe", {}, {
         onData: (bytes) => {
+          this.lastEventAt = Date.now();
           // any fact change (heartbeats aside) means the world may have changed: one refresh per burst
           if (lines.push(bytes).some((e) => !isHeartbeat(e))) this.soon();
         },
@@ -204,6 +227,12 @@ export class WorldBuilder {
     }, 120);
   }
 
+  /** A refresh that starts now (waits for one already running first): pull to refresh. */
+  async refreshNow() {
+    for (let i = 0; i < 200 && this.refreshing; i++) await new Promise((r) => setTimeout(r, 50));
+    await this.refresh();
+  }
+
   async refresh() {
     const hc = this.hc;
     if (!hc?.alive || this.stopped) return;
@@ -213,8 +242,17 @@ export class WorldBuilder {
     }
     this.refreshing = true;
     try {
-      const w = await this.build(hc);
-      if (this.hc === hc && !this.stopped) this.publish(w);
+      // first the world with the git info known so far, at once; then the missing git info, in parallel
+      const data = await this.fetch(hc);
+      if (this.hc !== hc || this.stopped) return;
+      const w = this.compose(data);
+      this.publish(w);
+      this.onRefresh?.(w);
+      const missing = data.gitKeys.filter((k) => !this.gitFresh(k));
+      if (missing.length) {
+        const changed = await Promise.all(missing.map((k) => this.gitInfo(hc, k)));
+        if (changed.some(Boolean) && this.hc === hc && !this.stopped) this.publish(this.compose(data));
+      }
     } catch {
       // a failed refresh keeps the last world; the next tick tries again
     } finally {
@@ -226,14 +264,14 @@ export class WorldBuilder {
     }
   }
 
-  private async build(hc: HcClient): Promise<World> {
+  /** Everything a world is made of, from hc: terminals, machines, each machine's layout and home. */
+  private async fetch(hc: HcClient) {
     const [list, machineList] = await Promise.all([
       hc.call<{ terminals: HcTerminal[] }>("terminal.list", {}),
       hc.call<{ machines: { name: string; state: string; temporary?: boolean }[] }>("machine.list", {}),
     ]);
     const remotes = machineList.machines.filter((m) => !m.temporary).sort((a, b) => a.name.localeCompare(b.name));
     const all: Machine[] = [{ name: null, connected: true }, ...remotes.map((m) => ({ name: m.name, connected: m.state === "connected" }))];
-
     const docs = await Promise.all(
       all.map(async (m) => {
         if (!m.connected) return { m: m.name, spaces: [] as DocSpace[] };
@@ -247,25 +285,35 @@ export class WorldBuilder {
     );
     // the hub's own core: only when it has spaces of its own
     const showLocal = docs[0]!.spaces.length > 0;
-    const machines = showLocal ? all : all.slice(1);
-
+    const used = (showLocal ? docs : docs.slice(1)).filter((d) => d.spaces.length);
+    // homes of every machine with spaces, in parallel (cached after the first time)
+    const homes = new Map<string | null, string>(await Promise.all(used.map(async (d) => [d.m, await this.home(hc, d.m)] as const)));
     const terms = new Map(list.terminals.map((t) => [t.address, t]));
+    const gitKeys: string[] = [];
+    for (const { m, spaces } of used)
+      for (const ds of spaces) {
+        const cwd = firstCwd(ds, m, terms);
+        if (cwd) gitKeys.push(gitKey(m, cwd));
+      }
+    return { all, showLocal, used, homes, terms, gitKeys };
+  }
+
+  /** The world from fetched data and the git info cached now. */
+  private compose(data: Awaited<ReturnType<WorldBuilder["fetch"]>>): World {
+    const { all, showLocal, used, homes, terms } = data;
+    const machines = showLocal ? all : all.slice(1);
     this.terms = terms;
     const spaces: Space[] = [];
     const agents: Agent[] = [];
     const panes: Pane[] = [];
 
-    for (const { m, spaces: docSpaces } of showLocal ? docs : docs.slice(1)) {
-      if (!docSpaces.length) continue;
-      const home = await this.home(hc, m);
+    for (const { m, spaces: docSpaces } of used) {
+      const home = homes.get(m) ?? "";
       for (const ds of docSpaces) {
         const spaceId = prefix(m, ds.id);
-        const first = ds.tabs
-          .flatMap((t) => leaves(t.root))
-          .map((a) => terms.get(prefix(m, a)))
-          .find(Boolean);
-        const cwd = first?.foreground?.cwd ?? first?.cwd;
-        const git = cwd ? await this.gitInfo(hc, m, cwd) : {};
+        const cwd = firstCwd(ds, m, terms);
+        const c = cwd ? this.git.get(gitKey(m, cwd)) : undefined;
+        const git = c ? { ...(c.repo ? { repo: c.repo } : {}), ...(c.branch ? { branch: c.branch } : {}) } : {};
         const autoName = git.repo ?? (cwd ? (cwd === home ? "~" : basename(cwd)) : "space");
         const spaceName = ds.name || autoName;
         const tabs: Tab[] = (ds.tabs ?? []).map((dt, i) => {
@@ -281,7 +329,7 @@ export class WorldBuilder {
           for (const t of ts) {
             const p = programOf(t);
             const st = statusOf(t);
-            panes.push({
+            const pane: Pane & { size?: { cols: number; rows: number } } = {
               id: t.address,
               tab: prefix(m, dt.id),
               title: (p?.agent || SHELLS.has(p?.key ?? "")) && p ? p.name : clean(t.title) || p?.name || "shell",
@@ -289,7 +337,10 @@ export class WorldBuilder {
               path: t.foreground?.cwd ?? t.cwd,
               program: p,
               status: st,
-            });
+              // the shared terminal's size now (not in the contract yet: Pane.size?: { cols; rows })
+              ...(t.cols && t.rows ? { size: { cols: t.cols, rows: t.rows } } : {}),
+            };
+            panes.push(pane);
             if (st && p?.agent) {
               agents.push({
                 address: t.address,
@@ -321,11 +372,15 @@ export class WorldBuilder {
     return { machines, spaces, agents, panes, connected: true };
   }
 
-  /** Repo and branch of a folder on a machine, cached for 30 s. */
-  private async gitInfo(hc: HcClient, m: string | null, cwd: string): Promise<{ repo?: string; branch?: string }> {
-    const key = `${m ?? ""}\0${cwd}`;
+  private gitFresh(key: string) {
     const c = this.git.get(key);
-    if (c && Date.now() - c.at < GIT_TTL_MS) return { repo: c.repo, branch: c.branch };
+    return !!c && Date.now() - c.at < GIT_TTL_MS;
+  }
+
+  /** Repo and branch of a folder on a machine (cached 30 s). True when it differs from what was cached. */
+  private async gitInfo(hc: HcClient, key: string): Promise<boolean> {
+    const [mk, cwd] = key.split("\0") as [string, string];
+    const m = mk || null;
     let repo: string | undefined;
     let branch: string | undefined;
     try {
@@ -335,17 +390,34 @@ export class WorldBuilder {
         repo = top ? basename(top) : undefined;
         branch = br === "HEAD" ? "detached" : br;
       }
-    } catch {}
+    } catch {
+      return false;
+    }
+    const old = this.git.get(key);
     this.git.set(key, { at: Date.now(), repo, branch });
-    return { repo, branch };
+    return old?.repo !== repo || old?.branch !== branch;
   }
 
   private publish(w: World) {
+    const json = JSON.stringify(w);
+    if (json === this.lastJson) return;
+    this.lastJson = json;
     this.world = w;
     this.onWorld(w);
   }
 }
 
-function isHeartbeat(e: any): boolean {
+const gitKey = (m: string | null, cwd: string) => `${m ?? ""}\0${cwd}`;
+
+/** The folder of a space's first terminal (its git repo names the space). */
+function firstCwd(ds: DocSpace, m: string | null, terms: Map<string, HcTerminal>): string | undefined {
+  const first = (ds.tabs ?? [])
+    .flatMap((t) => leaves(t.root))
+    .map((a) => terms.get(prefix(m, a)))
+    .find(Boolean);
+  return first?.foreground?.cwd ?? first?.cwd;
+}
+
+export function isHeartbeat(e: any): boolean {
   return e?.method === "heartbeat" || e?.type === "heartbeat" || e?.kind === "heartbeat" || e?.params?.type === "heartbeat" || e?.event === "heartbeat";
 }

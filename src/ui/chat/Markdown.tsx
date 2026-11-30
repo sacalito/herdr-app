@@ -118,7 +118,7 @@ function inline(tokens: Token[] | undefined, s: S, key = "i"): ReactNode[] {
 const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
 const unescape = (text: string) => text.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ENTITIES[m] ?? m);
 
-function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): ReactNode[] {
+function blocks(tokens: Token[], s: S, key: string, sel: boolean, textStyle?: TextStyle): ReactNode[] {
   const out: ReactNode[] = [];
   let first = true;
   tokens.forEach((tok, i) => {
@@ -130,15 +130,15 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
         return;
       case "heading": {
         const h = tok as Tokens.Heading;
-        node = <Text key={k} style={[h.depth <= 1 ? s.h1 : h.depth === 2 ? s.h2 : s.h3, first ? undefined : { marginTop: 18 }]} selectable>{inline(h.tokens, s, k)}</Text>;
+        node = <Text key={k} style={[h.depth <= 1 ? s.h1 : h.depth === 2 ? s.h2 : s.h3, first ? undefined : { marginTop: 18 }]} selectable={sel}>{inline(h.tokens, s, k)}</Text>;
         break;
       }
       case "paragraph":
-        node = <Text key={k} style={[s.p, textStyle, gap]} selectable>{inline((tok as Tokens.Paragraph).tokens, s, k)}</Text>;
+        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel}>{inline((tok as Tokens.Paragraph).tokens, s, k)}</Text>;
         break;
       case "text": {
         const tx = tok as Tokens.Text;
-        node = <Text key={k} style={[s.p, textStyle, gap]} selectable>{tx.tokens ? inline(tx.tokens, s, k) : unescape(tx.text)}</Text>;
+        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel}>{tx.tokens ? inline(tx.tokens, s, k) : unescape(tx.text)}</Text>;
         break;
       }
       case "code": {
@@ -147,7 +147,7 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
         break;
       }
       case "blockquote":
-        node = <View key={k} style={[s.quote, gap]}>{blocks((tok as Tokens.Blockquote).tokens, s, k, { color: s.del.color })}</View>;
+        node = <View key={k} style={[s.quote, gap]}>{blocks((tok as Tokens.Blockquote).tokens, s, k, sel, { color: s.del.color })}</View>;
         break;
       case "hr":
         node = <View key={k} style={[s.hr, gap]} />;
@@ -166,7 +166,7 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
                 ) : (
                   <Text style={s.bullet}>•</Text>
                 )}
-                <View style={{ flex: 1, minWidth: 0 }}>{blocks(item.tokens, s, `${k}-${n}-`, textStyle)}</View>
+                <View style={{ flex: 1, minWidth: 0 }}>{blocks(item.tokens, s, `${k}-${n}-`, sel, textStyle)}</View>
               </View>
             ))}
           </View>
@@ -187,7 +187,7 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
               {tb.rows.map((row, r) => (
                 <View key={r} style={[s.tr, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: s.cell.borderRightColor }]}>
                   {row.map((cell, n) => (
-                    <View key={n} style={[s.cell, { width: widths[n] }]}><Text style={s.cellText} selectable>{inline(cell.tokens, s, `${k}r${r}c${n}`)}</Text></View>
+                    <View key={n} style={[s.cell, { width: widths[n] }]}><Text style={s.cellText} selectable={sel}>{inline(cell.tokens, s, `${k}r${r}c${n}`)}</Text></View>
                   ))}
                 </View>
               ))}
@@ -197,10 +197,10 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
         break;
       }
       case "html":
-        node = <Text key={k} style={[s.p, gap]} selectable>{(tok as Tokens.HTML).text.trim()}</Text>;
+        node = <Text key={k} style={[s.p, gap]} selectable={sel}>{(tok as Tokens.HTML).text.trim()}</Text>;
         break;
       default:
-        node = "raw" in tok && tok.raw.trim() ? <Text key={k} style={[s.p, gap]} selectable>{tok.raw}</Text> : null;
+        node = "raw" in tok && tok.raw.trim() ? <Text key={k} style={[s.p, gap]} selectable={sel}>{tok.raw}</Text> : null;
     }
     if (node) {
       out.push(node);
@@ -210,17 +210,29 @@ function blocks(tokens: Token[], s: S, key: string, textStyle?: TextStyle): Reac
   return out;
 }
 
-export const Markdown = memo(function Markdown({ text, dim }: { text: string; dim?: boolean }) {
+// Parsed markdown is kept (by its text), so a message scrolled away and back, or re-rendered because a
+// neighbour changed, is not parsed again. A streaming message changes its text every tick: only the latest
+// few hundred are kept.
+const lexed = new Map<string, Token[] | null>();
+function lex(text: string): Token[] | null {
+  const hit = lexed.get(text);
+  if (hit !== undefined) return hit;
+  let tokens: Token[] | null;
+  try {
+    tokens = lexer(text, { gfm: true, breaks: true });
+  } catch {
+    tokens = null;
+  }
+  if (lexed.size > 400) for (const k of [...lexed.keys()].slice(0, 100)) lexed.delete(k);
+  lexed.set(text, tokens);
+  return tokens;
+}
+
+export const Markdown = memo(function Markdown({ text, dim, selectable = false }: { text: string; dim?: boolean; /** let the text be selected (off in the chat: a long press there opens the message actions) */ selectable?: boolean }) {
   const s = useStyles();
   const t = useTheme();
-  const tokens = useMemo(() => {
-    try {
-      return lexer(text, { gfm: true, breaks: true });
-    } catch {
-      return null;
-    }
-  }, [text]);
+  const tokens = useMemo(() => lex(text), [text]);
   if (!tokens) return <Text style={s.p} selectable>{text}</Text>;
-  return <View>{blocks(tokens, s, "b", dim ? { color: t.colors.muted, fontSize: 14.5, lineHeight: 22 } : undefined)}</View>;
+  return <View>{blocks(tokens, s, "b", selectable, dim ? { color: t.colors.muted, fontSize: 14.5, lineHeight: 22 } : undefined)}</View>;
 });
 

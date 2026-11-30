@@ -1,9 +1,9 @@
 // The chat with one agent, like a chat app: its transcript (ChatFeed), newest at the bottom.
 // It follows new output while you are at the bottom and stays put when you scroll up ("jump to latest" brings
 // you back); older messages load when you reach the top; a blocked agent's question sits above the message box.
-import { ArrowDown, Asterisk, MessagesSquare, SquareTerminal } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { FlatList, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { ArrowDown, Asterisk, ChevronDown, ChevronUp, MessagesSquare, Search, SquareTerminal, X } from "lucide-react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { FlatList, Platform, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,14 +11,19 @@ import type { Agent, ChatActivity, ChatFeed, ChatMessage, HerdrSession } from ".
 import { Spinner } from "../bits";
 import { duration, useNow } from "../format";
 import * as haptics from "../haptics";
-import { Button, Tap } from "../kit";
-import { toast } from "../overlay";
+import { Button, IconButton, Tap } from "../kit";
 import { MAX_WIDTH, alpha, font, themed, useTheme } from "../theme";
 import { clearRunning, closeResume, useResumeRequest, useRunning } from "./commands";
 import { Composer } from "./Composer";
-import { Message } from "./Message";
+import { ChatContext, machineOf, useChat, type ChatCtx } from "./context";
+import { ImageViewer } from "./ImageViewer";
+import { Markdown } from "./Markdown";
+import { Message, OutBubble } from "./Message";
+import { MetaBar } from "./MetaBar";
 import { PromptCard } from "./PromptCard";
 import { ResumeSheet } from "./ResumeSheet";
+import { dropOut, reconcile, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
+import { TodoStrip } from "./TodoStrip";
 
 const useStyles = themed((t) => ({
   list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
@@ -30,6 +35,15 @@ const useStyles = themed((t) => ({
   workingAge: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ["tabular-nums"] },
   workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 2 },
   workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
+  partial: { opacity: 0.75, marginBottom: 12, paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: alpha(t.colors.working, 0.45) },
+  readError: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: alpha(t.colors.working, 0.1), borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: alpha(t.colors.working, 0.3) },
+  readErrorText: { flex: 1, color: t.colors.working, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
+  searchBar: { flexDirection: "row", alignItems: "center", gap: 6, height: 46, paddingLeft: 14, paddingRight: 4, backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
+  searchInput: { flex: 1, minWidth: 60, height: 44, color: t.colors.foreground, fontFamily: font.regular, fontSize: 15.5, padding: 0, marginLeft: 3 },
+  searchCount: { flexShrink: 0, minWidth: 52, textAlign: "right", color: t.colors.dim, fontFamily: font.medium, fontSize: 12.5, fontVariant: ["tabular-nums"] },
+  searchBtn: { width: 36, height: 40 },
+  searchOlder: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 34, paddingHorizontal: 14, backgroundColor: t.colors.hover },
+  searchOlderText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.5 },
   running: { flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 4, marginBottom: 4 },
   runningText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14 },
   pill: { position: "absolute", alignSelf: "center", bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: 13, borderRadius: 18, backgroundColor: t.colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
@@ -56,7 +70,7 @@ function useFeed(feed: ChatFeed) {
     () => version.current,
     () => 0,
   );
-  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading, activity: feed.activity }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading, activity: feed.activity, meta: feed.meta, todos: feed.todos, partial: feed.partial, readError: feed.readError ?? null }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /**
@@ -100,23 +114,73 @@ function Working({ activity, since }: { activity: ChatActivity | null; since: nu
 
 const GAP_FOR_TIME = 20 * 60_000;
 
-export function ChatView({ session, address, agent, onOpenTerminal }: { session: HerdrSession; address: string; agent?: Agent; onOpenTerminal: () => void }) {
+/** One row of the list: a message of the transcript, or one just sent that the transcript does not have yet. */
+type Row = { key: string; kind: "msg"; message: ChatMessage; divider: string | null; gap: number; found: boolean } | { key: string; kind: "out"; out: Out };
+
+const dividerOf = (time: number) => new Date(time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+const searchable = (m: ChatMessage) => m.blocks.map((b) => (b.kind === "text" ? b.text : b.kind === "tool" ? `${b.name} ${b.summary}` : "")).join("\n").toLowerCase();
+
+const RowView = memo(function RowView({ row, now, busy }: { row: Row; now: number; busy: boolean }) {
+  const s = useStyles();
+  const chat = useChat();
+  if (row.kind === "out")
+    return (
+      <View style={[s.item, { marginTop: 14 }]}>
+        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.feed, chat.address, row.out.id, busy)} onDrop={() => chat && dropOut(chat.address, row.out.id)} />
+      </View>
+    );
+  return (
+    <View style={[s.item, { marginTop: row.gap }]}>
+      {row.divider && <Text style={s.divider}>{row.divider}</Text>}
+      <Message message={row.message} now={now} found={row.found} />
+    </View>
+  );
+});
+
+export function ChatView({ session, address, agent, folder, onOpenTerminal }: { session: HerdrSession; address: string; agent?: Agent; /** the pane's folder, absolute (for @file and "Open file") */ folder?: string; onOpenTerminal: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const feed = useMemo(() => session.chat(address), [session, address]);
-  const { messages, prompt, available, loading, activity } = useFeed(feed);
+  const { messages, prompt, available, loading, activity, meta, todos, partial, readError } = useFeed(feed);
+  const outbox = useOutbox(address);
   const now = useNow();
-  const list = useRef<FlatList<ChatMessage>>(null);
+  const list = useRef<FlatList<Row>>(null);
   const [away, setAway] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [more, setMore] = useState(true);
   const awayRef = useRef(false);
   const newest = useRef(messages[messages.length - 1]?.id);
+  const working = agent?.status === "working";
 
-  // newest first: the list is inverted, so index 0 sits at the bottom
-  const data = useMemo(() => [...messages].reverse(), [messages]);
+  // -- search in this chat (opened from the pane's menu): the messages loaded so far, with next / previous
+  const searching = useSearching(address);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!searching || q.length < 2) return [] as string[];
+    // newest first, as the eye goes: the first match is the latest one
+    return messages.filter((m) => searchable(m).includes(q)).map((m) => m.id).reverse();
+  }, [messages, query, searching]);
+  const foundId = matches.length ? matches[Math.min(cursor, matches.length - 1)] : undefined;
+
+  // newest first: the list is inverted, so index 0 sits at the bottom. What each row needs (the time divider,
+  // the gap above it) is worked out here once, so a row only draws again when its own message changes.
+  const data = useMemo(() => {
+    const rows: Row[] = [];
+    for (let i = outbox.length - 1; i >= 0; i--) rows.push({ key: outbox[i]!.id, kind: "out", out: outbox[i]! });
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      const older = messages[i - 1];
+      rows.push({ key: m.id, kind: "msg", message: m, divider: older && m.time - older.time > GAP_FOR_TIME ? dividerOf(m.time) : null, gap: older && older.role === m.role ? 12 : 22, found: m.id === foundId });
+    }
+    return rows;
+  }, [messages, outbox, foundId]);
+
+  // the transcript now has a message that was in the outbox: the bubble hands over to the real one
+  useEffect(() => reconcile(address, messages), [address, messages]);
 
   // a new message at the bottom while scrolled up (older ones loading at the top do not count)
   const newestId = messages[messages.length - 1]?.id;
@@ -125,18 +189,19 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
     newest.current = newestId;
   }, [newestId]);
 
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const far = e.nativeEvent.contentOffset.y > 260;
     if (far !== awayRef.current) {
       awayRef.current = far;
       setAway(far);
       if (!far) setFresh(false);
     }
-  };
+  }, []);
 
+  const toBottom = useCallback(() => list.current?.scrollToOffset({ offset: 0, animated: true }), []);
   const jump = () => {
     haptics.tap();
-    list.current?.scrollToOffset({ offset: 0, animated: true });
+    toBottom();
   };
 
   const loadEarlier = async () => {
@@ -151,7 +216,12 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
     }
   };
 
-  const working = agent?.status === "working";
+  // the search moved to another match: bring it into view
+  useEffect(() => {
+    if (!foundId) return;
+    const index = data.findIndex((r) => r.key === foundId);
+    if (index >= 0) list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+  }, [foundId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a slash command or a resume on its way: shown until the conversation changes
   const feedKey = `${messages.length}:${messages[0]?.id ?? ""}:${messages[messages.length - 1]?.id ?? ""}`;
@@ -172,7 +242,11 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
   // with the keyboard up there is no home indicator to clear: the box sits 8 px above the keys
   const dockInset = useAnimatedStyle(() => ({ paddingBottom: interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
 
-  if (!available && !loading) {
+  const ctx = useMemo<ChatCtx>(() => ({ session, feed, address, machine: machineOf(address), folder }), [session, feed, address, folder]);
+  const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} busy={working} />, [now, working]);
+
+  // no transcript at all (and not because it cannot be read right now): this pane has no chat
+  if (!available && !loading && !readError) {
     return (
       <View style={s.empty}>
         <View style={s.emptyIcon}>
@@ -185,90 +259,128 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
     );
   }
 
-  const body = (
-    <>
-      <View style={{ flex: 1 }}>
-        {loading && messages.length === 0 ? (
-          <Skeleton />
-        ) : messages.length === 0 ? (
-          <View style={s.empty}>
-            <View style={s.emptyIcon}>
-              <MessagesSquare size={28} color={t.colors.muted} />
-            </View>
-            <Text style={s.emptyTitle}>Nothing said yet</Text>
-            <Text style={s.emptyText}>Send a message to get this agent going.</Text>
-          </View>
-        ) : (
-          <FlatList
-            ref={list}
-            data={data}
-            inverted
-            keyExtractor={(m) => m.id}
-            renderItem={({ item, index }) => {
-              const older = data[index + 1];
-              const showTime = !older || item.time - older.time > GAP_FOR_TIME;
-              const sameSide = older && older.role === item.role;
-              return (
-                <View style={[s.item, { marginTop: sameSide ? 12 : 22 }]}>
-                  {showTime && older && <Text style={s.divider}>{new Date(item.time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}</Text>}
-                  <Message message={item} now={now} />
-                </View>
-              );
-            }}
-            contentContainerStyle={s.list}
-            onScroll={onScroll}
-            scrollEventThrottle={32}
-            onEndReached={loadEarlier}
-            onEndReachedThreshold={0.4}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            initialNumToRender={12}
-            windowSize={9}
-            ListHeaderComponent={
-              running ? (
-                <View style={[s.item, { marginTop: 14 }]}>
-                  <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={s.running}>
-                    <Spinner size={14} color={t.colors.muted} />
-                    <Text style={s.runningText}>{running.label}</Text>
-                  </Animated.View>
-                </View>
-              ) : working ? (
-                <View style={[s.item, { marginTop: 14 }]}><Working activity={activity} since={agent?.since ?? 0} /></View>
-              ) : undefined
-            }
-            ListFooterComponent={
-              <View style={s.top}>
-                {loadingEarlier ? <Spinner size={16} color={t.colors.dim} /> : !more ? <Text style={s.topText}>The start of this conversation</Text> : null}
-              </View>
-            }
-          />
-        )}
-        {away && (
-          <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(140)} style={s.pill}>
-            <Tap style={{ flexDirection: "row", alignItems: "center", gap: 6 }} onPress={jump} haptic={false} hitSlop={10}>
-              {fresh && <View style={s.pillDot} />}
-              <Text style={s.pillText}>{fresh ? "New messages" : "Jump to latest"}</Text>
-              <ArrowDown size={15} color={t.colors.foreground} strokeWidth={2.4} />
-            </Tap>
-          </Animated.View>
-        )}
-      </View>
-      <Animated.View style={[s.dock, dockInset]}>
-        <View style={[s.item, { gap: 8 }]}>
-          {prompt && <PromptCard key={prompt.question} prompt={prompt} onPick={(keys) => session.keys(address, keys).catch((e) => toast(`Answer: ${e instanceof Error ? e.message : String(e)}`))} />}
-          <Composer session={session} address={address} working={working} feedKey={feedKey} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
-        </View>
-      </Animated.View>
-    </>
-  );
+  const empty = data.length === 0;
 
   return (
-    <Animated.View style={[{ flex: 1 }, lift]}>
-      {body}
-      {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}
-    </Animated.View>
+    <ChatContext.Provider value={ctx}>
+      <Animated.View style={[{ flex: 1 }, lift]}>
+        {meta && (meta.model || meta.mode || meta.contextPct !== undefined) && <MetaBar meta={meta} session={session} address={address} feedKey={feedKey} working={working} />}
+        {searching && (
+          <Animated.View entering={FadeInDown.duration(160)} style={s.searchBar}>
+            <View style={{ width: 18 }}><Search size={16} color={t.colors.dim} /></View>
+            <TextInput
+              style={[s.searchInput, Platform.OS === "web" && ({ outlineStyle: "none" } as object)]}
+              value={query}
+              onChangeText={(v) => (setQuery(v), setCursor(0))}
+              placeholder="Search this chat"
+              placeholderTextColor={t.colors.dim}
+              selectionColor={t.colors.accent}
+              keyboardAppearance={t.light ? "light" : "dark"}
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+              onSubmitEditing={() => matches.length && setCursor((c) => (c + 1) % matches.length)}
+              accessibilityLabel="Search this chat"
+            />
+            <Text style={s.searchCount} numberOfLines={1}>{query.trim().length < 2 ? "" : matches.length ? `${Math.min(cursor, matches.length - 1) + 1} of ${matches.length}` : "None"}</Text>
+            <IconButton icon={ChevronUp} size={19} label="Older match" disabled={matches.length < 2} onPress={() => setCursor((c) => (c + 1) % matches.length)} style={s.searchBtn} />
+            <IconButton icon={ChevronDown} size={19} label="Newer match" disabled={matches.length < 2} onPress={() => setCursor((c) => (c - 1 + matches.length) % matches.length)} style={s.searchBtn} />
+            <IconButton icon={X} size={19} label="Close the search" onPress={() => (setSearching(address, false), setQuery(""))} style={s.searchBtn} />
+          </Animated.View>
+        )}
+        {searching && more && query.trim().length >= 2 && (
+          <Tap style={s.searchOlder} onPress={loadEarlier} disabled={loadingEarlier} accessibilityLabel="Load older messages to search them too">
+            {loadingEarlier ? <Spinner size={13} color={t.colors.dim} /> : null}
+            <Text style={s.searchOlderText}>{loadingEarlier ? "Loading older messages…" : "Only the loaded messages are searched. Load older ones"}</Text>
+          </Tap>
+        )}
+        {!!readError && (
+          <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={s.readError}>
+            <Spinner size={13} color={t.colors.working} />
+            <Text style={s.readErrorText} numberOfLines={2}>Can&apos;t read the transcript, retrying. {readError}</Text>
+          </Animated.View>
+        )}
+        <View style={{ flex: 1 }}>
+          {(loading || (!!readError && !available)) && empty ? (
+            <Skeleton />
+          ) : empty ? (
+            <View style={s.empty}>
+              <View style={s.emptyIcon}>
+                <MessagesSquare size={28} color={t.colors.muted} />
+              </View>
+              <Text style={s.emptyTitle}>Nothing said yet</Text>
+              <Text style={s.emptyText}>Send a message to get this agent going.</Text>
+            </View>
+          ) : (
+            <FlatList
+              ref={list}
+              data={data}
+              inverted
+              keyExtractor={(r) => r.key}
+              renderItem={renderItem}
+              contentContainerStyle={s.list}
+              onScroll={onScroll}
+              scrollEventThrottle={32}
+              onEndReached={loadEarlier}
+              onEndReachedThreshold={0.4}
+              onScrollToIndexFailed={(info) => list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true })}
+              maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={9}
+              removeClippedSubviews={Platform.OS === "android"}
+              ListHeaderComponent={
+                running ? (
+                  <View style={[s.item, { marginTop: 14 }]}>
+                    <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={s.running}>
+                      <Spinner size={14} color={t.colors.muted} />
+                      <Text style={s.runningText}>{running.label}</Text>
+                    </Animated.View>
+                  </View>
+                ) : working ? (
+                  <View style={[s.item, { marginTop: 14 }]}>
+                    {/* what the agent is writing right now, read from its screen: the transcript gets it when the turn ends */}
+                    {!!partial && (
+                      <View style={s.partial}>
+                        <Markdown text={partial} dim />
+                      </View>
+                    )}
+                    <Working activity={activity} since={agent?.since ?? 0} />
+                  </View>
+                ) : undefined
+              }
+              ListFooterComponent={
+                <View style={s.top}>
+                  {loadingEarlier ? <Spinner size={16} color={t.colors.dim} /> : !more ? <Text style={s.topText}>The start of this conversation</Text> : null}
+                </View>
+              }
+            />
+          )}
+          {away && (
+            <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(140)} style={s.pill}>
+              <Tap style={{ flexDirection: "row", alignItems: "center", gap: 6 }} onPress={jump} haptic={false} hitSlop={10}>
+                {fresh && <View style={s.pillDot} />}
+                <Text style={s.pillText}>{fresh ? "New messages" : "Jump to latest"}</Text>
+                <ArrowDown size={15} color={t.colors.foreground} strokeWidth={2.4} />
+              </Tap>
+            </Animated.View>
+          )}
+        </View>
+        <Animated.View style={[s.dock, dockInset]}>
+          <View style={[s.item, { gap: 8 }]}>
+            {todos && !prompt && <TodoStrip todos={todos} working={working} />}
+            {prompt && <PromptCard key={prompt.question} prompt={prompt} feed={feed} session={session} address={address} />}
+            <Composer session={session} feed={feed} address={address} working={working} promptOpen={!!prompt} feedKey={feedKey} folder={folder} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={toBottom} />
+          </View>
+        </Animated.View>
+        {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}
+        <ImageViewer />
+      </Animated.View>
+    </ChatContext.Provider>
   );
 }
 

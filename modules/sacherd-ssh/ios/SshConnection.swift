@@ -16,6 +16,11 @@ struct SshOptions: Sendable {
   let passphrase: String?
   let cfClientId: String?
   let cfClientSecret: String?
+  /** whole connect (TCP/WebSocket + handshake + auth) must finish within this */
+  var connectTimeout: TimeInterval = 20
+  /** keepalive probe every N s; no answer within `keepaliveTimeout` s = dead link */
+  var keepaliveInterval: TimeInterval = 20
+  var keepaliveTimeout: TimeInterval = 25
 }
 
 private struct HostKeyMismatch: Error {}
@@ -48,6 +53,39 @@ private final class HostKeyCheck: NIOSSHClientServerAuthenticationDelegate, @unc
   }
 }
 
+/// Resumes a continuation exactly once; later calls return false.
+private final class ResumeOnce<T>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cont: CheckedContinuation<T, Error>?
+  private var plain: CheckedContinuation<T, Never>?
+  private var done = false
+
+  func set(_ c: CheckedContinuation<T, Error>) { lock.withLock { cont = c } }
+  func setNonThrowing(_ c: CheckedContinuation<T, Never>) { lock.withLock { plain = c } }
+
+  func resume(_ r: Result<T, Error>) -> Bool {
+    let c: CheckedContinuation<T, Error>? = lock.withLock {
+      if done { return nil }
+      done = true
+      return cont
+    }
+    guard let c else { return false }
+    c.resume(with: r)
+    return true
+  }
+
+  func resumeValue(_ v: T) -> Bool {
+    let c: CheckedContinuation<T, Never>? = lock.withLock {
+      if done { return nil }
+      done = true
+      return plain
+    }
+    guard let c else { return false }
+    c.resume(returning: v)
+    return true
+  }
+}
+
 private final class Once<T>: @unchecked Sendable {
   private let lock = NSLock()
   private var value: T?
@@ -67,6 +105,9 @@ final class SshConnection: @unchecked Sendable {
   private var runTask: Task<Void, Never>?
   private var started = false
   private var finished = false
+  private var timedOut = false
+  private var channel: Channel?
+  private var keepaliveTask: Task<Void, Never>?
   private var stderrTail = Data()
 
   init(onData: @escaping @Sendable (Data) -> Void, onClose: @escaping @Sendable (String) -> Void) {
@@ -75,15 +116,30 @@ final class SshConnection: @unchecked Sendable {
   }
 
   /// Returns the host key fingerprint once the command runs; throws SshFailure.
+  /// The whole connect (TCP or WebSocket, SSH handshake, auth, exec) is bounded by `connectTimeout`.
   func open(_ o: SshOptions) async throws -> String {
-    do {
-      return try await doOpen(o)
-    } catch let e as SshFailure {
-      cleanup()
-      throw e
-    } catch {
-      cleanup()
-      throw SshFailure("net", "\(error)")
+    let gate = ResumeOnce<String>()
+    return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
+      gate.set(cont)
+      let timer = Task { [self] in
+        try? await Task.sleep(nanoseconds: UInt64(o.connectTimeout * 1_000_000_000))
+        if Task.isCancelled { return }
+        if gate.resume(.failure(SshFailure("net", "connect timed out"))) {
+          lock.withLock { timedOut = true }
+          cleanup()
+        }
+      }
+      Task { [self] in
+        do {
+          let fp = try await doOpen(o)
+          timer.cancel()
+          if !gate.resume(.success(fp)) { cleanup() }
+        } catch {
+          timer.cancel()
+          let failure = (error as? SshFailure) ?? SshFailure("net", "\(error)")
+          if gate.resume(.failure(failure)) { cleanup() }
+        }
+      }
     }
   }
 
@@ -108,6 +164,12 @@ final class SshConnection: @unchecked Sendable {
       }
     }
 
+    lock.withLock { self.channel = channel }
+    if lock.withLock({ timedOut }) {
+      channel.close(promise: nil)
+      throw SshFailure("net", "connect timed out")
+    }
+
     let user = o.user
     let settings = SSHClientSettings(
       host: o.host,
@@ -120,6 +182,7 @@ final class SshConnection: @unchecked Sendable {
       client = try await SSHClient.connect(on: channel, settings: settings)
     } catch {
       channel.close(promise: nil)
+      if lock.withLock({ timedOut }) { throw SshFailure("net", "connect timed out") }
       if check.mismatch {
         throw SshFailure("hostkey", "host key is \(check.seen ?? "unknown"), expected \(o.hostKey ?? "")")
       }
@@ -137,15 +200,61 @@ final class SshConnection: @unchecked Sendable {
     }
 
     let (stream, continuation) = AsyncStream<Data>.makeStream()
-    lock.withLock {
+    let late: Bool = lock.withLock {
+      if timedOut { return true }
       self.client = client
       self.input = continuation
       self.started = true
+      return false
+    }
+    if late {
+      try? await client.close()
+      throw SshFailure("net", "connect timed out")
     }
     let command = o.command
     let task = Task { [self] in await self.run(client: client, command: command, input: stream) }
-    lock.withLock { runTask = task }
+    let keepalive = Task { [self] in await self.keepalive(channel: channel, every: o.keepaliveInterval, timeout: o.keepaliveTimeout) }
+    lock.withLock {
+      runTask = task
+      keepaliveTask = keepalive
+    }
     return check.seen ?? ""
+  }
+
+  /// SSH keepalive: a global request the server must answer (success or failure, both prove the link is
+  /// alive). NIOSSH only exposes tcpip-forward requests, so it sends `cancel-tcpip-forward` for a port that was
+  /// never forwarded: OpenSSH answers REQUEST_FAILURE and changes nothing. No answer in time = dead link.
+  private func keepalive(channel: Channel, every interval: TimeInterval, timeout: TimeInterval) async {
+    while !Task.isCancelled {
+      try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+      if Task.isCancelled || lock.withLock({ finished }) { return }
+      guard channel.isActive else { return }
+      let answered = ResumeOnce<Bool>()
+      let ok: Bool = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+        answered.setNonThrowing(cont)
+        channel.eventLoop.execute {
+          let promise = channel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
+          promise.futureResult.whenComplete { _ in _ = answered.resumeValue(true) }
+          channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { result in
+            switch result {
+            case .success(let handler):
+              handler.sendTCPForwardingRequest(.cancel(host: "keepalive.invalid", port: 1), promise: promise)
+            case .failure(let error):
+              _ = answered.resumeValue(false)
+              promise.fail(error) // a promise must never be dropped unfulfilled
+            }
+          }
+        }
+        channel.eventLoop.scheduleTask(in: .nanoseconds(Int64(timeout * 1_000_000_000))) {
+          _ = answered.resumeValue(false)
+        }
+      }
+      if !ok {
+        if lock.withLock({ finished }) { return }
+        finish("net: keepalive timeout")
+        return
+      }
+    }
   }
 
   private func run(client: SSHClient, command: String, input: AsyncStream<Data>) async {
@@ -216,10 +325,14 @@ final class SshConnection: @unchecked Sendable {
   }
 
   private func cleanup() {
-    let (client, bridge, input, task) = lock.withLock { (self.client, self.bridge, self.input, self.runTask) }
+    let (client, bridge, input, task, keepalive, channel) = lock.withLock {
+      (self.client, self.bridge, self.input, self.runTask, self.keepaliveTask, self.channel)
+    }
     input?.finish()
     task?.cancel()
+    keepalive?.cancel()
     bridge?.close()
+    if client == nil { channel?.close(promise: nil) }
     if let client {
       Task { try? await client.close() }
     }

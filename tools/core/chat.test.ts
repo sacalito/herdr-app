@@ -14,11 +14,18 @@ function fakeMachine() {
   let sid = "abc-123";
   let screen = "";
   const calls: string[] = [];
+  /** fail the next n execs (hc answers, the command fails) */
+  let failNext = 0;
+  const sent: { method: string; p: any }[] = [];
   const ok = (b: Uint8Array | string) => ({ code: 0, stdout: base64Encode(typeof b === "string" ? utf8Encode(b) : b), stderr: "" });
   const cur = () => files.get(DIR + sid + ".jsonl");
   const hc = {
     alive: true,
     async call(method: string, p: any) {
+      if (method === "terminal.keys" || method === "terminal.send") {
+        sent.push({ method, p });
+        return {};
+      }
       if (method === "terminal.read") {
         calls.push("read");
         return { text: screen };
@@ -26,10 +33,19 @@ function fakeMachine() {
       if (method !== "machine.exec") throw new Error(method);
       expect(p.on).toBe("srv");
       const [, , script, , ...args] = p.argv as string[];
+      if (failNext > 0) {
+        failNext--;
+        calls.push("fail");
+        return { code: 1, stdout: "", stderr: base64Encode(utf8Encode("ssh: connect to host: timed out")) };
+      }
       if (script!.startsWith('f="$1"')) {
-        // READ_NEW: sessionId line, size line (-1 = missing), new bytes
-        calls.push("new");
-        const [path, from, max, ...pids] = args;
+        // READ_NEW: sessionId line, size line (-1 = missing), new bytes; long-poll when wait > 0
+        const [path, from, max, wait, want, ...pids] = args;
+        calls.push(Number(wait) > 0 ? "poll" : "new");
+        if (Number(wait) > 0 && !p.__limited) {
+          const end = Date.now() + Number(wait) * 1000;
+          while (Date.now() < end && (files.get(path!)?.length ?? -1) < Number(from) && !(want && pids.includes("4242") && sid !== want)) await new Promise((r) => setTimeout(r, 20));
+        }
         const f = files.get(path!);
         const head = `${pids.includes("4242") ? sid : ""}\n`;
         if (!f) return ok(head + "-1\n");
@@ -52,6 +68,8 @@ function fakeMachine() {
   return {
     hc,
     calls,
+    sent,
+    fail: (n: number) => (failNext = n),
     append: (s: string | Uint8Array) => {
       const path = DIR + sid + ".jsonl";
       files.set(path, concat([files.get(path) ?? new Uint8Array(0), typeof s === "string" ? utf8Encode(s) : s]));
@@ -325,6 +343,86 @@ describe("AgentChat (Claude Code)", () => {
     off();
     feed.close();
   }, 10000);
+
+  test("a failed read keeps the chat and says it is retrying (items 6 + 21)", async () => {
+    const m = fakeMachine();
+    m.append(toLines([...turn(1), ...turn(2)]));
+    const term: HcTerminal = { address: "srv/t11", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "working" } };
+    const feed = new AgentChat("srv/t11", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading && feed.messages.length === 6);
+    m.fail(2);
+    feed.poke();
+    await until(() => feed.readError !== null, 4000);
+    expect(feed.readError).toContain("retrying");
+    expect(feed.messages.length).toBe(6);
+    expect(feed.available).toBe(true);
+    await until(() => feed.readError === null, 20000);
+    m.append(toLines(turn(3)));
+    feed.poke();
+    await until(() => feed.messages.length === 9, 10000);
+    feed.close();
+  }, 40000);
+
+  test("a watched feed long-polls: one waiting read instead of one per second (item 5)", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    const term: HcTerminal = { address: "srv/t12", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const limiter = new Limiter(3);
+    const feed = new AgentChat("srv/t12", { hc: () => m.hc as any, terminal: () => term, limiter });
+    const off = feed.subscribe(() => {});
+    await until(() => !feed.loading && m.calls.includes("poll"));
+    const before = m.calls.length;
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(m.calls.length - before).toBeLessThanOrEqual(1); // still waiting on the machine
+    expect(m.calls.includes("read")).toBe(false); // idle: no screen reads
+    const t0 = Date.now();
+    m.append(toLines(turn(2)));
+    await until(() => feed.messages.length === 6, 3000);
+    expect(Date.now() - t0).toBeLessThan(500); // answered as soon as the file grew
+    off();
+    feed.close();
+  }, 20000);
+
+  test("choose(): keys from a fresh screen; text picks the tell-instead option first (items 24 + 19 + 3)", async () => {
+    const { assistant } = await import("./fixtures/claude");
+    const m = fakeMachine();
+    m.append(toLines([...turn(1), assistant("m2", { type: "tool_use", id: "pending-1", name: "Bash", input: { command: "rm -rf build" } })]));
+    const menu = (sel: number) =>
+      ` Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n${["Yes", "Yes, and don't ask again for rm commands", "No, and tell Claude what to do differently (esc)"].map((l, i) => `${i === sel ? " ❯" : "  "} ${i + 1}. ${l}`).join("\n")}\n`;
+    m.setScreen(menu(0));
+    const term: HcTerminal = { address: "srv/t13", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "blocked" } };
+    const feed = new AgentChat("srv/t13", { hc: () => m.hc as any, terminal: () => term });
+    const off = feed.subscribe(() => {});
+    await until(() => feed.prompt !== null);
+    expect(feed.prompt!.tool?.name).toBe("Bash");
+    expect((feed.prompt!.tool?.input as any).command).toBe("rm -rf build");
+    expect(feed.prompt!.tellInsteadKeys).toEqual(["3"]);
+    // the menu moved under the person's finger: the label still finds the right option
+    m.setScreen(menu(0).replace("Yes, and don't ask again for rm commands", "Yes, allow all").replace(" 1. Yes\n", " 1. Yes\n   2. Maybe\n").replace(" 2. Yes, allow all", " 3. Yes, allow all").replace(" 3. No", " 4. No"));
+    await feed.choose(2);
+    expect(m.sent.at(-1)).toEqual({ method: "terminal.keys", p: { terminal: "srv/t13", keys: ["4"] } });
+    m.setScreen(menu(0));
+    await until(() => feed.prompt !== null, 3000);
+    await feed.choose(null, "use git clean instead");
+    expect(m.sent.slice(-2).map((x) => [x.method, x.p.keys ?? x.p.text])).toEqual([
+      ["terminal.keys", ["3"]],
+      ["terminal.send", "use git clean instead"],
+    ]);
+    off();
+    feed.close();
+  }, 20000);
+
+  test("seeded from a snapshot: shown at once, replaced by the transcript", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    const term: HcTerminal = { address: "srv/t14", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const seed = [{ id: "old", role: "user" as const, time: 1, blocks: [{ kind: "text" as const, text: "saved" }] }];
+    const feed = new AgentChat("srv/t14", { hc: () => m.hc as any, terminal: () => term }, seed);
+    expect([feed.loading, feed.available, feed.messages.length]).toEqual([false, true, 1]);
+    await until(() => feed.messages.length === 3);
+    expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 1");
+    feed.close();
+  });
 
   test("no transcript: not available", async () => {
     const m = fakeMachine();

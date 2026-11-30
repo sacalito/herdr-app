@@ -1,8 +1,7 @@
-// Settings: the host in use, machines, the look, alerts, the lock, about.
+// Settings: the host in use, machines, the look, alerts, notifications (push), the lock, about.
 import * as Clipboard from "expo-clipboard";
-import Constants from "expo-constants";
 import { router } from "expo-router";
-import { ArrowDown, ArrowUp, Bell, Bug, Check, Copy, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
+import { ArrowDown, ArrowUp, Bell, BellRing, Bug, Check, Copy, Download, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Send, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -17,8 +16,10 @@ import { Logo } from "../ui/logo";
 import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui/machines";
 import { attempt, confirm, prompt, sheet, toast } from "../ui/overlay";
 import { setPrefs, usePrefs } from "../ui/prefs";
-import { useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
+import { pushSummary, sendTestNotification, setPush, usePushStatus } from "../ui/push";
+import { useHosts, useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
 import { GUTTER, THEMES, font, themed, useTheme, type Theme } from "../ui/theme";
+import { appVersion, checkForUpdate, openUpdate } from "../ui/update";
 
 const useStyles = themed((t) => ({
   themes: { paddingHorizontal: GUTTER, gap: 10 },
@@ -67,6 +68,9 @@ export default function Settings() {
   const world = useWorld();
   const state = useSessionState();
   const { profile, close } = useSessionControl();
+  const hosts = useHosts();
+  const push = usePushStatus();
+  const [checking, setChecking] = useState(false);
   const [lockable, setLockable] = useState(false);
   const [crash, setCrash] = useState(lastCrash);
   useEffect(() => {
@@ -122,6 +126,18 @@ export default function Settings() {
     if (await authenticate(on ? "Turn on the lock" : "Turn off the lock")) setPrefs({ lock: on });
   };
 
+  const checkUpdate = async () => {
+    setChecking(true);
+    try {
+      const found = await checkForUpdate();
+      if (!found) toast(`Sac Herd ${appVersion()} is the latest.`, "ok");
+      else if (await confirm({ title: `Sac Herd ${found.version} is out`, message: "Download the new APK and open it to update. Your hosts and keys stay.", confirm: "Download" })) openUpdate(found.url);
+    } catch (e) {
+      toast(`Updates: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    setChecking(false);
+  };
+
   const stateText = state.kind === "connected" ? `Connected · herdr-core ${state.version}` : state.kind === "connecting" ? "Connecting…" : state.kind === "reconnecting" ? "Reconnecting…" : state.kind === "failed" ? "Could not connect" : "Not connected";
 
   return (
@@ -131,7 +147,7 @@ export default function Settings() {
         <Center>
           <SectionTitle>Host</SectionTitle>
           <Card>
-            <Row icon={Server} title={profile?.name ?? "No host"} subtitle={stateText} chevron onPress={() => router.push("/hosts")} />
+            <Row icon={Server} title={profile?.name ?? "No host"} subtitle={hosts.length > 1 ? `${stateText} · ${hosts.length - 1} more kept connected` : stateText} chevron onPress={() => router.push("/hosts")} />
             <Separator inset={45} />
             <Row
               icon={LogOut}
@@ -185,6 +201,13 @@ export default function Settings() {
             <Row icon={Vibrate} title="Haptics" toggle={p.haptics} onToggle={(v) => setPrefs({ haptics: v })} />
           </Card>
 
+          <SectionTitle>Notifications</SectionTitle>
+          <Card>
+            <Row icon={BellRing} title="Notify me" subtitle={pushSummary(push, hosts, p.push)} toggle={p.push} onToggle={(on) => void setPush(on)} />
+            <Separator inset={45} />
+            <Row icon={Send} title="Send a test notification" subtitle="Arrives in 3 seconds, with its Approve, Deny and Reply buttons" onPress={() => void sendTestNotification(hosts)} />
+          </Card>
+
           <SectionTitle>Security</SectionTitle>
           <Card>
             <Row
@@ -205,6 +228,12 @@ export default function Settings() {
             <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
             <Separator inset={45} />
             <Row icon={Scale} title="Licenses" chevron onPress={() => router.push("/licenses")} />
+            {Platform.OS === "android" && (
+              <>
+                <Separator inset={45} />
+                <Row icon={Download} title="Check for updates" value={checking ? "Checking…" : appVersion()} onPress={checking ? undefined : checkUpdate} />
+              </>
+            )}
             {crash && (
               <>
                 <Separator inset={45} />
@@ -215,7 +244,7 @@ export default function Settings() {
 
           <View style={s.about}>
             <Logo size={52} />
-            <Text style={s.aboutName}>Sac Herd {Constants.expoConfig?.version ?? ""}</Text>
+            <Text style={s.aboutName}>Sac Herd {appVersion()}</Text>
             <Text style={s.aboutText}>Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.</Text>
           </View>
         </Center>

@@ -1,7 +1,7 @@
 // One space: its tabs, each drawn with its split tree (the panes, laid out as on the desktop).
 // Tap a pane to open it. Tabs: new, rename, move, close (asks). Panes: swap two inside a tab.
 import { router, useLocalSearchParams } from "expo-router";
-import { ArrowDown, ArrowLeftRight, ArrowUp, Ellipsis, FolderOpen, GitBranch, Pencil, Plus, X } from "lucide-react-native";
+import { ArrowDown, ArrowLeftRight, ArrowUp, Bot, Ellipsis, FolderOpen, GitBranch, Pencil, Plus, SquareTerminal, X } from "lucide-react-native";
 import { useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, LinearTransition } from "react-native-reanimated";
@@ -13,8 +13,9 @@ import * as haptics from "../ui/haptics";
 import { Button, Center, Header, IconButton, Screen, Tap } from "../ui/kit";
 import { machineLabel } from "../ui/machines";
 import { tabTitle } from "../ui/names";
+import { useNav } from "../ui/nav";
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
-import { useSession, useWorld } from "../ui/session-context";
+import { useSessionControl, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
 
 const useStyles = themed((t) => ({
@@ -141,9 +142,10 @@ export default function SpaceScreen() {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const session = useSession();
+  const { session, profile } = useSessionControl();
+  const nav = useNav();
   const world = useWorld();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id } = useLocalSearchParams<{ id: string; profile?: string }>();
   const space = world.spaces.find((x) => x.id === id);
   const [swap, setSwap] = useState<Swap>(null);
   const now = useNow();
@@ -172,6 +174,16 @@ export default function SpaceScreen() {
     haptics.bump();
     attempt("New tab", () => session.do({ command: "tab.new", args: { space: space.id } }));
   };
+  const newAgent = () => profile && nav.newAgent(profile.id, { machine: space.machine, space: space.id });
+  // the + : an agent (a folder, a program, a first prompt) or an empty tab
+  const add = () =>
+    sheet({
+      title: `New in ${space.name}`,
+      actions: [
+        { label: "New agent", icon: Bot, onPress: newAgent },
+        { label: "New tab", icon: SquareTerminal, hint: "shell", onPress: newTab },
+      ],
+    });
 
   return (
     <Screen>
@@ -191,7 +203,7 @@ export default function SpaceScreen() {
         right={
           <>
             <IconButton icon={Pencil} size={19} label="Rename space" onPress={rename} />
-            <IconButton icon={Plus} label="New tab" onPress={newTab} color={t.colors.foreground} />
+            <IconButton icon={Plus} label="New agent or tab" onPress={add} color={t.colors.foreground} />
           </>
         }
       />
@@ -207,7 +219,10 @@ export default function SpaceScreen() {
           {space.tabs.map((tab, i) => (
             <TabCard key={tab.id} tab={tab} index={i} space={space} session={session} panes={panes} agents={world.agents} now={now} swap={swap} setSwap={setSwap} />
           ))}
-          <Button label="New tab" icon={Plus} kind="ghost" onPress={newTab} style={{ marginHorizontal: GUTTER, marginTop: 14, height: 48 }} />
+          <View style={{ flexDirection: "row", gap: 10, marginHorizontal: GUTTER, marginTop: 14 }}>
+            <Button label="New agent" icon={Bot} kind="ghost" onPress={newAgent} style={{ flex: 1, height: 48 }} />
+            <Button label="New tab" icon={Plus} kind="ghost" onPress={newTab} style={{ flex: 1, height: 48 }} />
+          </View>
         </Center>
       </ScrollView>
     </Screen>

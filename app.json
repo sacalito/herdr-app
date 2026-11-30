@@ -2,7 +2,7 @@
   "expo": {
     "name": "Sac Herd",
     "slug": "sacherd",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -31,6 +31,7 @@
     },
     "scheme": "sacherd",
     "plugins": [
+      "./plugins/with-app-group-dedupe",
       "expo-router",
       "expo-secure-store",
       "expo-font",
@@ -72,7 +73,58 @@
           "microphonePermission": false
         }
       ],
-      "expo-document-picker"
+      "expo-document-picker",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-monochrome.png",
+          "color": "#21252b",
+          "enableRemoteNotifications": true
+        }
+      ],
+      [
+        "expo-share-intent",
+        {
+          "iosShareExtensionName": "Sac Herd Share",
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsText": true,
+            "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
+            "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
+            "NSExtensionActivationSupportsImageWithMaxCount": 5,
+            "NSExtensionActivationSupportsFileWithMaxCount": 5
+          },
+          "androidIntentFilters": [
+            "text/*",
+            "*/*"
+          ],
+          "androidMultiIntentFilters": [
+            "*/*"
+          ]
+        }
+      ],
+      [
+        "expo-widgets",
+        {
+          "widgets": [
+            {
+              "name": "AgentSummary",
+              "displayName": "Agents",
+              "description": "How many agents need you, work and are done",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "accessoryCircular",
+                  "accessoryRectangular",
+                  "accessoryInline"
+                ],
+                "initialLayout": "targets/widgets/AgentSummaryWidget.tsx"
+              }
+            }
+          ]
+        }
+      ],
+      "./plugins/with-google-services"
     ],
     "backgroundColor": "#16191d"
   }

@@ -9,6 +9,7 @@ import type {
   ChatBlock,
   ChatFeed,
   ChatMessage,
+  ChatMeta,
   ChatPrompt,
   FileEntry,
   HerdrSession,
@@ -19,10 +20,14 @@ import type {
   Pane,
   PastSession,
   Program,
+  SearchHit,
+  SessionSnapshot,
   SessionState,
+  SlashCommand,
   Space,
   Status,
   Tab,
+  TodoItem,
   TermStream,
   World,
 } from "./contract";
@@ -53,6 +58,19 @@ class MockFeed implements ChatFeed {
   activity: ChatActivity | null = null;
   /** true until the first read finished: here, a moment after the first subscriber */
   loading = true;
+  meta: ChatMeta | null = null;
+  todos: TodoItem[] | null = null;
+  partial: string | null = null;
+  readError: string | null = null;
+  /** the session answers a choice (it knows the agent) */
+  onChoose: (index: number | null, text?: string) => Promise<void> = async () => {};
+  choose(index: number | null, text?: string) {
+    return this.onChoose(index, text);
+  }
+  set(patch: Partial<Pick<MockFeed, "meta" | "todos" | "partial" | "readError">>) {
+    Object.assign(this, patch);
+    for (const cb of this.subs) cb();
+  }
   private subs = new Set<() => void>();
   private earlier: ChatMessage[][] = [];
 
@@ -224,6 +242,8 @@ function apiTranscript(now: number): { messages: ChatMessage[]; earlier: ChatMes
         { label: "Yes, and don't ask again for npm run migrate", keys: ["2"] },
         { label: "No, tell Claude what to do differently", keys: ["3"] },
       ],
+      tool: pending as Extract<ChatBlock, { kind: "tool" }>,
+      tellInsteadKeys: ["3"],
     },
   };
 }
@@ -242,6 +262,7 @@ function webTranscript(now: number): ChatMessage[] {
         { content: "Extract OrderSummary", status: "in_progress" },
         { content: "Run the checkout tests", status: "pending" },
       ] }, "Todos have been modified successfully."),
+      { ...(tool("Task", "Find every test that renders CheckoutForm", { description: "Find every test that renders CheckoutForm", subagent_type: "Explore" }, "6 test files render CheckoutForm; none reach into its internals.") as Extract<ChatBlock, { kind: "tool" }>), subagent: { messages: 14, lastTool: "Grep", done: true } },
       tool("Write", "components/checkout/AddressFields.tsx", { file_path: "/home/dev/web/components/checkout/AddressFields.tsx", content: "export function AddressFields({ value, onChange }: Props) {\n  // ...\n}" }, "File created successfully."),
       tool("Write", "components/checkout/PaymentFields.tsx", { file_path: "/home/dev/web/components/checkout/PaymentFields.tsx", content: "export function PaymentFields({ value, onChange }: Props) {\n  // ...\n}" }, "File created successfully."),
     ]),
@@ -292,6 +313,9 @@ function docsTranscript(now: number): ChatMessage[] {
     ]),
   ];
 }
+
+const PARTIAL =
+  "The listener is fixed, so now I'm checking the cold start path: the root layout mounts the navigator after the fonts load, which is why the URL has to wait. I'll add a small test that opens the app from a notification and checks the route it lands on.";
 
 const REPLY_STREAM =
   "On it. I checked the code around that and here is what I found:\n\n- The change is small and local\n- The existing tests cover it\n\n```ts\nexport const ok = true;\n```\n\nThat is done. Tell me if you want it taken further.";
@@ -395,7 +419,7 @@ export class MockSession implements HerdrSession {
     P({ address: "t8", machine: null, space: "s-infra", tab: "tab-infra-1", title: "Fix the doubled backup cron", cwd: "~/infra", program: CODEX, status: "done", detail: "Fix the doubled backup cron", since: now - 31 * MIN, read: false });
     P({ address: "laptop/t2", machine: "laptop", space: "s-mobile", tab: "tab-mobile-1", title: "Fix the push notification crash", cwd: "~/mobile-app", program: CLAUDE, status: "working", detail: "Fix the push notification crash", since: now - 3 * MIN, read: false });
     P({ address: "laptop/t3", machine: "laptop", space: "s-mobile", tab: "tab-mobile-1", title: "zsh", cwd: "~/mobile-app", program: SHELL });
-    P({ address: "laptop/t6", machine: "laptop", space: "s-docs", tab: "tab-docs-1", title: "Proofread getting started", cwd: "~/docs", program: CLAUDE, status: "idle", detail: "Proofread getting started", since: now - 3 * 60 * MIN, read: true });
+    P({ address: "laptop/t6", machine: "laptop", space: "s-docs", tab: "tab-docs-1", title: "Proofread getting started", cwd: "~/docs", program: CLAUDE, status: "blocked", detail: "Proofread getting started", since: now - 11 * MIN, read: false });
     P({ address: "laptop/t7", machine: "laptop", space: "s-docs", tab: "tab-docs-2", title: "Compare the two outlines", cwd: "~/docs", program: GEMINI, status: "idle", detail: "Compare the two outlines", since: now - 26 * 60 * MIN, read: true });
     P({ address: "gpu-box/t1", machine: "gpu-box", space: "s-train", tab: "tab-train-1", title: "train.py", cwd: "~/training", program: PYTHON });
 
@@ -429,6 +453,43 @@ export class MockSession implements HerdrSession {
     ]));
     this.feeds.set("laptop/t2", new MockFeed(mobileTranscript(now)));
     this.feeds.set("laptop/t6", new MockFeed(docsTranscript(now)));
+
+    const SONNET = "claude-sonnet-5";
+    this.feed("t1").set({
+      meta: { model: "claude-opus-5", contextPct: 62, mode: "default" },
+      todos: [
+        { text: "Add the rateLimit middleware", status: "completed" },
+        { text: "Mount it on /v1 after authenticate", status: "completed" },
+        { text: "Per-key override column and migration", status: "in_progress" },
+        { text: "Make the override test pass", status: "pending" },
+        { text: "Document the limits", status: "pending" },
+      ],
+    });
+    this.feed("t5").set({
+      meta: { model: SONNET, contextPct: 87, mode: "acceptEdits" },
+      todos: [
+        { text: "Extract AddressFields", status: "completed" },
+        { text: "Extract PaymentFields", status: "completed" },
+        { text: "Extract OrderSummary", status: "in_progress" },
+        { text: "Run the checkout tests", status: "pending" },
+      ],
+    });
+    this.feed("t9").set({ meta: { model: SONNET, contextPct: 18, mode: "default" } });
+    this.feed("laptop/t2").set({ meta: { model: "claude-opus-5", contextPct: 34, mode: "plan" } });
+    this.feed("laptop/t6").set({ meta: { model: SONNET, contextPct: 9, mode: "default" } });
+    // a question with several answers allowed (AskUserQuestion)
+    this.feed("laptop/t6").setPrompt({
+      question: "Which pages should I proofread next?",
+      options: [
+        { label: "API reference", keys: ["1"] },
+        { label: "Webhooks", keys: ["2"] },
+        { label: "Rate limits", keys: ["3"] },
+        { label: "Changelog", keys: ["4"] },
+      ],
+      multiSelect: true,
+      submitKeys: ["enter"],
+      tellInsteadKeys: ["5"],
+    });
 
     this.fs.set("", demoTree(now, "/home/dev"));
     this.fs.set("laptop", demoTree(now, "/Users/dev"));
@@ -524,6 +585,10 @@ export class MockSession implements HerdrSession {
         detail: `↓ ${(0.4 + secs * 0.06).toFixed(1)}k tokens`,
         tool: last?.kind === "tool" && !last.result ? `${last.name}(${last.summary})` : undefined,
       });
+      // the answer being written on the screen, a few words more each second (the transcript gets it at the end)
+      const words = PARTIAL.split(" ");
+      const shown = Math.min(words.length, 4 + (secs % 24) * 3);
+      f.set({ partial: last?.kind === "tool" && !last.result ? null : words.slice(0, shown).join(" ") });
     };
     tick();
     this.activities.set(address, setInterval(tick, 1000));
@@ -534,6 +599,7 @@ export class MockSession implements HerdrSession {
     if (t) clearInterval(t);
     this.activities.delete(address);
     this.feeds.get(address)?.setActivity(null);
+    this.feeds.get(address)?.set({ partial: null });
   }
 
   private feed(address: string): MockFeed {
@@ -543,6 +609,7 @@ export class MockSession implements HerdrSession {
       f = new MockFeed([], { available: pane?.program.key === "claude" });
       this.feeds.set(address, f);
     }
+    f.onChoose = (index, text) => this.choose(address, index, text);
     return f;
   }
 
@@ -734,6 +801,23 @@ export class MockSession implements HerdrSession {
     if (!pane) throw new Error("That terminal is gone");
     const f = this.feed(address);
     if (!pane.status) return; // a shell: the text went to the terminal
+    // slash commands act on the session, they are not prompts
+    if (body.startsWith("/")) {
+      const [command, arg] = body.split(/\s+/);
+      await wait(500);
+      if (command === "/clear") {
+        f.messages = [];
+        f.set({ todos: null, meta: f.meta ? { ...f.meta, contextPct: 0 } : null });
+        f.emit();
+      } else if (command === "/compact") {
+        f.push({ id: uid("m"), role: "system", time: Date.now(), blocks: [{ kind: "text", text: "Conversation compacted" }] });
+        f.set({ meta: f.meta ? { ...f.meta, contextPct: 12 } : null });
+      } else if (command === "/model" && arg) {
+        f.push({ id: uid("m"), role: "system", time: Date.now(), blocks: [{ kind: "text", text: `Model set to ${arg}` }] });
+        f.set({ meta: { ...(f.meta ?? {}), model: arg === "default" ? "claude-sonnet-5" : `claude-${arg}-5` } });
+      }
+      return;
+    }
     this.streams.get(address)?.();
     f.setPrompt(null);
     f.push(user(Date.now(), body));
@@ -758,7 +842,25 @@ export class MockSession implements HerdrSession {
   async keys(address: string, keys: string[]): Promise<void> {
     await wait(60);
     const f = this.feed(address);
-    if (!f.prompt) return;
+    if (!f.prompt) {
+      // no menu open: shift+tab cycles the permission mode, as in Claude Code
+      if (keys.join() === "shift+tab" && f.meta) {
+        const modes = ["default", "acceptEdits", "plan"];
+        f.set({ meta: { ...f.meta, mode: modes[(modes.indexOf(f.meta.mode ?? "default") + 1) % modes.length] } });
+      }
+      return;
+    }
+    if (f.prompt.multiSelect) {
+      // an option's keys only toggle it; the submit keys send the answer
+      if (keys.join() !== (f.prompt.submitKeys ?? ["enter"]).join()) return;
+      f.setPrompt(null);
+      this.setStatus(address, "working");
+      this.later(1600, () => {
+        f.push(assistant(Date.now(), [text("Got it. I'll proofread those pages next and list what I change in each.")]));
+        this.setStatus(address, "done");
+      });
+      return;
+    }
     const picked = f.prompt.options.find((o) => o.keys.join() === keys.join());
     f.setPrompt(null);
     const last = f.messages[f.messages.length - 1];
@@ -799,6 +901,114 @@ export class MockSession implements HerdrSession {
       this.setStatus(address, "idle", true);
     }
   }
+
+  /** ChatFeed.choose: pick an option, or (with text) say no and tell the agent what to do instead. */
+  private async choose(address: string, index: number | null, textIn?: string): Promise<void> {
+    const f = this.feed(address);
+    const prompt = f.prompt;
+    if (!prompt) {
+      if (textIn) await this.send(address, textIn);
+      return;
+    }
+    if (textIn) {
+      const last = f.messages[f.messages.length - 1];
+      const pending = last?.blocks[last.blocks.length - 1];
+      if (pending?.kind === "tool" && !pending.result) f.patchLast([...last!.blocks.slice(0, -1), { ...pending, result: { text: "The user doesn't want to proceed with this tool use.", isError: true } }]);
+      f.setPrompt(null);
+      return this.send(address, textIn);
+    }
+    const option = index === null ? undefined : prompt.options[index];
+    if (option) await this.keys(address, option.keys);
+  }
+
+  wake() {}
+
+  async refresh(): Promise<void> {
+    await wait(450);
+    this.rebuild();
+  }
+
+  async markSeen(address: string): Promise<void> {
+    await wait(60);
+    const p = this.panes.get(address);
+    if (!p || p.read) return;
+    p.read = true;
+    this.rebuild();
+  }
+
+  async startAgent(opts: { space?: string; machine?: string | null; folder: string; program: "claude" | "claude-resume" | "codex" | "shell"; prompt?: string }): Promise<string> {
+    await wait(500);
+    let space = this.spaces.find((x) => x.id === opts.space);
+    if (!space) {
+      const machine = opts.machine ?? null;
+      space = { id: uid("s-new"), name: opts.folder.split("/").filter(Boolean).pop() ?? "space", machine, color: "ansi6", git: {}, tabs: [] };
+      this.spaces.push(space);
+    }
+    const n = `t${this.nextTerm++}`;
+    const address = space.machine ? `${space.machine}/${n}` : n;
+    const tabId = uid("tab-new");
+    const program = opts.program === "codex" ? CODEX : opts.program === "shell" ? SHELL : CLAUDE;
+    const agent = opts.program !== "shell";
+    this.panes.set(address, { address, machine: space.machine, space: space.id, tab: tabId, title: opts.prompt ?? program.name, cwd: opts.folder, path: opts.folder.replace("~", space.machine === "laptop" ? "/Users/dev" : "/home/dev"), program, status: agent ? "idle" : undefined, detail: agent ? opts.prompt ?? "New session" : undefined, since: Date.now(), read: true });
+    space.tabs.push({ id: tabId, name: program.key, root: leaf(address) });
+    if (agent) this.feeds.set(address, new MockFeed([]));
+    this.rebuild();
+    if (agent && opts.prompt) this.later(300, () => void this.send(address, opts.prompt!));
+    return address;
+  }
+
+  async search(query: string, opts?: { address?: string; limit?: number }): Promise<SearchHit[]> {
+    await wait(500);
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const hits: SearchHit[] = [];
+    for (const [address, f] of this.feeds) {
+      if (opts?.address && opts.address !== address) continue;
+      const pane = this.panes.get(address);
+      for (const m of f.messages)
+        for (const b of m.blocks) {
+          const body = b.kind === "text" ? b.text : b.kind === "tool" ? `${b.name} ${b.summary}` : "";
+          const at = body.toLowerCase().indexOf(q);
+          if (at < 0) continue;
+          hits.push({ address, sessionId: this.resumed.get(address) ?? "s-current", title: pane?.detail ?? pane?.title, machine: pane?.machine ?? null, text: body.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " ").trim(), time: m.time });
+        }
+    }
+    return hits.sort((a, b) => b.time - a.time).slice(0, opts?.limit ?? 50);
+  }
+
+  async commands(address: string): Promise<SlashCommand[]> {
+    await wait(250);
+    if (!this.panes.get(address)?.status) return [];
+    return [
+      { name: "/clear", description: "Start a fresh conversation", source: "builtin" },
+      { name: "/compact", description: "Summarize the conversation to free up context", source: "builtin" },
+      { name: "/resume", description: "Pick up a past session", source: "builtin" },
+      { name: "/model", description: "Switch the model", source: "builtin" },
+      { name: "/review", description: "Review the current changes", source: "builtin" },
+      { name: "/init", description: "Write a CLAUDE.md for this project", source: "builtin" },
+      { name: "/memory", description: "Edit the memory files", source: "builtin" },
+      { name: "/cost", description: "Show what this session has used", source: "builtin" },
+      { name: "/release-notes", description: "Draft release notes from the merged pull requests", source: "project" },
+      { name: "/migrate", description: "Create and check a database migration", source: "project" },
+      { name: "/standup", description: "Summarize yesterday's commits for the standup", source: "user" },
+      { name: "/code-review", description: "Review a pull request for bugs and cleanups", source: "skill" },
+      { name: "/pdf", description: "Read, fill and make PDF files", source: "skill" },
+    ];
+  }
+
+  snapshot(): SessionSnapshot {
+    const chats: Record<string, ChatMessage[]> = {};
+    for (const [address, f] of this.feeds) chats[address] = f.messages.slice(-30);
+    return { savedAt: Date.now(), world: this.world, chats };
+  }
+
+  async registerPush(): Promise<void> {
+    await wait(200);
+  }
+  async unregisterPush(): Promise<void> {
+    await wait(80);
+  }
+
 
   async sessions(address: string): Promise<PastSession[]> {
     await wait(500);

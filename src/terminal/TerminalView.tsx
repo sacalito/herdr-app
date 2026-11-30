@@ -2,14 +2,16 @@
 // on top of the phone keyboard. The phone version of herdr-web's web/components/Terminal.tsx.
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import { ArrowDown, History } from "lucide-react-native";
+import { ArrowDown, ChevronDown, ChevronUp, History, X } from "lucide-react-native";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
-import { ActivityIndicator, AppState, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View, type HostInstance, type KeyboardEvent, type StyleProp, type ViewStyle } from "react-native";
+import { ActivityIndicator, AppState, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type KeyboardEvent, type StyleProp, type ViewStyle } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { base64Decode, base64Encode, concat } from "../core/bytes";
+import { base64Decode, concat } from "../core/bytes";
 import type { HerdrSession, SessionState, TermStream } from "../core/contract";
+import { encodeBase64 } from "./base64";
 import { KeyBar, tick } from "./KeyBar";
-import { ATOM_ONE_DARK, DEFAULT_TERM_THEME, FONT_SIZE_DEFAULT, HISTORY_STEPS, type FromPage, type KeyName, type TermTheme, type ToPage } from "./protocol";
+import { macroSteps, useMacros, type Macro } from "./macros";
+import { ATOM_ONE_DARK, DEFAULT_TERM_THEME, FONT_SIZE_DEFAULT, HISTORY_STEPS, type FromPage, type KeyName, type PageInit, type TermCommand, type TermTheme, type ToPage } from "./protocol";
 import { XTERM_HTML } from "./xterm-html.generated";
 
 /** The app theme's colors (src/ui/theme.ts ThemeColors fits): terminal palette + the chrome around it. */
@@ -39,6 +41,12 @@ export type TerminalHandle = {
   focus(): void;
   blur(): void;
   scrollToBottom(): void;
+  /** Opens the search field over the terminal (scrollback search: next / previous, matches highlighted). */
+  openSearch(): void;
+  /** Copies the last command's output (between the last two prompts; the screen when no prompt is found). */
+  copyLastOutput(): void;
+  /** Forgets the scrollback on this phone (Cmd+K). */
+  clear(): void;
 };
 
 export type TerminalViewProps = {
@@ -52,6 +60,17 @@ export type TerminalViewProps = {
    * Hidden, it never resizes or focuses the shared terminal. Default = active (not shown = detached).
    */
   attached?: boolean;
+  /**
+   * View only: this phone never sizes or focuses the shared terminal (the desktop keeps its columns); typing
+   * still works. The screen is drawn at this phone's width, so a wider program's lines may wrap oddly.
+   */
+  viewOnly?: boolean;
+  /** "webgl" (default: GPU drawing, back to "dom" by itself when it cannot) or "dom" */
+  renderer?: PageInit["renderer"];
+  /** a hardware keyboard's Cmd+T / Cmd+1..9 (Cmd+C, V, K, F and +/- are handled here) */
+  onCommand?: (command: TermCommand) => void;
+  /** shows the key bar's "more" key: the app opens its menu (search, copy last output, macros, view only) */
+  onMore?: () => void;
   /** xterm's scrollback in lines, also the most "Load more history" loads. Default 10000 */
   scrollback?: number;
   /** a hidden attached terminal attaches again this many ms after the app is back in the foreground. Default 0 */
@@ -165,6 +184,10 @@ export function TerminalView({
   attached = active,
   scrollback = HISTORY_STEPS[HISTORY_STEPS.length - 1],
   resumeDelay = 0,
+  viewOnly = false,
+  renderer,
+  onCommand,
+  onMore,
   fontSize = FONT_SIZE_DEFAULT,
   onFontSizeChange,
   colors,
@@ -194,9 +217,13 @@ export function TerminalView({
   const fontRef = useRef(fontSize);
   const fontCb = useRef(onFontSizeChange);
   // kept current for the callbacks below (set after render, before any other effect here runs)
+  const viewOnlyRef = useRef(viewOnly);
+  const commandCb = useRef(onCommand);
   useLayoutEffect(() => {
     activeRef.current = active;
     fontCb.current = onFontSizeChange;
+    viewOnlyRef.current = viewOnly;
+    commandCb.current = onCommand;
   });
   /** the terminal whose history is loaded to the last step: no "Load more history" for it */
   const [maxed, setMaxed] = useState<{ session: HerdrSession; address: string } | null>(null);
@@ -209,6 +236,12 @@ export function TerminalView({
   const [ctrl, setCtrl] = useState(false);
   const [scroll, setScroll] = useState({ top: false, bottom: true });
   const [toast, setToast] = useState<string | null>(null);
+  /** search in the scrollback: the field over the terminal */
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState({ index: 0, count: 0 });
+  // a hidden terminal has no search field (its highlights go in the effect that blurs it)
+  if (!active && searching) setSearching(false);
   /** bumped by "Load more history": attach again */
   const [again, setAgain] = useState(0);
 
@@ -243,7 +276,8 @@ export function TerminalView({
   const applySize = useCallback(() => {
     const s = stream.current;
     const z = size.current;
-    if (!s || !z || !activeRef.current || AppState.currentState !== "active") return;
+    // view only: never, whatever happens
+    if (!s || !z || !activeRef.current || viewOnlyRef.current || AppState.currentState !== "active") return;
     const key = `${z.cols}x${z.rows}`;
     if (key === sentSize.current) return;
     sentSize.current = key;
@@ -258,8 +292,12 @@ export function TerminalView({
     if (!chunks.current.length) return;
     const all = chunks.current.length === 1 ? chunks.current[0]! : concat(chunks.current);
     chunks.current = [];
-    for (let at = 0; at < all.length; at += OUT_PIECE) send({ t: "out", d: base64Encode(all.subarray(at, at + OUT_PIECE)) });
-  }, [send]);
+    // straight to the page's output door: base64 needs no escaping, so nothing is JSON-encoded or parsed.
+    // (webview.postMessage is no faster path: natively it is this same injectJavaScript, plus a JSON encode.)
+    for (let at = 0; at < all.length; at += OUT_PIECE) {
+      web.current?.injectJavaScript(`window.__sacherd&&window.__sacherd.o("${encodeBase64(all.subarray(at, at + OUT_PIECE))}");true;`);
+    }
+  }, []);
   const budget = useRef({ from: 0, bytes: 0 });
   const push = useCallback(
     (bytes: Uint8Array) => {
@@ -336,7 +374,7 @@ export function TerminalView({
           });
           // the keyboard may have moved while the attach was on its way
           applySize();
-          if (focusedRef.current && activeRef.current) s.focus(true);
+          if (focusedRef.current && activeRef.current && !viewOnlyRef.current) s.focus(true);
         },
         (e: unknown) => {
           if (gone) return;
@@ -361,6 +399,11 @@ export function TerminalView({
     };
   }, [session, address, wanted, again, lastStep, send, push, flush, applySize]);
 
+  // view only turned off: this phone's size counts again
+  useEffect(() => {
+    if (!viewOnly) applySize();
+  }, [viewOnly, applySize]);
+
   // leaving the screen: the keyboard goes too
   useEffect(() => {
     if (!ready) return;
@@ -368,7 +411,10 @@ export function TerminalView({
       send({ t: "fit" });
       // attached while hidden, perhaps at another size: now this view's size counts
       applySize();
-    } else send({ t: "blur" });
+    } else {
+      send({ t: "blur" });
+      send({ t: "searchEnd" });
+    }
   }, [active, ready, send, applySize]);
 
   // In the background every stream is closed (no bytes for a screen nobody sees). Back in the foreground the
@@ -391,7 +437,7 @@ export function TerminalView({
       if (activeRef.current) {
         send({ t: "fit" });
         applySize();
-        if (focusedRef.current) stream.current?.focus(true);
+        if (focusedRef.current && !viewOnlyRef.current) stream.current?.focus(true);
       } else resume.current = setTimeout(() => setPaused((p) => (p === "background" ? null : p)), resumeDelay);
     });
     return () => {
@@ -409,6 +455,30 @@ export function TerminalView({
   useEffect(() => {
     if (ready) send({ t: "theme", theme });
   }, [theme, ready, send]);
+
+  // ---- typing text in, pasting
+  const insertText = useCallback((text: string) => text && send({ t: "paste", d: text }), [send]);
+  const insertPath = useCallback((path: string) => insertText(`${quotePath(path)} `), [insertText]);
+
+  const pasting = useRef(false);
+  const onPaste = useCallback(async () => {
+    if (pasting.current) return;
+    pasting.current = true;
+    try {
+      // an image (a screenshot, a photo): the app uploads it next to the terminal and its path is typed
+      if (onPasteImage && (await Clipboard.hasImageAsync())) {
+        say("Uploading image");
+        const path = await onPasteImage();
+        if (path) return insertPath(path);
+      }
+      const text = await Clipboard.getStringAsync();
+      if (text) insertText(text);
+    } catch (e) {
+      say(e instanceof Error ? e.message.slice(0, 60) : "Paste failed");
+    } finally {
+      pasting.current = false;
+    }
+  }, [onPasteImage, insertPath, insertText, say]);
 
   // ---- messages from the page
   const onMessage = useCallback(
@@ -439,7 +509,7 @@ export function TerminalView({
           focusedRef.current = m.on;
           setFocused(m.on);
           // a hidden terminal never takes the shared terminal's focus
-          if (!activeRef.current) return;
+          if (!activeRef.current || viewOnlyRef.current) return;
           if (m.on) applySize();
           return stream.current?.focus(m.on);
         case "shown":
@@ -465,16 +535,45 @@ export function TerminalView({
         case "error":
           if (__DEV__) console.warn("terminal page:", m.message);
           return;
+        case "searchResult":
+          return setFound({ index: m.index, count: m.count });
+        case "lastOutput":
+          if (!m.text) return say("Nothing to copy");
+          Clipboard.setStringAsync(m.text).then(() => say(m.what === "command" ? "Copied the last output" : "Copied the screen"), () => {});
+          return;
+        case "cmd":
+          if (m.k === "paste") return void onPaste();
+          if (m.k === "search") return setSearching(true);
+          return commandCb.current?.(m);
+        case "renderer":
+          if (__DEV__) console.log("terminal renderer:", m.kind);
+          return;
         case "modes":
         case "bell":
           return;
       }
     },
-    [applySize, haptics, say],
+    [applySize, haptics, say, onPaste],
   );
 
   // ---- key bar
   const onKey = useCallback((k: KeyName) => send({ t: "key", k }), [send]);
+  const onType = useCallback((d: string) => send({ t: "input", d }), [send]);
+  const onRaw = useCallback((d: string) => send({ t: "raw", d }), [send]);
+  const macros = useMacros();
+  const onMacro = useCallback(
+    (m: Macro) => {
+      for (const step of macroSteps(m)) send("key" in step ? { t: "key", k: step.key } : { t: "raw", d: step.raw });
+    },
+    [send],
+  );
+
+  const find = useCallback((q: string, dir: "next" | "prev") => send({ t: "search", q, dir }), [send]);
+  const closeSearch = useCallback(() => {
+    setSearching(false);
+    setFound({ index: 0, count: 0 });
+    send({ t: "searchEnd" });
+  }, [send]);
   const onCtrl = useCallback(
     (on: boolean) => {
       setCtrl(on);
@@ -491,29 +590,6 @@ export function TerminalView({
     send({ t: "blur" });
     Keyboard.dismiss();
   }, [send]);
-  const insertText = useCallback((text: string) => text && send({ t: "paste", d: text }), [send]);
-  const insertPath = useCallback((path: string) => insertText(`${quotePath(path)} `), [insertText]);
-
-  const pasting = useRef(false);
-  const onPaste = useCallback(async () => {
-    if (pasting.current) return;
-    pasting.current = true;
-    try {
-      // an image (a screenshot, a photo): the app uploads it next to the terminal and its path is typed
-      if (onPasteImage && (await Clipboard.hasImageAsync())) {
-        say("Uploading image");
-        const path = await onPasteImage();
-        if (path) return insertPath(path);
-      }
-      const text = await Clipboard.getStringAsync();
-      if (text) insertText(text);
-    } catch (e) {
-      say(e instanceof Error ? e.message.slice(0, 60) : "Paste failed");
-    } finally {
-      pasting.current = false;
-    }
-  }, [onPasteImage, insertPath, insertText, say]);
-
   const loadMoreHistory = useCallback((): string => {
     if (!stream.current) return "Terminal not attached yet";
     const last = lastStep;
@@ -525,10 +601,10 @@ export function TerminalView({
     return `Loading ${HISTORY_STEPS[step.current]!.toLocaleString()} lines of history`;
   }, [session, address, lastStep]);
 
-  useImperativeHandle(ref, () => ({ insertText: (t) => void insertText(t), insertPath, loadMoreHistory, focus, blur, scrollToBottom: () => send({ t: "bottom" }) }), [insertText, insertPath, loadMoreHistory, focus, blur, send]);
+  useImperativeHandle(ref, () => ({ insertText: (t) => void insertText(t), insertPath, loadMoreHistory, focus, blur, scrollToBottom: () => send({ t: "bottom" }), openSearch: () => setSearching(true), copyLastOutput: () => send({ t: "lastOutput" }), clear: () => send({ t: "clear" }) }), [insertText, insertPath, loadMoreHistory, focus, blur, send]);
 
   // the page starts with the font size and theme it is first given; later changes go through the bridge
-  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback })};true;`);
+  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback, renderer } satisfies PageInit)};true;`);
   const reload = useCallback(() => {
     setReady(false);
     size.current = null;
@@ -573,7 +649,45 @@ export function TerminalView({
           webviewDebuggingEnabled={__DEV__}
         />
 
-        {scroll.top && moreLeft && status.kind === "live" ? (
+        {searching ? (
+          <View style={[styles.search, { backgroundColor: c.popover, borderColor: c.border }]}>
+            <TextInput
+              autoFocus
+              value={query}
+              onChangeText={(q) => {
+                setQuery(q);
+                find(q, "next");
+              }}
+              onSubmitEditing={() => find(query, "next")}
+              submitBehavior="submit"
+              returnKeyType="search"
+              placeholder="Search the scrollback"
+              placeholderTextColor={c.muted}
+              selectionColor={c.accent}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.searchInput, { color: c.foreground }]}
+            />
+            <Text style={[styles.searchCount, { color: c.muted }]}>{query ? `${found.index}/${found.count}` : ""}</Text>
+            <Pressable accessibilityLabel="Previous match" hitSlop={6} style={styles.searchKey} onPress={() => find(query, "prev")}>
+              <ChevronUp size={19} color={c.foreground} />
+            </Pressable>
+            <Pressable accessibilityLabel="Next match" hitSlop={6} style={styles.searchKey} onPress={() => find(query, "next")}>
+              <ChevronDown size={19} color={c.foreground} />
+            </Pressable>
+            <Pressable accessibilityLabel="Close search" hitSlop={6} style={styles.searchKey} onPress={closeSearch}>
+              <X size={18} color={c.muted} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {viewOnly && !searching ? (
+          <View pointerEvents="none" style={[styles.badge, { backgroundColor: c.popover, borderColor: c.border }]}>
+            <Text style={[styles.badgeText, { color: c.muted }]}>View only</Text>
+          </View>
+        ) : null}
+
+        {scroll.top && moreLeft && status.kind === "live" && !searching ? (
           <Pressable
             style={[styles.pill, styles.top, { backgroundColor: c.popover, borderColor: c.border }]}
             onPress={() => {
@@ -620,6 +734,11 @@ export function TerminalView({
       {keyBar ? (
         <KeyBar
           onKey={onKey}
+          onType={onType}
+          onRaw={onRaw}
+          macros={macros}
+          onMacro={onMacro}
+          onMore={onMore}
           ctrl={ctrl}
           onCtrl={onCtrl}
           onPaste={onPaste}
@@ -651,6 +770,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   top: { top: 10 },
+  search: { position: "absolute", top: 8, left: 8, right: 8, height: 42, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: 12, paddingRight: 4, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 0, height: 40 },
+  searchCount: { fontSize: 12.5, fontVariant: ["tabular-nums"], marginHorizontal: 6 },
+  searchKey: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
+  badge: { position: "absolute", top: 8, right: 10, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth },
+  badgeText: { fontSize: 11, fontWeight: "500" },
   bottom: { bottom: 12 },
   pillText: { fontSize: 12.5, fontWeight: "500" },
   jump: {

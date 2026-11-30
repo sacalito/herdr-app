@@ -3,18 +3,54 @@
 // <TerminalSlot />, an empty box that tells the pool "show this terminal over me"; the pool's
 // <TerminalView> gets the app's theme, fonts, saved font size and the image paste here.
 // (The web preview uses terminal-slot.web.tsx: a WebView does not exist there.)
-import { useIsFocused, useNavigation } from "expo-router";
+import { router, useIsFocused, useNavigation } from "expo-router";
+import { Copy, Eraser, Eye, EyeOff, Keyboard as KeyboardIcon, Search } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dimensions, Keyboard, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { HerdrSession } from "../core/contract";
-import { POOL_SCROLLBACK, TerminalPoolHost, TerminalView, clearTerminals, hideTerminal, newSlot, pruneTerminals, showTerminal, type PooledTerminal, type TerminalHandle } from "../terminal";
+import {
+  POOL_SCROLLBACK,
+  TerminalPoolHost,
+  TerminalView,
+  clearTerminals,
+  getMacros,
+  getViewOnly,
+  hideTerminal,
+  newSlot,
+  pooledAddresses,
+  pruneTerminals,
+  setMacros,
+  setViewOnly,
+  setViewOnlyList,
+  showTerminal,
+  subscribeMacros,
+  subscribeViewOnly,
+  useViewOnly,
+  type Macro,
+  type PooledTerminal,
+  type TermCommand,
+  type TerminalHandle,
+} from "../terminal";
 import { clipboardImage } from "./chat/attach";
 import { takeTerminalInserts, useTerminalInserts } from "./drafts";
-import { toast } from "./overlay";
+import { attempt, sheet, toast } from "./overlay";
 import { setPrefs, usePrefs } from "./prefs";
-import { useSession, useWorld } from "./session-context";
+import { useSession, useSessionControl, useWorld } from "./session-context";
+import { getJson, setJson } from "./storage";
+import { MacroEditor, openMacroEditor } from "./terminal-slot-macros";
 import { font, useTheme } from "./theme";
+
+// For the rest of the app (Settings, the pane's "..." menu): the macro editor, the macro store, view only.
+export { openMacroEditor } from "./terminal-slot-macros";
+export { getMacros, setMacros, useMacros, type Macro } from "../terminal/macros";
+export { getPoolMax, setPoolMax } from "../terminal/TerminalPool";
+/** View only for one terminal: `const on = useTerminalViewOnly(address)`, `setTerminalViewOnly(address, !on)`. */
+export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly } from "../terminal/view-only";
+
+const MACROS_KEY = "sacherd.terminal.macros";
+/** per host: t7 on one host is not t7 on another */
+const viewOnlyKey = (profile: string) => `sacherd.terminal.viewonly.${profile}`;
 
 /** A screen transition with no end event (no animation, an older navigator) counts as over after this. */
 const SETTLE_MS = 650;
@@ -80,6 +116,34 @@ export function TerminalSlot({ address, active }: { address: string; session: He
 export function TerminalPool() {
   const session = useSession();
   const world = useWorld();
+  const profile = useSessionControl().profile?.id;
+
+  // the key bar's macros: read once, written back on every change
+  useEffect(() => {
+    let loaded = false;
+    getJson<Macro[]>(MACROS_KEY, []).then(
+      (list) => {
+        loaded = true;
+        if (Array.isArray(list) && list.length) setMacros(list);
+      },
+      () => (loaded = true),
+    );
+    return subscribeMacros(() => loaded && setJson(MACROS_KEY, getMacros()).catch(() => {}));
+  }, []);
+  // which terminals are "view only", per host
+  useEffect(() => {
+    if (!profile) return;
+    let loaded = false;
+    setViewOnlyList([]);
+    getJson<string[]>(viewOnlyKey(profile), []).then(
+      (list) => {
+        loaded = true;
+        if (Array.isArray(list)) setViewOnlyList(list);
+      },
+      () => (loaded = true),
+    );
+    return subscribeViewOnly(() => loaded && setJson(viewOnlyKey(profile), getViewOnly()).catch(() => {}));
+  }, [profile]);
 
   useEffect(() => clearTerminals, [session]);
   // a pooled terminal whose pane is gone (tab closed, machine removed) is dropped
@@ -90,8 +154,12 @@ export function TerminalPool() {
   }, [world]);
 
   const render = useCallback((p: PooledTerminal) => (session ? <Pooled session={session} {...p} /> : null), [session]);
-  if (!session) return null;
-  return <TerminalPoolHost render={render} />;
+  return (
+    <>
+      {session ? <TerminalPoolHost render={render} /> : null}
+      <MacroEditor />
+    </>
+  );
 }
 
 function Pooled({ session, address, active, order }: PooledTerminal & { session: HerdrSession }) {
@@ -99,6 +167,38 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
   const insets = useSafeAreaInsets();
   const { termFontSize, haptics } = usePrefs();
   const term = useRef<TerminalHandle>(null);
+  const viewOnly = useViewOnly(address);
+
+  // the key bar's "more" key
+  const more = () =>
+    sheet({
+      title: "Terminal",
+      actions: [
+        { label: "Search the scrollback", icon: Search, onPress: () => term.current?.openSearch() },
+        { label: "Copy the last output", icon: Copy, hint: "What the last command printed", onPress: () => term.current?.copyLastOutput() },
+        {
+          label: viewOnly ? "Stop view only" : "View only",
+          icon: viewOnly ? EyeOff : Eye,
+          hint: viewOnly ? "This phone sizes the terminal again" : "Never resize the terminal for the other viewers",
+          onPress: () => setViewOnly(address, !viewOnly),
+        },
+        { label: "Key bar macros", icon: KeyboardIcon, onPress: openMacroEditor },
+        { label: "Clear the scrollback", icon: Eraser, onPress: () => term.current?.clear() },
+      ],
+    });
+
+  // a hardware keyboard: Cmd+1..9 = the pooled terminals, most recent first; Cmd+T = a new tab in this space
+  const command = (c: TermCommand) => {
+    if (c.k === "switch") {
+      const to = pooledAddresses()[c.n - 1];
+      if (to && to !== address) router.setParams({ address: to, view: "terminal" });
+    } else if (c.k === "new-tab") {
+      const w = session.world;
+      const tab = w.agents.find((a) => a.address === address)?.tab ?? w.panes.find((p) => p.id === address)?.tab;
+      const space = w.spaces.find((sp) => sp.tabs.some((tb) => tb.id === tab));
+      if (space) void attempt("New tab", () => session.do({ command: "tab.new", args: { space: space.id } })).then(() => toast("New tab opened", "ok"));
+    }
+  };
 
   // Paste with an image on the clipboard: send it beside the terminal, type its path (no Enter)
   const pasteImage = useCallback(async () => {
@@ -130,6 +230,9 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
       active={active}
       // hidden in the pool: still attached, so its screen is current when it is shown again
       attached
+      viewOnly={viewOnly}
+      onMore={more}
+      onCommand={command}
       scrollback={POOL_SCROLLBACK}
       // after the app was in the background the hidden ones attach again one by one, most recent first
       resumeDelay={1500 + order * 800}

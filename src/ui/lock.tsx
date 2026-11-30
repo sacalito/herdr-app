@@ -6,9 +6,11 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { AppState, Platform, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { Button } from "./kit";
-import { usePrefs } from "./prefs";
-import { profiles } from "./profiles";
+import { prefs, usePrefs } from "./prefs";
+import { DEMO_PROFILE, profiles } from "./profiles";
+import { useSessionControl } from "./session-context";
 import { font, useTheme } from "./theme";
+import { keyReadPending, onKeyRead } from "./unlock";
 
 /** Away longer than this = locked again. */
 const RELOCK_MS = 60_000;
@@ -32,16 +34,22 @@ export async function authenticate(reason = "Unlock Sac Herd"): Promise<boolean>
   }
 }
 
+/** Cold start: how long the lock waits for the host's key prompt to show up before it asks by itself. */
+const KEY_PROMPT_WAIT_MS = 1500;
+
 export function LockGate({ children }: { children: ReactNode }) {
   const { lock } = usePrefs();
   const t = useTheme();
+  const { reconnect, locked: keyLocked } = useSessionControl();
   // nothing to protect before the first profile exists
   const needed = lock && Platform.OS !== "web" && profiles().length > 0;
   const [locked, setLocked] = useState(needed);
   const busy = useRef(false);
   const leftAt = useRef(0);
+  /** true until the first unlock: the app is opening its host, whose key prompt is the same question */
+  const cold = useRef(true);
 
-  const unlock = useCallback(async () => {
+  const ask = useCallback(async () => {
     if (busy.current) return;
     busy.current = true;
     const ok = await authenticate();
@@ -49,11 +57,33 @@ export function LockGate({ children }: { children: ReactNode }) {
     if (ok) setLocked(false);
   }, []);
 
+  // the button: when the host's key stayed locked, one prompt opens both (the key read unlocks the app too)
+  const unlock = useCallback(() => (keyLocked && keyLocked.kind === "cancelled" ? void reconnect() : void ask()), [keyLocked, reconnect, ask]);
+
+  // One Face ID at a cold start: reading the host's key already asks who holds the phone (the Keychain /
+  // Keystore prompt), so that answer opens the lock too. The lock only asks by itself when no key is being
+  // read: a host whose key has no guard, the demo, or coming back after a while with the session still open.
+  useEffect(() => onKeyRead((e) => e === "ok" && setLocked(false)), []);
   useEffect(() => {
-    if (!locked) return;
-    const id = setTimeout(unlock, 0);
-    return () => clearTimeout(id);
-  }, [locked, unlock]);
+    if (!locked) {
+      cold.current = false;
+      return;
+    }
+    const first = prefs().lastProfile ?? prefs().keepConnected[0];
+    if (!cold.current || !first || first === DEMO_PROFILE.id) {
+      cold.current = false;
+      const id = setTimeout(ask, 0);
+      return () => clearTimeout(id);
+    }
+    cold.current = false;
+    // the key prompt comes a moment after the app starts: give it that moment, then ask here instead
+    const id = setTimeout(() => !keyReadPending() && ask(), KEY_PROMPT_WAIT_MS);
+    const off = onKeyRead((e) => e === "start" && clearTimeout(id));
+    return () => {
+      clearTimeout(id);
+      off();
+    };
+  }, [locked, ask]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {

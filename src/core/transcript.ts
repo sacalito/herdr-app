@@ -12,7 +12,7 @@
 // Codex (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl): `response_item` entries: `message` (user /
 // assistant; developer = instructions), `reasoning` (summary), `function_call` / `custom_tool_call`
 // and their `*_output` (attached by call_id).
-import type { ChatBlock, ChatMessage } from "./contract";
+import type { ChatBlock, ChatMessage, ChatMeta, TodoItem } from "./contract";
 import { utf8Decode } from "./bytes";
 
 export type ToolBlock = Extract<ChatBlock, { kind: "tool" }>;
@@ -165,8 +165,54 @@ export class Transcript {
   /** byte offset of each message's first line (trimTo moves the read start there) */
   private firstAt = new Map<string, number>();
   private curAt = 0;
+  /** model / context / mode, each from the newest entry that had it (byte offset kept, so older pages never override) */
+  meta: ChatMeta | null = null;
+  private metaAt: Record<keyof ChatMeta, number> = { model: -1, contextPct: -1, mode: -1 };
+  /** the largest context seen: more than 200k means a 1M window */
+  private maxContext = 0;
+  /** the latest TodoWrite list */
+  todos: TodoItem[] | null = null;
+  private todosAt = -1;
+  /** bumped when meta / todos change */
+  metaVersion = 0;
 
   constructor(readonly format: "claude" | "codex") {}
+
+  private setMeta<K extends keyof ChatMeta>(key: K, value: ChatMeta[K]) {
+    if (value === undefined || this.curAt < this.metaAt[key]) return;
+    this.metaAt[key] = this.curAt;
+    if (this.meta?.[key] === value) return;
+    this.meta = { ...(this.meta ?? {}), [key]: value };
+    this.metaVersion++;
+  }
+
+  /** The newest tool call without a result (what a permission prompt approves). */
+  pendingTool(): ToolBlock | null {
+    for (let i = this.messages.length - 1; i >= Math.max(0, this.messages.length - 20); i--) {
+      const m = this.messages[i]!;
+      for (let j = m.blocks.length - 1; j >= 0; j--) {
+        const b = m.blocks[j]!;
+        if (b.kind === "tool") return b.result ? null : b;
+      }
+      if (m.role === "user") return null;
+    }
+    return null;
+  }
+
+  /** Task / Agent tool calls whose subagent may still run (ids). */
+  openSubagents(): string[] {
+    const out: string[] = [];
+    for (const b of this.tools.values()) if ((b.name === "Task" || b.name === "Agent") && !b.subagent?.done) out.push(b.id);
+    return out;
+  }
+
+  /** A subagent's progress, from its own transcript (keyed by the Task / Agent tool call id). */
+  setSubagent(toolId: string, info: NonNullable<ToolBlock["subagent"]>) {
+    const b = this.tools.get(toolId);
+    if (!b || JSON.stringify(b.subagent) === JSON.stringify(info)) return;
+    b.subagent = info;
+    for (const m of this.messages) if (m.blocks.includes(b)) this.touch(m);
+  }
 
   /**
    * Keeps the newest `keep` messages and forgets the rest. Returns the byte offset of the first kept
@@ -259,8 +305,34 @@ export class Transcript {
     if (!d || typeof d !== "object" || d.isSidechain) return;
     const t = time(d.timestamp);
     const id = str(d.uuid) || `l${at}`;
+    if (d.type === "mode" && typeof d.mode === "string") return; // "normal": not the permission mode
+    if (d.type === "permission-mode" && typeof d.permissionMode === "string") {
+      this.setMeta("mode", d.permissionMode);
+      return;
+    }
+    if (d.type === "user" && typeof d.permissionMode === "string") this.setMeta("mode", d.permissionMode);
     if (d.type === "assistant") {
       const msg = d.message ?? {};
+      if (typeof msg.model === "string" && msg.model && !msg.model.startsWith("<")) this.setMeta("model", msg.model);
+      const u = msg.usage;
+      if (u && typeof u === "object") {
+        const used = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+        if (used > 0) {
+          this.maxContext = Math.max(this.maxContext, used);
+          const model = String(msg.model ?? this.meta?.model ?? "");
+          const window = /\[1m\]|-1m\b|1m-context/i.test(model) || this.maxContext > 200_000 ? 1_000_000 : 200_000;
+          this.setMeta("contextPct", Math.min(100, Math.round((100 * used) / window)));
+        }
+      }
+      for (const b of Array.isArray(msg.content) ? msg.content : [])
+        if (b?.type === "tool_use" && b.name === "TodoWrite" && Array.isArray(b.input?.todos) && this.curAt >= this.todosAt) {
+          this.todosAt = this.curAt;
+          this.todos = b.input.todos.map((x: any) => ({
+            text: str(x?.content) || str(x?.activeForm),
+            status: x?.status === "in_progress" || x?.status === "completed" ? x.status : "pending",
+          }));
+          this.metaVersion++;
+        }
       const blocks: ChatBlock[] = [];
       for (const b of Array.isArray(msg.content) ? msg.content : []) {
         if (b?.type === "text" && str(b.text).trim()) blocks.push({ kind: "text", text: b.text });
@@ -348,6 +420,17 @@ export class Transcript {
     const id = `c${at}`;
     if (d.type === "compacted") {
       this.add(out, id, "system", t, [{ kind: "text", text: "Conversation compacted" }]);
+      return;
+    }
+    if (d.type === "turn_context") {
+      if (typeof p.model === "string") this.setMeta("model", p.model);
+      if (typeof p.approval_policy === "string") this.setMeta("mode", p.approval_policy);
+      return;
+    }
+    if (d.type === "event_msg" && p.type === "token_count") {
+      const used = p.info?.last_token_usage?.input_tokens;
+      const window = p.info?.model_context_window;
+      if (typeof used === "number" && typeof window === "number" && window > 0) this.setMeta("contextPct", Math.min(100, Math.round((100 * used) / window)));
       return;
     }
     if (d.type !== "response_item") return;

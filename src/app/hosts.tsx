@@ -1,14 +1,16 @@
-// The saved hosts: switch to one, edit or delete it, add another, or open the demo.
+// The saved hosts: switch to one, edit or delete it, add another, or open the demo. "Keep connected" holds a
+// host open next to the one in use; Home then shows them together.
 import { router } from "expo-router";
 import { Check, FlaskConical, Pencil, Plus, Server, Trash2 } from "lucide-react-native";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Profile } from "../core/contract";
 import * as haptics from "../ui/haptics";
-import { Button, Card, Center, Header, IconButton, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
-import { confirm, sheet } from "../ui/overlay";
+import { Button, Card, Center, Header, Hint, IconButton, Row, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
+import { attempt, confirm, sheet } from "../ui/overlay";
+import { usePrefs } from "../ui/prefs";
 import { DEMO_PROFILE, deleteProfile, useProfiles } from "../ui/profiles";
-import { useSessionControl } from "../ui/session-context";
+import { useHosts, useSessionControl } from "../ui/session-context";
 import { GUTTER, font, themed, useTheme } from "../ui/theme";
 
 const useStyles = themed((t) => ({
@@ -16,6 +18,7 @@ const useStyles = themed((t) => ({
   icon: { width: 36, height: 36, borderRadius: 11, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, alignItems: "center", justifyContent: "center" },
   name: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16 },
   sub: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12, marginTop: 2 },
+  dot: { position: "absolute", right: -3, bottom: -3, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
   empty: { color: t.colors.dim, fontFamily: font.regular, fontSize: 14, lineHeight: 20, padding: 16 },
 }));
 
@@ -24,7 +27,13 @@ export default function Hosts() {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const saved = useProfiles();
-  const { profile: active, open, close } = useSessionControl();
+  const { profile: active, open, close, setKeep } = useSessionControl();
+  const hosts = useHosts();
+  const { keepConnected } = usePrefs();
+  const dotOf = (id: string) => {
+    const state = hosts.find((h) => h.profile.id === id)?.state;
+    return !state ? null : state.kind === "connected" ? t.colors.ansi2 : state.kind === "failed" || state.kind === "closed" ? t.colors.blocked : t.colors.working;
+  };
 
   const use = async (p: Profile) => {
     haptics.bump();
@@ -35,10 +44,8 @@ export default function Hosts() {
   const remove = async (p: Profile) => {
     if (!(await confirm({ title: `Delete ${p.name}?`, message: "The host and its key are removed from this phone. Nothing changes on the host.", confirm: "Delete", danger: true }))) return;
     await deleteProfile(p.id);
-    if (active?.id === p.id) {
-      close();
-      router.dismissTo("/");
-    }
+    if (hosts.some((h) => h.profile.id === p.id)) close(p.id);
+    if (active?.id === p.id) router.dismissTo("/");
   };
 
   const menu = (p: Profile) =>
@@ -52,7 +59,10 @@ export default function Hosts() {
 
   const row = (p: Profile, demo = false) => (
     <Tap key={p.id} style={s.row} scale={0.985} onPress={() => use(p)} onLongPress={demo ? undefined : () => menu(p)}>
-      <View style={s.icon}>{demo ? <FlaskConical size={17} color={t.colors.muted} /> : <Server size={17} color={t.colors.muted} />}</View>
+      <View style={s.icon}>
+        {demo ? <FlaskConical size={17} color={t.colors.muted} /> : <Server size={17} color={t.colors.muted} />}
+        {!!dotOf(p.id) && <View style={[s.dot, { backgroundColor: dotOf(p.id)!, borderColor: t.colors.background }]} />}
+      </View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={s.name} numberOfLines={1}>{p.name}</Text>
         <Text style={[s.sub, demo && { fontFamily: font.regular, fontSize: 13 }]} numberOfLines={1}>{demo ? "Made-up machines and agents to look around" : `${p.user}@${p.transport === "cloudflare" ? p.cfHostname : p.host}${p.port !== 22 ? `:${p.port}` : ""}`}</Text>
@@ -78,6 +88,20 @@ export default function Hosts() {
             ))}
           </Card>
           <Button label="Add a host" icon={Plus} kind="ghost" onPress={() => router.push("/profile")} style={{ marginHorizontal: GUTTER, marginTop: 12, height: 48 }} />
+          {saved.length > 1 && (
+            <>
+              <SectionTitle>Keep connected</SectionTitle>
+              <Card>
+                {saved.map((p, i) => (
+                  <View key={p.id}>
+                    {i > 0 && <Separator />}
+                    <Row title={p.name} toggle={keepConnected.includes(p.id)} onToggle={(on) => void attempt(p.name, () => setKeep(p.id, on))} />
+                  </View>
+                ))}
+              </Card>
+              <Hint style={{ paddingHorizontal: GUTTER + 4 }}>These stay connected next to the host you are on. Home shows their machines, spaces and agents together, each with its host&apos;s name. Each one asks for its key when the app opens.</Hint>
+            </>
+          )}
           <SectionTitle>Demo</SectionTitle>
           <Card>{row(DEMO_PROFILE, true)}</Card>
         </Center>

@@ -114,20 +114,22 @@ const RESULT = /^\s*⎿/;
 const HINT = /esc to (?:interrupt|cancel)|ctrl\+\w+ to |shift\+\w+ to |press .* to /i;
 const ELAPSED = /^\d+(?:\.\d+)?[hms](?:\s*\d+[ms])*$/;
 
-export function parseActivity(screen: string): ChatActivity | null {
-  const lines = screen.split("\n").map((l) => l.replace(/\s+$/, "").replace(/^[│┃|]\s?|\s?[│┃|]$/g, ""));
-  let at = -1;
-  let text = "";
+const screenLines = (screen: string) => screen.split("\n").map((l) => l.replace(/\s+$/, "").replace(/^[│┃|]\s?|\s?[│┃|]$/g, ""));
+
+/** The spinner line's index (bottom-up within the last 40 lines) and its text, or at = -1. */
+function findSpinner(lines: string[]): { at: number; text: string } {
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 40); i--) {
     const m = SPIN.exec(lines[i]!);
     if (!m) continue;
     const rest = m[2]!;
-    if (/…|\.\.\.|esc to interrupt/i.test(rest) || /^(?:Working|Waiting)\b/.test(rest)) {
-      at = i;
-      text = rest;
-      break;
-    }
+    if (/…|\.\.\.|esc to interrupt/i.test(rest) || /^(?:Working|Waiting)\b/.test(rest)) return { at: i, text: rest };
   }
+  return { at: -1, text: "" };
+}
+
+export function parseActivity(screen: string): ChatActivity | null {
+  const lines = screenLines(screen);
+  const { at, text } = findSpinner(lines);
   if (at < 0) return null;
 
   const out: ChatActivity = { line: text };
@@ -213,4 +215,69 @@ export function parseResumePicker(screen: string): ChatPrompt | null {
   });
   options.push({ label: "Cancel", keys: ["esc"] });
   return { question: "Resume which session?", options };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The answer being written right now (item 27): Claude Code prints the assistant's text under a
+// "⏺" / "●" line before it lands in the transcript. The last such block above the spinner, when it
+// is text (not a tool call), is the partial answer; its lines lose the glyph and the 2-space indent.
+
+export function parsePartial(screen: string): string | null {
+  const lines = screenLines(screen);
+  const { at } = findSpinner(lines);
+  if (at < 0) return null;
+  let start = -1;
+  for (let i = at - 1; i >= Math.max(0, at - 200); i--) {
+    if (/^\s*[⏺●]\s/.test(lines[i]!)) {
+      start = i;
+      break;
+    }
+    if (/^\s*>\s/.test(lines[i]!)) return null; // the prompt the person typed: no answer yet
+  }
+  if (start < 0 || TOOL.test(lines[start]!)) return null;
+  const body = lines.slice(start, at).map((l, k) => (k === 0 ? l.replace(/^\s*[⏺●]\s/, "") : l.replace(/^ {2}/, "")));
+  while (body.length && !body[body.length - 1]!.trim()) body.pop();
+  if (body.some((l) => RESULT.test("  " + l) && /^⎿/.test(l.trim()))) return null;
+  const text = body.join("\n").trim();
+  return text || null;
+}
+
+/** Whitespace-free form, to tell whether a screen preview is already in the transcript. */
+export const squash = (s: string) => s.replace(/\s+/g, "");
+
+// ---------------------------------------------------------------------------------------------
+// A blocked prompt, completed from the transcript (item 3): the tool call it approves, AskUserQuestion's
+// multi-select, and the "tell it what to do instead" option (typing while the menu is open picks it).
+
+type ToolBlockT = NonNullable<ChatPrompt["tool"]>;
+const TELL_INSTEAD = /tell (?:claude|codex|it|the agent|me)\b.*(?:differently|instead)|^no,? and tell\b|^type something\b|^other\b|^chat about this\b/i;
+
+export function enrichPrompt(p: ChatPrompt, pending: ToolBlockT | null): ChatPrompt {
+  const out: ChatPrompt = { ...p, options: [...p.options] };
+  if (pending) out.tool = pending;
+  const tell = out.options.find((o) => TELL_INSTEAD.test(o.label));
+  if (tell) out.tellInsteadKeys = tell.keys;
+  const q = pending?.name === "AskUserQuestion" ? (pending.input as { questions?: { multiSelect?: boolean }[] } | null)?.questions?.[0] : undefined;
+  if (q?.multiSelect) {
+    out.multiSelect = true;
+    const submit = out.options.findIndex((o) => /^submit\b/i.test(o.label));
+    if (submit >= 0) {
+      out.submitKeys = out.options[submit]!.keys;
+      out.options.splice(submit, 1);
+    } else out.submitKeys = ["enter"];
+  }
+  return out;
+}
+
+/**
+ * The keys for option `index` of the prompt the person saw, on the screen as it is now: matched by
+ * label (the menu may have moved), else by position when the menu has as many options. Null when the
+ * menu is gone or changed.
+ */
+export function keysOnScreen(seen: ChatPrompt, index: number, now: ChatPrompt | null): string[] | null {
+  const want = seen.options[index];
+  if (!want || !now) return null;
+  const same = now.options.find((o) => o.label === want.label);
+  if (same) return same.keys;
+  return now.options.length === seen.options.length ? now.options[index]!.keys : null;
 }

@@ -52,12 +52,16 @@ function leafNodes(n: Node, out: Node[] = []): Node[] {
   return out;
 }
 
-/** A new shell on machine `m` in folder `cwd`, labeled for a space and tab. Returns its local address (`t7`). */
-async function startShell(hc: Caller, m: string | null, space: string, tab: string, cwd?: string): Promise<string> {
+/**
+ * A new terminal on machine `m` in folder `cwd`, labeled for a space and tab: the machine's shell, or
+ * `argv` (an agent). Returns its local address (`t7`).
+ */
+async function startShell(hc: Caller, m: string | null, space: string, tab: string, cwd?: string, argv?: string[]): Promise<string> {
   const r = await hc.call<{ address: string }>("terminal.run", {
     labels: { "herdr.space": space, "herdr.tab": tab },
     keep: true,
     no_parent: true,
+    ...(argv?.length ? { argv } : {}),
     ...(cwd ? { cwd } : {}),
     ...on(m),
   });
@@ -65,22 +69,22 @@ async function startShell(hc: Caller, m: string | null, space: string, tab: stri
 }
 
 /** New space with one shell, on a machine (null = the hub). */
-export async function spaceNew(hc: Caller, m: string | null, name = "") {
+export async function spaceNew(hc: Caller, m: string | null, name = "", cwd?: string, argv?: string[]) {
   const sp = newId("sp");
   const tb = newId("tb");
-  const t = await startShell(hc, m, sp, tb);
+  const t = await startShell(hc, m, sp, tb, cwd, argv);
   await update(hc, m, (doc) => {
     if (doc.spaces.some((s) => s.id === sp)) return;
-    doc.spaces.push({ id: sp, name, folder: "", tabs: [{ id: tb, name: "", root: { id: tb, type: "row", children: [block(t)] } }] });
+    doc.spaces.push({ id: sp, name, folder: cwd ?? "", tabs: [{ id: tb, name: "", root: { id: tb, type: "row", children: [block(t)] } }] });
   });
   return { space: join(m, sp), tab: join(m, tb), terminal: join(m, t) };
 }
 
 /** New tab with one shell in a space, starting in `cwd` (the space's folder). */
-export async function tabNew(hc: Caller, spaceId: string, cwd?: string) {
+export async function tabNew(hc: Caller, spaceId: string, cwd?: string, argv?: string[]) {
   const [m, sp] = split(spaceId);
   const tb = newId("tb");
-  const t = await startShell(hc, m, sp, tb, cwd);
+  const t = await startShell(hc, m, sp, tb, cwd, argv);
   await update(hc, m, (doc) => {
     const s = doc.spaces.find((x) => x.id === sp);
     if (!s) throw new Error("that space is gone");

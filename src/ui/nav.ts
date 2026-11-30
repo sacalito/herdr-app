@@ -1,0 +1,64 @@
+// Getting to a pane, a space or a folder from anywhere. Each of them belongs to one host: its profile id
+// rides in the route (`profile`), and that host is made the active one before the screen opens.
+// On a wide window (iPad, a wide Stage Manager window) Home stays on the left as a sidebar, and what is
+// picked there takes the place of what the right side shows instead of piling up on it.
+import { router, useGlobalSearchParams, usePathname, type Href } from "expo-router";
+import { useMemo } from "react";
+import { useWindowDimensions } from "react-native";
+import { useSessionControl } from "./session-context";
+
+/** Two columns from this window width up (and tall enough: a phone on its side stays one column). */
+export const WIDE_MIN_WIDTH = 900;
+const WIDE_MIN_HEIGHT = 520;
+
+export function useWide(): boolean {
+  const { width, height } = useWindowDimensions();
+  return width >= WIDE_MIN_WIDTH && height >= WIDE_MIN_HEIGHT;
+}
+
+/** The sidebar's width for a window this wide. */
+export const sidebarWidth = (width: number) => (width >= 1280 ? 400 : width >= 1080 ? 372 : 340);
+
+export type NewAgentAt = { machine?: string | null; space?: string };
+
+export function useNav() {
+  const { focus } = useSessionControl();
+  const wide = useWide();
+  return useMemo(() => {
+    // wide: the right side shows one thing picked in the sidebar at a time
+    const show = (href: Href) => (wide && router.canDismiss() ? router.replace(href) : router.push(href));
+    return {
+      pane(profileId: string, address: string, view?: "chat" | "terminal") {
+        focus(profileId);
+        show({ pathname: "/pane", params: view ? { address, profile: profileId, view } : { address, profile: profileId } });
+      },
+      space(profileId: string, id: string) {
+        focus(profileId);
+        show({ pathname: "/space", params: { id, profile: profileId } });
+      },
+      files(profileId: string, address: string) {
+        focus(profileId);
+        show({ pathname: "/files", params: { address, profile: profileId } });
+      },
+      /** the "New agent" sheet; machine: null = the host itself, undefined = not picked yet */
+      newAgent(profileId: string, at: NewAgentAt = {}) {
+        focus(profileId);
+        router.push({ pathname: "/agent-new", params: { profile: profileId, ...(at.space ? { space: at.space } : {}), ...(at.machine !== undefined ? { machine: at.machine ?? LOCAL } : {}) } });
+      },
+    };
+  }, [focus, wide]);
+}
+
+/** How "the host itself" (machine null) is written in a route. */
+export const LOCAL = "@host";
+
+/** What the right side shows now, for the sidebar's highlight. */
+export function useShown(): { profile?: string; address?: string; space?: string } {
+  const path = usePathname();
+  const params = useGlobalSearchParams<{ address?: string; id?: string; profile?: string }>();
+  return useMemo(() => {
+    if (path === "/pane" || path === "/files" || path === "/file") return { profile: params.profile, address: params.address };
+    if (path === "/space") return { profile: params.profile, space: params.id };
+    return {};
+  }, [path, params.address, params.id, params.profile]);
+}

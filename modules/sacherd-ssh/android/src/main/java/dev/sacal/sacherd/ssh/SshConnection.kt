@@ -1,5 +1,7 @@
 package dev.sacal.sacherd.ssh
 
+import net.schmizz.keepalive.KeepAliveProvider
+import net.schmizz.keepalive.KeepAliveRunner
 import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.Buffer
@@ -12,6 +14,7 @@ import net.schmizz.sshj.userauth.password.PasswordFinder
 import net.schmizz.sshj.userauth.password.Resource
 import java.io.IOException
 import java.security.PublicKey
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,10 +43,16 @@ class SshConnection(
     val cfClientSecret: String?,
     /** tests only: WebSocket URL instead of https://<cfHostname>/ */
     val cfUrl: String? = null,
+    /** whole connect (TCP/WebSocket + handshake + auth + exec) must finish within this */
+    val connectTimeoutMs: Long = 20_000,
+    /** keepalive@openssh.com every N s; `keepaliveMissed` unanswered in a row = dead link */
+    val keepaliveSeconds: Int = 20,
+    val keepaliveMissed: Int = 2,
   )
 
   private val started = AtomicBoolean(false)
   private val finished = AtomicBoolean(false)
+  private val timedOut = AtomicBoolean(false)
   private val writes = LinkedBlockingQueue<ByteArray>()
   private val stderrTail = StringBuilder()
   @Volatile private var ssh: SSHClient? = null
@@ -68,24 +77,36 @@ class SshConnection(
     override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
   }
 
-  /** Blocking. Returns the host key fingerprint once the command runs; throws SshException. */
+  /** Blocking. Returns the host key fingerprint once the command runs; throws SshException.
+   *  The whole connect is bounded by `connectTimeoutMs`: past it everything is torn down ("net: connect timed out"). */
   fun open(): String {
+    val watchdog = TIMER.schedule({
+      if (!started.get() && timedOut.compareAndSet(false, true)) cleanup()
+    }, opts.connectTimeoutMs, TimeUnit.MILLISECONDS)
     try {
-      return doOpen()
+      val fp = doOpen()
+      if (timedOut.get()) throw SshException("net", "connect timed out")
+      return fp
     } catch (e: Throwable) {
       cleanup()
+      if (timedOut.get()) throw SshException("net", "connect timed out", e)
       throw when (e) {
         is SshException -> e
         is UserAuthException -> SshException("auth", "key refused for ${opts.user} (${e.message})", e)
         is IOException -> SshException("net", "${e.message ?: e.javaClass.simpleName}", e)
         else -> SshException("net", "${e.javaClass.simpleName}: ${e.message}", e)
       }
+    } finally {
+      watchdog.cancel(false)
     }
   }
 
   private fun doOpen(): String {
     Crypto.install()
-    val client = SSHClient(DefaultConfig())
+    val config = DefaultConfig()
+    // keepalive@openssh.com requests the server must answer (the default HEARTBEAT only sends IGNORE: no detection)
+    config.keepAliveProvider = KeepAliveProvider.KEEP_ALIVE
+    val client = SSHClient(config)
     ssh = client
     val keys = loadKeys(client)
 
@@ -101,6 +122,9 @@ class SshConnection(
     val verifier = Verifier(opts.hostKey)
     client.addHostKeyVerifier(verifier)
     client.connectTimeout = 15_000
+    // sshj starts the keepalive thread in connect() only when the interval is already set
+    client.connection.keepAlive.keepAliveInterval = opts.keepaliveSeconds
+    (client.connection.keepAlive as? KeepAliveRunner)?.maxAliveCount = opts.keepaliveMissed
     try {
       client.connect(host, port)
     } catch (e: TransportException) {
@@ -111,7 +135,7 @@ class SshConnection(
     } catch (e: IOException) {
       throw SshException("net", "cannot reach ${opts.host}:${opts.port} (${e.message ?: e.javaClass.simpleName})", e)
     }
-    client.connection.keepAlive.keepAliveInterval = 20
+    if (timedOut.get()) throw SshException("net", "connect timed out")
 
     try {
       client.authPublickey(opts.user, keys)
@@ -119,6 +143,7 @@ class SshConnection(
       throw SshException("auth", "key refused for ${opts.user}", e)
     }
 
+    if (timedOut.get()) throw SshException("net", "connect timed out")
     val s = client.startSession()
     session = s
     val c = s.exec(opts.command)
@@ -168,9 +193,19 @@ class SshConnection(
         if (total > 0) onData(buf.copyOf(total))
       }
     } catch (e: Exception) {
-      reason = "net: connection dropped (${e.message ?: e.javaClass.simpleName})"
+      reason = dropReason(e)
     }
     finish(reason ?: exitReason(c))
+  }
+
+  /** sshj's keepalive kills the transport with "Did not receive any keep-alive response ..." */
+  private fun dropReason(e: Throwable): String {
+    var t: Throwable? = e
+    while (t != null) {
+      if (t.message?.contains("keep-alive") == true) return "net: keepalive timeout"
+      t = t.cause
+    }
+    return "net: connection dropped (${e.message ?: e.javaClass.simpleName})"
   }
 
   private fun exitReason(c: Session.Command): String {
@@ -246,5 +281,8 @@ class SshConnection(
 
   companion object {
     private val STOP = ByteArray(0)
+    private val TIMER = Executors.newSingleThreadScheduledExecutor { r ->
+      Thread(r, "sacherd-ssh-timer").apply { isDaemon = true }
+    }
   }
 }

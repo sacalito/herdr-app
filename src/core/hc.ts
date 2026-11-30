@@ -65,27 +65,71 @@ export function u32(n: number): Uint8Array {
 
 /**
  * Splits a byte stream into frames. Feed it chunks; it calls `onFrame` for every whole frame.
- * Returns an error string when the stream is broken (oversized frame).
+ * Chunks are kept in a list and joined once per frame (a big frame arriving in many small chunks
+ * costs its size, not its size times the chunk count). Returns an error string when the stream is
+ * broken (oversized frame).
  */
 export class FrameReader {
-  private buf = new Uint8Array(0);
+  private chunks: Uint8Array[] = [];
+  private total = 0;
+  /** payload length of a header already read (-1: none) */
+  private want = -1;
+  private header: Uint8Array | null = null;
   constructor(private onFrame: (channel: number, kind: number, payload: Uint8Array) => void) {}
-  push(chunk: Uint8Array): string | null {
-    const joined = this.buf.length ? concat([this.buf, chunk]) : chunk;
-    let off = 0;
-    while (joined.length - off >= HEADER) {
-      const v = new DataView(joined.buffer, joined.byteOffset + off, HEADER);
-      const len = v.getUint32(5, true);
-      if (len > MAX_PAYLOAD) return "hc sent an oversized frame";
-      if (joined.length - off < HEADER + len) break;
-      const payload = joined.slice(off + HEADER, off + HEADER + len);
-      this.onFrame(v.getUint32(0, true), joined[off + 4]!, payload);
-      off += HEADER + len;
+
+  /** Takes the first n bytes off the chunk list (one copy). */
+  private take(n: number): Uint8Array {
+    const first = this.chunks[0]!;
+    let out: Uint8Array;
+    if (first.length >= n) {
+      out = first.slice(0, n);
+      if (first.length === n) this.chunks.shift();
+      else this.chunks[0] = first.subarray(n);
+    } else {
+      out = new Uint8Array(n);
+      let at = 0;
+      while (at < n) {
+        const c = this.chunks[0]!;
+        const k = Math.min(c.length, n - at);
+        out.set(c.subarray(0, k), at);
+        at += k;
+        if (k === c.length) this.chunks.shift();
+        else this.chunks[0] = c.subarray(k);
+      }
     }
-    this.buf = joined.slice(off);
-    return null;
+    this.total -= n;
+    return out;
+  }
+
+  push(chunk: Uint8Array): string | null {
+    if (chunk.length) {
+      this.chunks.push(chunk);
+      this.total += chunk.length;
+    }
+    for (;;) {
+      if (this.want < 0) {
+        if (this.total < HEADER) return null;
+        this.header = this.take(HEADER);
+        const len = new DataView(this.header.buffer, this.header.byteOffset, HEADER).getUint32(5, true);
+        if (len > MAX_PAYLOAD) return "hc sent an oversized frame";
+        this.want = len;
+      }
+      if (this.total < this.want) return null;
+      const h = new DataView(this.header!.buffer, this.header!.byteOffset, HEADER);
+      const payload = this.want ? this.take(this.want) : new Uint8Array(0);
+      const channel = h.getUint32(0, true);
+      const kind = this.header![4]!;
+      this.want = -1;
+      this.header = null;
+      this.onFrame(channel, kind, payload);
+    }
   }
 }
+
+/** Frames held for a channel whose call has not answered yet: at most this much per channel. */
+const EARLY_MAX = 4 * 1024 * 1024;
+/** closed channel ids remembered (their late frames are dropped) */
+const CLOSED_KEEP = 512;
 
 export class HcClient {
   private nextId = 1;
@@ -93,6 +137,15 @@ export class HcClient {
   private channels = new Map<number, ChannelHandlers>();
   /** frames that arrive on a channel before its call's answer */
   private early = new Map<number, { kind: number; payload: Uint8Array }[]>();
+  private earlyBytes = new Map<number, number>();
+  /** channels closed (by us or hc): their late frames are dropped */
+  private closedIds = new Set<number>();
+  /** streaming calls that timed out: if hc answers later with a channel, it is closed at once */
+  private abandoned = new Set<number>();
+  /** ms epoch of the last bytes received (any channel) */
+  lastRx = Date.now();
+  /** called when a call times out: the link may be dead (the session checks it) */
+  onSuspect: ((method: string) => void) | null = null;
   private dead = false;
   private framed = false;
   private preamble = new Uint8Array(0);
@@ -130,6 +183,8 @@ export class HcClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (opts.handlers) this.abandoned.add(id);
+        this.onSuspect?.(method);
         reject(new HcError("timeout", `hc ${method} timed out`));
       }, opts.timeoutMs ?? TIMEOUT_MS);
       this.pending.set(id, { resolve, reject, timer, handlers: opts.handlers, method });
@@ -163,6 +218,7 @@ export class HcClient {
         close: () => {
           if (!live()) return;
           this.channels.delete(id);
+          this.markClosed(id);
           this.send(frame(id, FRAME.CLOSE, new Uint8Array(0)));
         },
       },
@@ -171,6 +227,23 @@ export class HcClient {
 
   close() {
     this.end("closed by us");
+  }
+
+  /** True when hc answers a cheap call within `ms`. */
+  async ping(ms = 3_000): Promise<boolean> {
+    try {
+      await this.call("server.status", {}, { timeoutMs: ms });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private markClosed(id: number) {
+    this.closedIds.add(id);
+    if (this.closedIds.size > CLOSED_KEEP) this.closedIds.delete(this.closedIds.values().next().value!);
+    this.early.delete(id);
+    this.earlyBytes.delete(id);
   }
 
   private send(bytes: Uint8Array) {
@@ -184,6 +257,7 @@ export class HcClient {
 
   private onBytes(chunk: Uint8Array) {
     if (this.dead) return;
+    this.lastRx = Date.now();
     if (!this.framed) {
       // plain mode: lines until hc's answer to hello (id 0); anything else before it is login noise
       const all = this.preamble.length ? concat([this.preamble, chunk]) : chunk;
@@ -229,6 +303,10 @@ export class HcClient {
     }
     const h = this.channels.get(channel);
     if (!h) {
+      if (this.closedIds.has(channel)) return; // a closed stream's late frames
+      const bytes = (this.earlyBytes.get(channel) ?? 0) + payload.length;
+      if (bytes > EARLY_MAX) return;
+      this.earlyBytes.set(channel, bytes);
       const list = this.early.get(channel) ?? [];
       list.push({ kind, payload });
       this.early.set(channel, list);
@@ -240,6 +318,7 @@ export class HcClient {
       h.onData(payload);
     } else if (kind === FRAME.CLOSE) {
       this.channels.delete(channel);
+      this.markClosed(channel);
       let reason = null;
       try {
         reason = payload.length ? JSON.parse(utf8Decode(payload)) : null;
@@ -257,7 +336,15 @@ export class HcClient {
       return;
     }
     const call = typeof msg?.id === "number" ? this.pending.get(msg.id) : undefined;
-    if (!call) return; // notifications on channel 0: none used
+    if (!call) {
+      // a streaming call we gave up on answered after all: close its channel, drop what it sent
+      if (typeof msg?.id === "number" && this.abandoned.delete(msg.id) && typeof msg.result?.channel === "number") {
+        const ch = msg.result.channel as number;
+        this.markClosed(ch);
+        this.send(frame(ch, FRAME.CLOSE, new Uint8Array(0)));
+      }
+      return; // notifications on channel 0: none used
+    }
     this.pending.delete(msg.id);
     clearTimeout(call.timer);
     if (msg.error) {
@@ -267,8 +354,10 @@ export class HcClient {
     const ch = msg.result?.channel;
     if (call.handlers && typeof ch === "number") {
       this.channels.set(ch, call.handlers);
-      for (const f of this.early.get(ch) ?? []) this.onFrame(ch, f.kind, f.payload);
+      const held = this.early.get(ch) ?? [];
       this.early.delete(ch);
+      this.earlyBytes.delete(ch);
+      for (const f of held) this.onFrame(ch, f.kind, f.payload);
     }
     call.resolve(msg.result);
   }

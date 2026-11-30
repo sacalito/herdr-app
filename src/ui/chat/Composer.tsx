@@ -1,24 +1,43 @@
-// The message box: multiline text, Send, Stop while the agent works, and attachments.
-// An attachment (clipboard image, photo, file) is sent to the agent's machine right away (session.put),
-// and shows as a chip; its path is added after the text when the message is sent.
+// The message box: multiline text, Send, Stop while the agent works, attachments, and the helpers around
+// typing: the slash menu (the agent's own commands and skills), @file completion from its folder, the prompt
+// history and saved snippets.
+// An attachment (clipboard image, photo, file) is sent to the agent's machine right away (session.put) and
+// shows as a chip; its path is added after the text when the message is sent.
+// A sent message goes to the outbox (store.ts): it is on screen at once and the box is free again. A failed
+// send stays there as a bubble with Retry, so it never comes back over what was typed since.
 import { Image } from "expo-image";
-import { ArrowUp, Camera, ClipboardPaste, File as FileIcon, Image as ImageIcon, Paperclip, Plus, Square, X } from "lucide-react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, Square, Trash2, Undo2, X } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ZoomIn, ZoomOut } from "react-native-reanimated";
-import type { HerdrSession } from "../../core/contract";
+import type { ChatFeed, FileEntry, HerdrSession, SlashCommand } from "../../core/contract";
 import { Spinner } from "../bits";
 import { setDraft, useDraft } from "../drafts";
 import { quote } from "../format";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
-import { sheet, toast } from "../overlay";
+import { confirm, sheet, toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
-import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, takePhoto, type Picked } from "./attach";
+import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
+import { machineOf } from "./context";
+import { PickSheet } from "./PickSheet";
+import { loadHistory, loadSnippets, nextChipId, removeSnippet, saveSnippet, sendMessage, setChips, useChips, useHistory, useSnippets, type Chip } from "./store";
 
-type Chip = { id: number; name: string; preview?: string; path?: string; failed?: boolean };
-let chipId = 0;
+// the agent's commands and its folders' listings, fetched once per chat visit
+const commandCache = new Map<string, SlashCommand[]>();
+const lsCache = new Map<string, FileEntry[]>();
+
+/** "@src/ro" at the end of the text -> { dir: "src/", prefix: "ro" }; null when no @ is being typed. */
+function atToken(text: string): { dir: string; prefix: string; start: number } | null {
+  const m = /(?:^|\s)@([^\s@]*)$/.exec(text);
+  if (!m) return null;
+  const typed = m[1]!;
+  const cut = typed.lastIndexOf("/") + 1;
+  return { dir: typed.slice(0, cut), prefix: typed.slice(cut).toLowerCase(), start: text.length - typed.length };
+}
+
+type Suggestion = { key: string; name: string; hint?: string; badge?: string; dir?: boolean; fill: string };
 
 const useStyles = themed((t) => ({
   box: { borderRadius: 26, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, paddingHorizontal: 6, paddingVertical: 6, shadowColor: "#000", shadowOpacity: t.light ? 0.08 : 0.28, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
@@ -31,22 +50,34 @@ const useStyles = themed((t) => ({
   chipName: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 12.5 },
   chipBusy: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", backgroundColor: alpha(t.colors.chrome, 0.6) },
   chipX: { position: "absolute", top: 3, right: 3, width: 20, height: 20, borderRadius: 10, backgroundColor: alpha("#000000", 0.6), alignItems: "center", justifyContent: "center" },
-  slashRow: { flexDirection: "row", gap: 7, marginBottom: 8, marginLeft: 4 },
-  slash: { height: 32, paddingHorizontal: 11, borderRadius: 16, justifyContent: "center", backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border },
-  slashText: { color: t.colors.muted, fontFamily: font.mono, fontSize: 13 },
+  suggest: { maxHeight: 222, marginBottom: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
+  suggestRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 13, paddingVertical: 7 },
+  suggestName: { color: t.colors.foreground, fontFamily: font.monoMedium, fontSize: 13.5 },
+  suggestHint: { flex: 1, color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
+  suggestBadge: { color: t.colors.dim, fontFamily: font.medium, fontSize: 10.5, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: t.colors.hover, overflow: "hidden" },
+  suggestSep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 13 },
+  instead: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
   paste: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
   pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
 }));
 
-export function Composer({ session, address, working, placeholder = "Message", feedKey, onSent }: { session: HerdrSession; address: string; working: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; onSent?: () => void }) {
+export function Composer({ session, feed, address, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { session: HerdrSession; feed: ChatFeed; address: string; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const text = useDraft(address);
-  const [chips, setChips] = useState<Chip[]>([]);
+  const chips = useChips(address);
+  const history = useHistory(address);
+  const snippets = useSnippets();
   const [canPaste, setCanPaste] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [picker, setPicker] = useState<"history" | "snippets" | null>(null);
   // the box grows with its text, up to about six lines
   const [height, setHeight] = useState(40);
+  const machine = machineOf(address);
+
+  useEffect(() => {
+    loadHistory(address);
+    loadSnippets();
+  }, [address]);
 
   // an image on the clipboard: offer it (looked at when the app comes forward and when the box gets focus)
   const pasted = useRef(false);
@@ -68,14 +99,14 @@ export function Composer({ session, address, working, placeholder = "Message", f
   const add = useCallback(
     async (picked: Picked[]) => {
       for (const p of picked) {
-        const id = ++chipId;
-        setChips((c) => [...c, { id, name: p.name, preview: p.preview }]);
+        const id = nextChipId();
+        setChips(address, (c) => [...c, { id, name: p.name, preview: p.preview }]);
         try {
           const path = await session.put(address, p.name, p.bytes);
-          setChips((c) => c.map((x) => (x.id === id ? { ...x, path: quote(path) } : x)));
+          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path) } : x)));
           haptics.success();
         } catch (e) {
-          setChips((c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
+          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
           toast(`Send ${p.name}: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
@@ -101,25 +132,41 @@ export function Composer({ session, address, working, placeholder = "Message", f
       return [img];
     });
 
-  const attach = () =>
+  // Rewind = Esc twice, Claude Code's own way back to an earlier point of the conversation
+  const rewind = async () => {
+    if (!(await confirm({ title: "Rewind the conversation?", message: "Presses Esc twice on the agent: Claude Code then lets you go back to an earlier message. Finish picking it in the terminal.", confirm: "Rewind" }))) return;
+    session.keys(address, ["esc", "esc"]).catch((e) => toast(`Rewind: ${e instanceof Error ? e.message : String(e)}`));
+  };
+
+  const more = () =>
     sheet({
-      title: "Attach",
-      message: "It is sent to this agent's machine. Its path is added at the end of your message when you send it.",
+      title: "Add",
+      message: "A photo or file is sent to this agent's machine; its path goes at the end of your message.",
       actions: [
         { label: "Paste image", icon: ClipboardPaste, onPress: paste },
         { label: "Photos", icon: ImageIcon, onPress: () => run("Photos", pickPhotos) },
         ...(Platform.OS !== "web" ? [{ label: "Take a photo", icon: Camera, onPress: () => run("Camera", takePhoto) }] : []),
         { label: "Files", icon: Paperclip, onPress: () => run("Files", pickFiles) },
+        { label: "Prompt history", icon: History, hint: history.length ? String(history.length) : undefined, onPress: () => setPicker("history") },
+        { label: "Snippets", icon: BookMarked, hint: snippets.length ? String(snippets.length) : undefined, onPress: () => setPicker("snippets") },
+        { label: "Rewind", icon: Undo2, hint: "esc esc", onPress: () => void rewind() },
       ],
     });
 
-  const removeChip = (chip: Chip) => setChips((c) => c.filter((x) => x.id !== chip.id));
+  const removeChip = (chip: Chip) => setChips(address, (c) => c.filter((x) => x.id !== chip.id));
 
   const uploading = chips.some((c) => !c.path && !c.failed);
   const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
-  const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading && !sending;
+  const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading;
 
-  const send = async () => {
+  /** The message as it goes out: the words first, then the attachments' paths (already quoted) on their own line. */
+  const compose = () => [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
+  const clear = () => {
+    setDraft(address, "");
+    setChips(address, () => []);
+  };
+
+  const send = () => {
     if (!canSend) return;
     // /resume is the app's own picker: nothing is sent until a session is chosen
     const resume = resumeQuery(text);
@@ -128,36 +175,77 @@ export function Composer({ session, address, working, placeholder = "Message", f
       setDraft(address, "");
       return openResume(address, resume);
     }
-    // the words first, then the attachments' paths (already quoted) on their own line
-    const body = [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
-    const kept = { text, chips };
+    const body = compose();
     haptics.bump();
-    setSending(true);
-    setDraft(address, "");
-    setChips([]);
-    try {
-      const command = paths.length ? null : slashCommand(body);
-      if (command) setRunning(address, `Running ${command}…`, feedKey);
-      await session.send(address, body);
-      onSent?.();
-    } catch (e) {
-      clearRunning(address);
-      setDraft(address, kept.text);
-      setChips(kept.chips);
-      toast(`Send: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSending(false);
-    }
+    clear();
+    const command = paths.length || promptOpen ? null : slashCommand(body);
+    if (command) {
+      // a command is not a message: it shows as "Running /clear…" until the conversation changes
+      setRunning(address, `Running ${command}…`, feedKey);
+      session.send(address, body).catch((e) => {
+        clearRunning(address);
+        toast(`${command}: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    } else void sendMessage(session, feed, address, body, { busy: working, viaPrompt: promptOpen });
+    onSent?.();
   };
-
-  // typing "/" offers the commands that start that way (a tap fills the box)
-  const typed = /^\/[a-z]*$/i.test(text) ? text.toLowerCase() : null;
-  const suggestions = typed === null ? [] : SLASH_COMMANDS.filter((c) => c.name.startsWith(typed) && c.name !== typed);
 
   const stop = () => {
     haptics.warn();
     session.interrupt(address).catch((e) => toast(`Stop: ${e instanceof Error ? e.message : String(e)}`));
   };
+
+  // "Stop and send this instead": the turn is interrupted, then the message goes as a fresh prompt
+  const instead = async () => {
+    if (!canSend) return;
+    const body = compose();
+    haptics.warn();
+    clear();
+    onSent?.();
+    try {
+      await session.interrupt(address);
+      await new Promise((r) => setTimeout(r, 500));
+    } catch (e) {
+      toast(`Stop: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    void sendMessage(session, feed, address, body, { busy: false });
+  };
+
+  // -- suggestions: "/" = the agent's commands and skills; "@" = files in its folder
+  const slash = /^\/[\w-]*$/.test(text) ? text.toLowerCase() : null;
+  const at = useMemo(() => (slash === null ? atToken(text) : null), [text, slash]);
+  const [, bump] = useState(0);
+  useEffect(() => {
+    if (slash === null || commandCache.has(address)) return;
+    commandCache.set(address, []);
+    session.commands(address).then(
+      (list) => (commandCache.set(address, list), bump((n) => n + 1)),
+      () => commandCache.delete(address),
+    );
+  }, [slash, session, address]);
+  const lsKey = at && folder ? `${address}\n${at.dir}` : null;
+  useEffect(() => {
+    if (!lsKey || !at || !folder || lsCache.has(lsKey)) return;
+    lsCache.set(lsKey, []);
+    session.ls(machine, `${folder}/${at.dir}`.replace(/\/+$/, "") || "/").then(
+      (list) => (lsCache.set(lsKey, list), bump((n) => n + 1)),
+      () => lsCache.delete(lsKey),
+    );
+  }, [lsKey, at, folder, session, machine]);
+
+  let suggestions: Suggestion[] = [];
+  if (slash !== null) {
+    const known = commandCache.get(address);
+    const all: SlashCommand[] = known?.length ? known : SLASH_COMMANDS.map((c) => ({ name: c.name, description: c.hint, source: "builtin" }));
+    suggestions = all
+      .filter((c) => c.name.toLowerCase().startsWith(slash) && c.name.toLowerCase() !== slash)
+      .map((c) => ({ key: c.name, name: c.name, hint: c.description, badge: c.source === "builtin" ? undefined : c.source, fill: c.name === "/resume" || c.name === "/model" ? `${c.name} ` : c.name }));
+  } else if (at && lsKey) {
+    suggestions = (lsCache.get(lsKey) ?? [])
+      .filter((e) => e.name.toLowerCase().startsWith(at.prefix) && (at.prefix || !e.name.startsWith(".")))
+      .slice(0, 30)
+      .map((e) => ({ key: e.path, name: e.name, dir: e.dir, fill: `${text.slice(0, at.start)}${at.dir}${e.name}${e.dir ? "/" : " "}` }));
+  }
 
   // while the agent works Stop is always there; with something to send, Send (it queues) sits beside it
   const hasContent = text.trim().length > 0 || chips.length > 0;
@@ -172,13 +260,29 @@ export function Composer({ session, address, working, placeholder = "Message", f
           </Tap>
         </Animated.View>
       )}
+      {working && canSend && !promptOpen && (
+        <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(120)}>
+          <Tap style={s.instead} onPress={instead} haptic={false} accessibilityLabel="Stop the agent and send this message instead">
+            <CornerDownLeft size={14} color={t.colors.working} />
+            <Text style={s.pasteText}>Stop and send this instead</Text>
+          </Tap>
+        </Animated.View>
+      )}
       {suggestions.length > 0 && (
-        <Animated.View entering={FadeInDown.duration(160)} exiting={FadeOutDown.duration(120)} style={s.slashRow}>
-          {suggestions.map((c) => (
-            <Tap key={c.name} style={s.slash} onPress={() => setDraft(address, c.name === "/resume" ? "/resume " : c.name)} accessibilityLabel={`${c.name}: ${c.hint}`}>
-              <Text style={s.slashText}>{c.name}</Text>
-            </Tap>
-          ))}
+        <Animated.View entering={FadeInDown.duration(160)} exiting={FadeOutDown.duration(120)} style={s.suggest}>
+          <ScrollView keyboardShouldPersistTaps="always" nestedScrollEnabled showsVerticalScrollIndicator={false}>
+            {suggestions.map((c, i) => (
+              <View key={c.key}>
+                {i > 0 && <View style={s.suggestSep} />}
+                <Tap style={s.suggestRow} scale={0.99} onPress={() => setDraft(address, c.fill)} accessibilityLabel={`${c.name}${c.hint ? `: ${c.hint}` : ""}`}>
+                  {c.dir !== undefined && (c.dir ? <Folder size={15} color={t.colors.accent} /> : <FileIcon size={15} color={t.colors.muted} />)}
+                  <Text style={s.suggestName} numberOfLines={1}>{c.name}</Text>
+                  <Text style={s.suggestHint} numberOfLines={1}>{c.hint ?? ""}</Text>
+                  {!!c.badge && <Text style={s.suggestBadge}>{c.badge}</Text>}
+                </Tap>
+              </View>
+            ))}
+          </ScrollView>
         </Animated.View>
       )}
       <Animated.View layout={LinearTransition.duration(160)} style={s.box}>
@@ -207,7 +311,7 @@ export function Composer({ session, address, working, placeholder = "Message", f
           </ScrollView>
         )}
         <View style={s.row}>
-          <Tap style={s.round} onPress={attach} scale={0.88} accessibilityLabel="Attach">
+          <Tap style={s.round} onPress={more} scale={0.88} accessibilityLabel="Add: attachments, history, snippets">
             <Plus size={23} color={t.colors.muted} strokeWidth={2.1} />
           </Tap>
           <TextInput
@@ -225,6 +329,11 @@ export function Composer({ session, address, working, placeholder = "Message", f
             scrollEnabled={height > 148}
             accessibilityLabel="Message"
           />
+          {!hasContent && !working && history.length > 0 && (
+            <Tap style={s.round} onPress={() => setPicker("history")} scale={0.88} accessibilityLabel="Prompt history">
+              <History size={19} color={t.colors.dim} />
+            </Tap>
+          )}
           {working && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: hasContent ? t.colors.hover : t.colors.solid }, hasContent && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border }]} onPress={stop} scale={0.88} haptic={false} accessibilityLabel="Stop">
@@ -241,6 +350,40 @@ export function Composer({ session, address, working, placeholder = "Message", f
           )}
         </View>
       </Animated.View>
+      {picker === "history" && (
+        <PickSheet
+          title="Prompt history"
+          searchable
+          empty="What you send to this agent shows up here, newest first (the last 50, kept on this phone)."
+          rows={history.map((h, i) => ({ key: `${i}:${h}`, title: h, action: { icon: BookmarkPlus, label: "Save as a snippet", onPress: () => (saveSnippet(h), haptics.success(), toast("Saved as a snippet", "ok")) } }))}
+          onClose={() => setPicker(null)}
+          onPick={(row) => {
+            setDraft(address, row.title);
+            setPicker(null);
+          }}
+        />
+      )}
+      {picker === "snippets" && (
+        <PickSheet
+          title="Snippets"
+          searchable
+          empty="Save prompts you use often: type one and save it here, or save one from the prompt history."
+          rows={snippets.map((sn) => ({ key: sn, title: sn, action: { icon: Trash2, label: "Delete this snippet", danger: true, onPress: () => removeSnippet(sn) } }))}
+          onClose={() => setPicker(null)}
+          onPick={(row) => {
+            setDraft(address, text.trim() ? `${text.trimEnd()} ${row.title}` : row.title);
+            setPicker(null);
+          }}
+          footer={
+            text.trim() ? (
+              <Tap style={[s.instead, { alignSelf: "stretch", justifyContent: "center", height: 44, marginLeft: 0 }]} onPress={() => (saveSnippet(text), haptics.success())}>
+                <BookmarkPlus size={15} color={t.colors.accent} />
+                <Text style={s.pasteText}>Save what I typed as a snippet</Text>
+              </Tap>
+            ) : undefined
+          }
+        />
+      )}
     </View>
   );
 }

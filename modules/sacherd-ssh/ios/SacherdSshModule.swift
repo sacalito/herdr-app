@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import UIKit
 
 struct ConnectOptions: Record {
   @Field var host: String = ""
@@ -28,6 +29,7 @@ private final class Registry: @unchecked Sendable {
   func set(_ id: String, _ c: SshConnection) { lock.withLock { conns[id] = c } }
   func get(_ id: String) -> SshConnection? { lock.withLock { conns[id] } }
   func remove(_ id: String) { _ = lock.withLock { conns.removeValue(forKey: id) } }
+  var isEmpty: Bool { lock.withLock { conns.isEmpty } }
   func removeAll() -> [SshConnection] {
     lock.withLock {
       let all = Array(conns.values)
@@ -48,8 +50,29 @@ private func exception(_ error: Error) -> Exception {
   return Exception(name: "SshError", description: f.description, code: f.kind)
 }
 
+/// Short app switches keep SSH alive: iOS gives a backgrounded app ~30 s of run time when it asks for it.
+/// Begun when the app enters the background with connections open, ended on foreground or when iOS expires it.
+/// Main thread only.
+private final class BackgroundGrace: @unchecked Sendable {
+  private var task: UIBackgroundTaskIdentifier = .invalid
+
+  func begin() {
+    guard task == .invalid else { return }
+    task = UIApplication.shared.beginBackgroundTask(withName: "sacherd-ssh") { [weak self] in
+      self?.end() // expired: iOS suspends us now; the keepalive notices a dead link after resume
+    }
+  }
+
+  func end() {
+    guard task != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(task)
+    task = .invalid
+  }
+}
+
 public class SacherdSshModule: Module {
   private let conns = Registry()
+  private let grace = BackgroundGrace()
 
   public func definition() -> ModuleDefinition {
     Name("SacherdSsh")
@@ -58,6 +81,19 @@ public class SacherdSshModule: Module {
 
     OnDestroy {
       self.conns.removeAll().forEach { $0.close() }
+      let grace = self.grace
+      DispatchQueue.main.async { grace.end() }
+    }
+
+    OnAppEntersBackground {
+      let grace = self.grace
+      let open = !self.conns.isEmpty
+      DispatchQueue.main.async { if open { grace.begin() } }
+    }
+
+    OnAppEntersForeground {
+      let grace = self.grace
+      DispatchQueue.main.async { grace.end() }
     }
 
     AsyncFunction("connect") { (id: String, options: ConnectOptions) async throws -> String in

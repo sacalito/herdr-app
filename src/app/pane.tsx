@@ -1,11 +1,12 @@
 // One pane: an agent (or any terminal). Chat | Terminal, switched with the control under the header.
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { Ellipsis, FolderOpen, History, MailWarning, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
+import { Ellipsis, FolderOpen, History, Search, TextSearch, MailWarning, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
 import { useCallback, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
 import { ChatView } from "../ui/chat/ChatView";
 import { openResume } from "../ui/chat/commands";
+import { setSearching } from "../ui/chat/store";
 import { useTerminalInserts } from "../ui/drafts";
 import { Button, Center, Header, IconButton, Screen, Segmented } from "../ui/kit";
 import { setLooking } from "../ui/looking";
@@ -62,6 +63,14 @@ export default function PaneScreen() {
     }, [address]),
   );
 
+  // looking at a finished turn marks it seen everywhere (the Herdr app, herdr-web, Home): it stops being Done
+  const unseen = view === "chat" && agent?.status === "done" && !agent.read;
+  useFocusEffect(
+    useCallback(() => {
+      if (unseen) session?.markSeen(address).catch(() => {});
+    }, [unseen, session, address]),
+  );
+
   if (!session) return null;
 
   const menu = () =>
@@ -69,6 +78,12 @@ export default function PaneScreen() {
       title: pane?.title ?? agent?.detail ?? address,
       message: pane ? `${pane.cwd}${agent?.machine ? ` on ${agent.machine}` : ""}` : undefined,
       actions: [
+        ...(agent
+          ? [
+              { label: "Search in this chat", icon: Search, onPress: () => (setView("chat"), setSearching(address, true)) },
+              { label: "Search all agents", icon: TextSearch, onPress: () => router.push("/search") },
+            ]
+          : []),
         ...(agent ? [{ label: "Resume a session…", icon: History, onPress: () => (setView("chat"), openResume(address)) }] : []),
         { label: "Files in this folder", icon: FolderOpen, onPress: () => router.push({ pathname: "/files", params: { address } }) },
         ...(agent?.status === "done" && agent.read ? [{ label: "Mark as unread", icon: MailWarning, onPress: () => void attempt("Mark unread", () => session.do({ command: "agent.unread", args: { terminal: address } })) }] : []),
@@ -140,7 +155,7 @@ export default function PaneScreen() {
       ) : (
         <>
           <View style={{ flex: 1, display: view === "chat" ? "flex" : "none" }}>
-            <ChatView session={session} address={address} agent={agent} onOpenTerminal={() => setView("terminal")} />
+            <ChatView session={session} address={address} agent={agent} folder={pane?.path} onOpenTerminal={() => setView("terminal")} />
           </View>
           {terminalMounted && (
             <View style={{ flex: 1, display: view === "terminal" ? "flex" : "none" }}>

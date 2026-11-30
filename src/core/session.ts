@@ -9,6 +9,7 @@
 // ConnectResult whose hostKey differs from profile.hostKey ("hostkey: changed").
 import type {
   ChatFeed,
+  ChatMessage,
   Connect,
   FileEntry,
   HerdrSession,
@@ -17,7 +18,10 @@ import type {
   PastSession,
   Profile,
   ProfileSecrets,
+  SearchHit,
+  SessionSnapshot,
   SessionState,
+  SlashCommand,
   TermStream,
   World,
 } from "./contract";
@@ -28,23 +32,37 @@ import { AgentChat, Limiter } from "./chat";
 import { b64text, base64Encode, utf8Encode } from "./bytes";
 import { LIST_SESSIONS, MAX_SESSIONS, isSessionId, parseSessions } from "./sessions";
 import * as files from "./files";
+import { listCommands, registerPushDoc, searchMachine, startAgent, unregisterPushDoc, type Program } from "./extras";
+import { programOf } from "./world-builder";
 
 /** Waits between reconnect attempts, in ms (the last one repeats). */
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 /** terminal.put takes at most 8 MB */
 const PUT_MAX = 8 * 1024 * 1024;
+/** SSH + `hc connect` + hello, all of it, at most this long (item 20, JS side) */
+export const DIAL_TIMEOUT_MS = 20_000;
+/** a liveness check (wake, a timed-out call, silent events) waits this long for hc */
+const PING_MS = 3_000;
+/** events.subscribe sends a heartbeat every 15 s: this much silence makes the link suspect */
+const EVENTS_SILENT_MS = 40_000;
+const WATCHDOG_MS = 10_000;
+/** messages per agent kept in a snapshot (item 7) */
+const SNAPSHOT_MESSAGES = 30;
 
 export const isFatal = (reason: string) => /^(auth|hostkey):/i.test(reason.trim());
 
 export type SessionExtras = {
   /** SHA256:... host key of the current connection (save it in the profile on first connect) */
   readonly hostKey: string | null;
-  /** the World refreshes by itself; this asks now */
-  refresh(): void;
 };
 
-export function createSession(profile: Profile, secrets: ProfileSecrets, connect: Connect): HerdrSession & SessionExtras {
-  return new Session(profile, secrets, connect);
+export type SessionOptions = {
+  /** what the last session saved (snapshot()): its world and chats are shown at once, marked not connected */
+  snapshot?: SessionSnapshot | null;
+};
+
+export function createSession(profile: Profile, secrets: ProfileSecrets, connect: Connect, opts: SessionOptions = {}): HerdrSession & SessionExtras {
+  return new Session(profile, secrets, connect, opts);
 }
 
 class Session implements HerdrSession, SessionExtras {
@@ -60,16 +78,34 @@ class Session implements HerdrSession, SessionExtras {
   private attempt = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private ended = false;
+  /** a dial (connect + hello) is running; its number, so a dial given up on is ignored when it lands */
+  private dialing = 0;
+  private dialNo = 0;
+  private checking = false;
+  private watchdog: ReturnType<typeof setInterval>;
+  /** chats saved on the phone, used once when a feed is made */
+  private seeds = new Map<string, ChatMessage[]>();
 
   constructor(
     private profile: Profile,
     private secrets: ProfileSecrets,
     private connectFn: Connect,
+    opts: SessionOptions = {},
   ) {
-    this.builder = new WorldBuilder((w) => {
-      if (w.connected) this.syncFeeds(w);
-      this.emit();
-    });
+    this.builder = new WorldBuilder(
+      () => this.emit(),
+      (w) => {
+        if (w.connected) this.syncFeeds(w);
+      },
+    );
+    if (opts.snapshot) {
+      this.builder.seed(opts.snapshot.world);
+      for (const [a, msgs] of Object.entries(opts.snapshot.chats ?? {})) if (msgs?.length) this.seeds.set(a, msgs);
+    }
+    // silent events (heartbeats every 15 s) = the link may be dead
+    this.watchdog = setInterval(() => {
+      if (this.state.kind === "connected" && this.hc?.alive && Date.now() - this.builder.lastEventAt > EVENTS_SILENT_MS) this.checkLink("events silent");
+    }, WATCHDOG_MS);
     this.dial();
   }
 
@@ -84,8 +120,51 @@ class Session implements HerdrSession, SessionExtras {
     };
   }
 
-  refresh() {
-    this.builder.soon();
+  /** Pull to refresh (item 14): the world now; a reconnect only when not connected. */
+  async refresh(): Promise<void> {
+    if (this.state.kind === "connected" && this.hc?.alive) {
+      await this.builder.refreshNow();
+      for (const f of this.feeds.values()) f.poke();
+    } else this.wake();
+  }
+
+  /** The app came to the foreground (item 2): a live link answers within 3 s, else redial at once. */
+  wake(): void {
+    if (this.ended || this.state.kind === "failed") return;
+    if (this.state.kind === "connected" && this.hc?.alive) this.checkLink("wake");
+    else this.redialNow("woke up");
+  }
+
+  /** Is the link alive? One cheap call; no answer in 3 s = redial now. */
+  private checkLink(why: string) {
+    const hc = this.hc;
+    if (!hc?.alive || this.checking) return;
+    this.checking = true;
+    hc.ping(PING_MS).then((ok) => {
+      this.checking = false;
+      if (this.hc !== hc || this.ended) return;
+      if (ok) {
+        this.builder.lastEventAt = Date.now();
+        this.builder.soon();
+      } else this.redialNow(`no answer (${why})`);
+    });
+  }
+
+  /** Drop the current link (if any) and dial at once, backoff reset. */
+  private redialNow(reason: string) {
+    if (this.ended) return;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    this.attempt = 0;
+    const hc = this.hc;
+    if (hc) {
+      this.hc = null;
+      this.builder.detach();
+      hc.close();
+    }
+    this.lastReason = reason;
+    if (this.dialing) return; // a dial is on its way
+    this.dial();
   }
 
   private emit() {
@@ -99,25 +178,49 @@ class Session implements HerdrSession, SessionExtras {
 
   private async dial() {
     if (this.ended) return;
+    const no = ++this.dialNo;
+    this.dialing = no;
     if (this.attempt > 0) this.setState({ kind: "reconnecting", reason: this.lastReason, attempt: this.attempt });
     else this.setState({ kind: "connecting" });
+    // SSH, the remote command and herdr-core's hello: 20 s in all (item 20)
+    let gaveUp = false;
+    const timer = setTimeout(() => {
+      gaveUp = true;
+      if (this.dialing === no) this.dialing = 0;
+      const hc = this.hc;
+      if (hc && !hc.alive) return;
+      if (this.state.kind !== "connected" && this.dialNo === no) {
+        if (hc) {
+          this.hc = null;
+          hc.close();
+        }
+        this.lost("connect timed out");
+      }
+    }, DIAL_TIMEOUT_MS);
     let hc: HcClient;
     try {
       const r = await this.connectFn(this.profile, this.secrets);
-      if (this.ended) {
+      if (this.ended || gaveUp || this.dialNo !== no) {
         r.transport.close();
         return;
       }
       if (this.profile.hostKey && r.hostKey && r.hostKey !== this.profile.hostKey) {
+        clearTimeout(timer);
+        this.dialing = 0;
         r.transport.close();
         return this.lost(`hostkey: changed (saved ${this.profile.hostKey}, got ${r.hostKey})`);
       }
       this.hostKey = r.hostKey;
       hc = new HcClient(r.transport);
     } catch (e: any) {
+      clearTimeout(timer);
+      if (this.dialing === no) this.dialing = 0;
+      if (gaveUp || this.dialNo !== no) return;
       return this.lost(String(e?.message ?? e));
     }
     this.hc = hc;
+    // a call that times out: maybe a dead link, check it
+    hc.onSuspect = () => this.checkLink("a call timed out");
     hc.closed.then((why) => {
       if (this.hc !== hc) return;
       this.hc = null;
@@ -126,12 +229,16 @@ class Session implements HerdrSession, SessionExtras {
     });
     try {
       const hello = await hc.ready;
+      clearTimeout(timer);
+      if (this.dialing === no) this.dialing = 0;
       if (this.ended || this.hc !== hc) return;
       this.attempt = 0;
       this.setState({ kind: "connected", version: hello.version });
       await this.builder.attach(hc);
     } catch {
       // closed before hello: hc.closed handles it
+      clearTimeout(timer);
+      if (this.dialing === no) this.dialing = 0;
     }
   }
 
@@ -173,11 +280,17 @@ class Session implements HerdrSession, SessionExtras {
   private feed(address: string): AgentChat {
     let f = this.feeds.get(address);
     if (!f || f.disposed) {
-      f = new AgentChat(address, {
-        hc: () => (this.hc?.alive ? this.hc : null),
-        terminal: (a) => this.builder.terminal(a),
-        limiter: this.limiter,
-      });
+      const seed = this.seeds.get(address);
+      this.seeds.delete(address);
+      f = new AgentChat(
+        address,
+        {
+          hc: () => (this.hc?.alive ? this.hc : null),
+          terminal: (a) => this.builder.terminal(a),
+          limiter: this.limiter,
+        },
+        seed,
+      );
       this.feeds.set(address, f);
     }
     return f;
@@ -232,6 +345,81 @@ class Session implements HerdrSession, SessionExtras {
   async resume(address: string, sessionId: string): Promise<void> {
     if (!isSessionId(sessionId)) throw new Error("not a session id");
     await this.send(address, `/resume ${sessionId}`);
+  }
+
+  /** The person looked at this agent's finished turn (item 4): label herdr.seen = turn, as the Herdr app does. */
+  async markSeen(address: string): Promise<void> {
+    const hc = this.need();
+    let turn = this.builder.terminal(address)?.turn;
+    if (typeof turn !== "number") turn = (await hc.call<{ turn?: number }>("terminal.get", { terminal: address })).turn;
+    if (typeof turn !== "number") return;
+    if (this.builder.terminal(address)?.labels?.["herdr.seen"] === String(turn)) return;
+    await hc.call("terminal.label", { terminal: address, labels: { "herdr.seen": String(turn) } });
+    this.builder.soon();
+  }
+
+  /** A new tab (or space) running a program in a folder, then its first prompt (item 9). */
+  async startAgent(opts: { space?: string; machine?: string | null; folder: string; program: Program; prompt?: string }): Promise<string> {
+    const address = await startAgent(this.need(), opts);
+    this.builder.soon();
+    return address;
+  }
+
+  /** Transcripts searched on their machines (item 31): one exec per machine, newest first. */
+  async search(query: string, opts: { address?: string; limit?: number } = {}): Promise<SearchHit[]> {
+    const hc = this.need();
+    const q = query.trim();
+    if (!q) return [];
+    const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
+    // which agent follows which session (a hit there opens that agent)
+    const sessions = new Map<string, string>();
+    for (const f of this.feeds.values()) {
+      const file = f.claudeFile;
+      if (file) sessions.set(file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), f.address);
+    }
+    let jobs: { machine: string | null; dirs: string[] }[];
+    if (opts.address) {
+      const file = this.feed(opts.address).claudeFile;
+      const m = opts.address.includes("/") ? opts.address.slice(0, opts.address.indexOf("/")) : null;
+      jobs = file ? [{ machine: m, dirs: [file.slice(0, file.lastIndexOf("/"))] }] : [];
+    } else {
+      const machines: (string | null)[] = [null, ...this.world.machines.filter((m) => m.name && m.connected).map((m) => m.name)];
+      jobs = machines.map((machine) => ({ machine, dirs: [] }));
+    }
+    const all = (await Promise.all(jobs.map((j) => searchMachine(hc, j.machine, q, limit, j.dirs, sessions).catch(() => [] as SearchHit[])))).flat();
+    return all.sort((a, b) => b.time - a.time).slice(0, limit);
+  }
+
+  /** Slash commands and skills the agent can use (item 33). */
+  async commands(address: string): Promise<SlashCommand[]> {
+    const hc = this.need();
+    const t = this.builder.terminal(address);
+    const m = address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
+    return listCommands(hc, m, t ? programOf(t)?.key : undefined, t?.foreground?.cwd ?? t?.cwd);
+  }
+
+  /** What to save on the phone for an instant next start (item 7). */
+  snapshot(): SessionSnapshot {
+    const chats: Record<string, ChatMessage[]> = {};
+    // small enough to save on every pause: no image bytes, tool output cut to 2 KB
+    const lean = (m: ChatMessage): ChatMessage => ({
+      ...m,
+      blocks: m.blocks.map((b) =>
+        b.kind === "image" ? { kind: "image", mediaType: b.mediaType } : b.kind === "tool" && b.result && b.result.text.length > 2048 ? { ...b, result: { ...b.result, text: b.result.text.slice(0, 2048) + "\n…" } } : b,
+      ),
+    });
+    for (const [a, f] of this.feeds) if (f.messages.length) chats[a] = f.messages.slice(-SNAPSHOT_MESSAGES).map(lean);
+    return { savedAt: Date.now(), world: this.world, chats };
+  }
+
+  /** This phone's push token, in the hub's `sacherd-push` document (item 1). */
+  async registerPush(device: { platform: "ios" | "android"; token: string; name: string }): Promise<void> {
+    await registerPushDoc(this.need(), device);
+  }
+
+  /** This phone off the hub's push list (not in the contract yet: `unregisterPush(token: string): Promise<void>`). */
+  async unregisterPush(token: string): Promise<void> {
+    await unregisterPushDoc(this.need(), token);
   }
 
   async keys(address: string, keys: string[]): Promise<void> {
@@ -352,6 +540,7 @@ class Session implements HerdrSession, SessionExtras {
     if (this.ended) return;
     this.ended = true;
     if (this.retry) clearTimeout(this.retry);
+    clearInterval(this.watchdog);
     for (const f of this.feeds.values()) f.close();
     this.feeds.clear();
     this.builder.stop();
@@ -381,6 +570,21 @@ class FeedView implements ChatFeed {
   }
   get activity() {
     return this.feed.activity;
+  }
+  get meta() {
+    return this.feed.meta;
+  }
+  get todos() {
+    return this.feed.todos;
+  }
+  get partial() {
+    return this.feed.partial;
+  }
+  get readError() {
+    return this.feed.readError;
+  }
+  choose(index: number | null, text?: string) {
+    return this.feed.choose(index, text);
   }
   /** extra (not in the contract yet): older messages still loading in the background */
   get backfilling(): boolean {
