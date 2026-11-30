@@ -84,6 +84,21 @@ export type ChatMessage = {
   blocks: ChatBlock[];
 };
 
+/** A past Claude Code session of an agent's folder (for the resume picker). */
+export type PastSession = {
+  id: string;
+  /** Claude Code's own title for it (ai-title), else the first prompt */
+  title: string;
+  /** the last thing the user asked in it */
+  lastPrompt?: string;
+  /** ms epoch of the last write */
+  mtime: number;
+  /** user + assistant messages in it */
+  messages?: number;
+  /** the session the agent is in right now */
+  current?: boolean;
+};
+
 /** What a working agent shows on its screen right now. */
 export type ChatActivity = {
   /** the verb / status text, e.g. "Herding…", "Running tests…" */
@@ -188,6 +203,10 @@ export interface HerdrSession {
   /** named keys (terminal.keys): "enter", "esc", "up", "ctrl+c", "1" */
   keys(address: string, keys: string[]): Promise<void>;
   interrupt(address: string): Promise<void>;
+  /** past sessions of this agent's folder on its machine, newest first (Claude Code; [] when unknown) */
+  sessions(address: string): Promise<PastSession[]>;
+  /** switch the agent to that session (`/resume <id>`); its ChatFeed follows within ~1 s */
+  resume(address: string, sessionId: string): Promise<void>;
   /** a file beside the terminal (terminal.put); resolves the path it landed at */
   put(address: string, name: string, bytes: Uint8Array): Promise<string>;
   /** screen + history as text (terminal.read) */

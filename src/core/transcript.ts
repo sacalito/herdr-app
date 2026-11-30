@@ -108,7 +108,7 @@ const tag = (s: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${na
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 /** What a typed user string is: a prompt, a slash command, system news, or noise (null). */
-function classifyUserText(s: string): { role: "user" | "system"; text: string } | null {
+export function classifyUserText(s: string): { role: "user" | "system"; text: string } | null {
   const t = s.trim();
   if (!t) return null;
   if (t.startsWith("<command-name>") || t.startsWith("<command-message>")) {

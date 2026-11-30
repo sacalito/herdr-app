@@ -17,6 +17,7 @@ import type {
   Machine,
   MachineLoad,
   Pane,
+  PastSession,
   Program,
   SessionState,
   Space,
@@ -797,6 +798,54 @@ export class MockSession implements HerdrSession {
       f.push({ id: uid("m"), role: "system", time: Date.now(), blocks: [{ kind: "text", text: "Interrupted" }] });
       this.setStatus(address, "idle", true);
     }
+  }
+
+  async sessions(address: string): Promise<PastSession[]> {
+    await wait(500);
+    const pane = this.panes.get(address);
+    if (pane?.program.key !== "claude") return [];
+    const now = Date.now();
+    const h = 3600_000;
+    const current = this.resumed.get(address) ?? "s-current";
+    const list: PastSession[] = [
+      { id: "s-current", title: pane.detail ?? pane.title, lastPrompt: "Add rate limiting to the public API. 100 requests a minute per IP, and API keys should be able to have their own limit.", mtime: now - 2 * MIN, messages: 14 },
+      { id: "s-health", title: "Build SHA in the health endpoint", lastPrompt: "Good. Add the build SHA to that response.", mtime: now - 5 * h, messages: 9 },
+      { id: "s-cursor", title: "Cursor pagination for list endpoints", lastPrompt: "Use opaque cursors, not offsets. Keep the old page parameter working for one more release.", mtime: now - 26 * h, messages: 41 },
+      { id: "s-cold", title: "Why is the cold start so slow?", lastPrompt: "Profile the startup and tell me the three biggest costs before changing anything.", mtime: now - 2 * 24 * h, messages: 23 },
+      { id: "s-flaky", title: "Flaky auth test on CI", lastPrompt: "It only fails on the second shard. Find out why.", mtime: now - 3 * 24 * h, messages: 17 },
+      { id: "s-deps", title: "Upgrade the dependencies", lastPrompt: "Only minor and patch versions. Run the tests after each group.", mtime: now - 6 * 24 * h, messages: 32 },
+      { id: "s-docs", title: "Document the webhooks", lastPrompt: "Write docs/webhooks.md from the handler code, with one example per event.", mtime: now - 9 * 24 * h, messages: 12 },
+      { id: "s-setup", title: "Set up the project", lastPrompt: "Install and run the tests once so we know where we stand.", mtime: now - 21 * 24 * h, messages: 6 },
+    ];
+    return list.map((p) => ({ ...p, current: p.id === current }));
+  }
+
+  /** the session each demo agent was switched to (default: "s-current") */
+  private resumed = new Map<string, string>();
+
+  async resume(address: string, sessionId: string): Promise<void> {
+    await wait(200);
+    const picked = (await this.sessions(address)).find((p) => p.id === sessionId);
+    if (!picked) throw new Error("That session is gone");
+    this.streams.get(address)?.();
+    this.streams.delete(address);
+    this.resumed.set(address, sessionId);
+    const f = this.feed(address);
+    // the agent switches a moment later, as the real one does
+    this.later(700, () => {
+      f.setPrompt(null);
+      f.messages = [
+        user(picked.mtime - 4 * MIN, picked.lastPrompt ?? picked.title),
+        assistant(picked.mtime, [
+          tool("Bash", "git status --short", { command: "git status --short" }, ""),
+          text(`This is the session **${picked.title}**, picked up where it was left.\n\nThe working tree is clean. Tell me what to do next.`),
+        ]),
+      ];
+      f.emit();
+      const pane = this.panes.get(address);
+      if (pane) pane.detail = picked.title;
+      this.setStatus(address, "idle", true);
+    });
   }
 
   async put(address: string, name: string, bytes: Uint8Array): Promise<string> {

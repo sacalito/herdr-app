@@ -32,6 +32,8 @@ function cleanLabel(l: string): string {
 }
 
 export function parsePrompt(screen: string, statusMsg?: string): ChatPrompt | null {
+  const picker = parseResumePicker(screen);
+  if (picker) return picker;
   const lines = screen.split("\n").map(cleanLine);
   type Opt = { line: number; n: number; label: string; raw: string; selected: boolean };
   const opts: Opt[] = [];
@@ -158,4 +160,57 @@ export function parseActivity(screen: string): ChatActivity | null {
 function oneLineTool(s: string): string {
   const t = s.trim();
   return t.length > 120 ? t.slice(0, 119) + "…" : t;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code's own /resume picker (typed in the terminal): a list of past sessions under a
+// "Resume Session" title, one highlighted with ❯. Two shapes:
+//
+//   ❯ Fix the login bug                      (title, then a line with "… ago · N messages")
+//     2 hours ago · 45 messages · main
+//
+//   ❯ 1. 2m ago   1h ago   45   main   Fix the login bug     (older table, numbered)
+//
+// Its search box takes typed keys, so every option is picked with arrows from the highlighted one,
+// then enter (never a number key). Esc cancels.
+
+const PICKER_TITLE = /^(?:Resume (?:Session|a conversation)|Resume session)\b/i;
+const META = /\b(?:ago|just now|yesterday)\b|\b\d+\s+messages?\b/i;
+
+export function parseResumePicker(screen: string): ChatPrompt | null {
+  const lines = screen.split("\n").map(cleanLine);
+  const top = lines.findIndex((l) => PICKER_TITLE.test(l));
+  if (top < 0) return null;
+  type Item = { label: string; selected: boolean; numbered?: boolean };
+  const items: Item[] = [];
+  for (let i = top + 1; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const m = /^([❯›>▶])?\s*(.*)$/.exec(raw)!;
+    const selected = !!m[1];
+    const text = m[2]!.trim();
+    if (!text || RULE.test(text) || /^(?:Search|⌕|🔍)/i.test(text) || /to (?:select|navigate|cancel|search|preview)\b/i.test(text)) continue;
+    const numbered = /^(\d{1,3})[.)]\s+(.*)$/.exec(text);
+    if (numbered) {
+      // table row: the summary is the last column (after the counts and the branch)
+      const cols = numbered[2]!.split(/\s{2,}/).filter(Boolean);
+      items.push({ label: cols[cols.length - 1] ?? numbered[2]!, selected, numbered: true });
+      continue;
+    }
+    const next = (lines[i + 1] ?? "").trim();
+    if (META.test(next) && !META.test(text) && !/^[❯›>▶]?\s*\d{1,3}[.)]\s/.test(next)) {
+      items.push({ label: text, selected });
+      i++;
+    }
+  }
+  // the older table: only its numbered rows (its header line sits above a row with "ago" in it)
+  const rows = items.filter((x) => x.numbered);
+  if (rows.length) items.splice(0, items.length, ...rows);
+  if (!items.length) return null;
+  const sel = Math.max(0, items.findIndex((x) => x.selected));
+  const options = items.map((x, idx) => {
+    const d = idx - sel;
+    return { label: x.label, keys: [...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"] };
+  });
+  options.push({ label: "Cancel", keys: ["esc"] });
+  return { question: "Resume which session?", options };
 }

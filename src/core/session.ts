@@ -14,6 +14,7 @@ import type {
   HerdrSession,
   LayoutCommand,
   MachineLoad,
+  PastSession,
   Profile,
   ProfileSecrets,
   SessionState,
@@ -24,7 +25,8 @@ import { HcClient, HcError, type Channel } from "./hc";
 import { WorldBuilder, EMPTY_WORLD } from "./world-builder";
 import { runLayout } from "./layout";
 import { AgentChat, Limiter } from "./chat";
-import { base64Encode, utf8Encode } from "./bytes";
+import { b64text, base64Encode, utf8Encode } from "./bytes";
+import { LIST_SESSIONS, MAX_SESSIONS, isSessionId, parseSessions } from "./sessions";
 import * as files from "./files";
 
 /** Waits between reconnect attempts, in ms (the last one repeats). */
@@ -199,9 +201,37 @@ class Session implements HerdrSession, SessionExtras {
   }
 
   async send(address: string, text: string): Promise<void> {
+    // a slash command (/clear, /new, /resume, /compact...) may switch the agent to another session file:
+    // its feed reads every 500 ms until it did (or 10 s)
+    const slash = text.trimStart().startsWith("/");
+    if (slash) this.feeds.get(address)?.expectSwitch();
     // hc waits for the person's draft (up to 60 s) and ~3 s of quiet before it types
     await this.need().call("terminal.send", { terminal: address, text }, { timeoutMs: 120_000 });
+    if (slash) this.feeds.get(address)?.expectSwitch();
     this.builder.soon();
+  }
+
+  async sessions(address: string): Promise<PastSession[]> {
+    const hc = this.need();
+    const feed = this.feed(address);
+    for (let i = 0; i < 100 && feed.loading && !feed.disposed; i++) await new Promise((r) => setTimeout(r, 100));
+    const file = feed.claudeFile;
+    if (!file) return [];
+    const dir = file.slice(0, file.lastIndexOf("/"));
+    const current = file.slice(dir.length + 1).replace(/\.jsonl$/, "");
+    const m = address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
+    const r = await hc.call<{ code: number | null; stdout: string; stderr: string }>(
+      "machine.exec",
+      { argv: ["sh", "-c", LIST_SESSIONS, "sh", dir, String(MAX_SESSIONS)], ...(m ? { on: m } : {}), timeout: 30 },
+      { timeoutMs: 40_000 },
+    );
+    if (r.code !== 0) throw new Error(b64text(r.stderr).trim() || "could not list the sessions");
+    return parseSessions(b64text(r.stdout), current);
+  }
+
+  async resume(address: string, sessionId: string): Promise<void> {
+    if (!isSessionId(sessionId)) throw new Error("not a session id");
+    await this.send(address, `/resume ${sessionId}`);
   }
 
   async keys(address: string, keys: string[]): Promise<void> {

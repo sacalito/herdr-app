@@ -14,6 +14,7 @@ import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { sheet, toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
+import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, takePhoto, type Picked } from "./attach";
 
 type Chip = { id: number; name: string; preview?: string; path?: string; failed?: boolean };
@@ -30,11 +31,14 @@ const useStyles = themed((t) => ({
   chipName: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 12.5 },
   chipBusy: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", backgroundColor: alpha(t.colors.chrome, 0.6) },
   chipX: { position: "absolute", top: 3, right: 3, width: 20, height: 20, borderRadius: 10, backgroundColor: alpha("#000000", 0.6), alignItems: "center", justifyContent: "center" },
+  slashRow: { flexDirection: "row", gap: 7, marginBottom: 8, marginLeft: 4 },
+  slash: { height: 32, paddingHorizontal: 11, borderRadius: 16, justifyContent: "center", backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border },
+  slashText: { color: t.colors.muted, fontFamily: font.mono, fontSize: 13 },
   paste: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
   pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
 }));
 
-export function Composer({ session, address, working, placeholder = "Message", onSent }: { session: HerdrSession; address: string; working: boolean; placeholder?: string; onSent?: () => void }) {
+export function Composer({ session, address, working, placeholder = "Message", feedKey, onSent }: { session: HerdrSession; address: string; working: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; onSent?: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const text = useDraft(address);
@@ -117,6 +121,13 @@ export function Composer({ session, address, working, placeholder = "Message", o
 
   const send = async () => {
     if (!canSend) return;
+    // /resume is the app's own picker: nothing is sent until a session is chosen
+    const resume = resumeQuery(text);
+    if (resume !== null && !paths.length) {
+      haptics.tap();
+      setDraft(address, "");
+      return openResume(address, resume);
+    }
     // the words first, then the attachments' paths (already quoted) on their own line
     const body = [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
     const kept = { text, chips };
@@ -125,9 +136,12 @@ export function Composer({ session, address, working, placeholder = "Message", o
     setDraft(address, "");
     setChips([]);
     try {
+      const command = paths.length ? null : slashCommand(body);
+      if (command) setRunning(address, `Running ${command}…`, feedKey);
       await session.send(address, body);
       onSent?.();
     } catch (e) {
+      clearRunning(address);
       setDraft(address, kept.text);
       setChips(kept.chips);
       toast(`Send: ${e instanceof Error ? e.message : String(e)}`);
@@ -135,6 +149,10 @@ export function Composer({ session, address, working, placeholder = "Message", o
       setSending(false);
     }
   };
+
+  // typing "/" offers the commands that start that way (a tap fills the box)
+  const typed = /^\/[a-z]*$/i.test(text) ? text.toLowerCase() : null;
+  const suggestions = typed === null ? [] : SLASH_COMMANDS.filter((c) => c.name.startsWith(typed) && c.name !== typed);
 
   const stop = () => {
     haptics.warn();
@@ -152,6 +170,15 @@ export function Composer({ session, address, working, placeholder = "Message", o
             <ClipboardPaste size={15} color={t.colors.accent} />
             <Text style={s.pasteText}>Paste image</Text>
           </Tap>
+        </Animated.View>
+      )}
+      {suggestions.length > 0 && (
+        <Animated.View entering={FadeInDown.duration(160)} exiting={FadeOutDown.duration(120)} style={s.slashRow}>
+          {suggestions.map((c) => (
+            <Tap key={c.name} style={s.slash} onPress={() => setDraft(address, c.name === "/resume" ? "/resume " : c.name)} accessibilityLabel={`${c.name}: ${c.hint}`}>
+              <Text style={s.slashText}>{c.name}</Text>
+            </Tap>
+          ))}
         </Animated.View>
       )}
       <Animated.View layout={LinearTransition.duration(160)} style={s.box}>

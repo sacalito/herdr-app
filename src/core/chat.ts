@@ -20,7 +20,7 @@ import type { ChatActivity, ChatFeed, ChatMessage, ChatPrompt } from "./contract
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines } from "./transcript";
-import { parseActivity, parsePrompt } from "./prompt";
+import { parseActivity, parsePrompt, parseResumePicker } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 
 export const FIRST_MESSAGES = 200;
@@ -35,15 +35,18 @@ const MAX_FIRST_READ = 12 * 1024 * 1024;
 const MAX_PAGE_READ = 24 * 1024 * 1024;
 /** watched (the UI subscribed): working / blocked agents, others */
 const WATCHED_FAST_MS = 1_000;
-const WATCHED_MS = 3_000;
+const WATCHED_MS = 2_000;
 /** unwatched: working agents; blocked; idle / done ones are read only when their terminal changed */
 const BG_WORKING_MS = 8_000;
 const BG_BLOCKED_MS = 10_000;
 const BG_IDLE_MS = 20_000;
 /** an unwatched idle agent whose terminal did not change is still read this often */
 const BG_SAFETY_MS = 180_000;
-/** the transcript is located again every this many reads (a /clear starts a new file) */
+/** the transcript is located again every this many reads (Claude's sessionId is also checked on every read) */
 const RESOLVE_EVERY = 10;
+/** after a slash command (/clear, /new...): read every 500 ms for up to 10 s, until the session changes */
+const BURST_MS = 500;
+const BURST_FOR_MS = 10_000;
 
 /** Runs hc calls at most `max` at a time; urgent ones (a watched feed) jump the queue. */
 export class Limiter {
@@ -94,13 +97,17 @@ sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1)
 f=$(ls -t "$HOME"/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
 [ -n "$f" ] || exit 3
 printf '%s\n' "$f"; wc -c < "$f"`;
-const CODEX_FIND = String.raw`cwd="$1"; shift
+const CODEX_FIND = String.raw`cwd="$1"; pin="$2"; shift 2
+d="$HOME/.codex/sessions"
+# a file picked after a /new stays until a newer one appears
+if [ -n "$pin" ] && [ -f "$pin" ] && [ -z "$(find "$d" -name 'rollout-*.jsonl' -newer "$pin" 2>/dev/null | head -n 1)" ]; then printf '%s
+' "$pin"; wc -c < "$pin"; exit 0; fi
 for p in "$@"; do for c in "$p" $(pgrep -P "$p" 2>/dev/null); do
   for fd in /proc/"$c"/fd/*; do l=$(readlink "$fd" 2>/dev/null) || continue
     case "$l" in */rollout-*.jsonl) printf '%s\n' "$l"; wc -c < "$l"; exit 0;; esac
   done
 done; done
-d="$HOME/.codex/sessions"; [ -d "$d" ] || exit 3
+[ -d "$d" ] || exit 3
 e=$(ps -o etimes= -p "$1" 2>/dev/null | tr -d ' ')
 if [ -n "$e" ]; then list=$(find "$d" -name 'rollout-*.jsonl' -newermt "@$(( $(date +%s) - e - 5 ))" 2>/dev/null)
 else list=$(find "$d" -name 'rollout-*.jsonl' -mtime -2 2>/dev/null); fi
@@ -115,7 +122,24 @@ done
 [ -n "$best" ] || best=$(ls -t $list | head -n 1)
 printf '%s\n' "$best"; wc -c < "$best"`;
 const READ_RANGE = `tail -c +"$2" "$1" | head -c "$3"`;
-const READ_NEW = `wc -c < "$1" && tail -c +"$2" "$1" | head -c "$3"`;
+/**
+ * Every read: line 1 = the sessionId in ~/.claude/sessions/<pid>.json of the first pid that has one
+ * (empty for Codex: no pids given), line 2 = the file's size (-1: not written yet), then the new bytes.
+ */
+const READ_NEW = String.raw`f="$1"; from="$2"; max="$3"; shift 3
+sid=""; for p in "$@"; do s="$HOME/.claude/sessions/$p.json"; [ -f "$s" ] && { sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1); break; }; done
+printf '%s
+' "$sid"
+if [ -f "$f" ]; then wc -c < "$f" && tail -c +"$from" "$f" | head -c "$max"; else echo -1; fi`;
+/** Codex after a /new: the newest rollout file written since the command (this folder's first). */
+const CODEX_SINCE = String.raw`cwd="$1"; since="$2"
+list=$(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -newermt "@$since" 2>/dev/null)
+[ -n "$list" ] || exit 3
+best=""
+for f in $(ls -t $list); do head -n 1 "$f" | grep -qF ""cwd":"$cwd"" && { best="$f"; break; }; done
+[ -n "$best" ] || best=$(ls -t $list | head -n 1)
+printf '%s
+' "$best"; wc -c < "$best"`;
 
 function snapshot(m: ChatMessage): ChatMessage {
   return { ...m, blocks: m.blocks.map((b) => (b.kind === "tool" ? { ...b, result: b.result && { ...b.result } } : b)) };
@@ -156,6 +180,12 @@ export class AgentChat implements ChatFeed {
   private closed = false;
   private polls = 0;
   private failures = 0;
+  /** reading fast after a slash command, until this time (ms) or until the session changed */
+  private burstUntil = 0;
+  /** when that command was sent (s epoch, Codex: files newer than it) */
+  private burstSince = 0;
+  /** Codex: the file picked after a /new, kept until a newer one appears */
+  private pin = "";
   /** the terminal's signature at the last read, and when that was */
   private readSig = "";
   private readAt = 0;
@@ -181,6 +211,11 @@ export class AgentChat implements ChatFeed {
   /** someone (the UI) is looking: read fast, keep paged-back history */
   get watched() {
     return this.listeners.size > 0;
+  }
+
+  /** the Claude Code transcript followed now (its folder holds the agent's other sessions) */
+  get claudeFile(): string | null {
+    return this.found?.format === "claude" ? this.found.path : null;
   }
 
   get disposed() {
@@ -211,6 +246,25 @@ export class AgentChat implements ChatFeed {
   /** Look now instead of at the next tick. */
   poke() {
     if (!this.closed && !this.busy) this.schedule(0);
+  }
+
+  /**
+   * A slash command was just sent (/clear, /new, /resume, /compact...): the agent may switch to a
+   * new session file. Read every 500 ms for 10 s, or until it did.
+   */
+  expectSwitch() {
+    if (this.closed) return;
+    this.burstUntil = Date.now() + BURST_FOR_MS;
+    if (!this.burstSince) this.burstSince = Math.floor(Date.now() / 1000) - 1;
+    this.poke();
+  }
+
+  private get bursting() {
+    if (this.burstUntil && Date.now() >= this.burstUntil) {
+      this.burstUntil = 0;
+      this.burstSince = 0;
+    }
+    return this.burstUntil > 0;
   }
 
   /** A world update: read soon when this agent's terminal changed (cheap when it did not). */
@@ -284,6 +338,7 @@ export class AgentChat implements ChatFeed {
   }
 
   private interval(st: string | undefined): number {
+    if (this.bursting) return BURST_MS;
     if (this.watched) return st === "working" || st === "blocked" ? WATCHED_FAST_MS : WATCHED_MS;
     return st === "working" ? BG_WORKING_MS : st === "blocked" ? BG_BLOCKED_MS : BG_IDLE_MS;
   }
@@ -295,7 +350,7 @@ export class AgentChat implements ChatFeed {
     const st = t ? statusOf(t) : undefined;
     const sig = signature(t);
     // an unwatched quiet agent whose terminal did not change has written nothing new
-    const quiet = !this.watched && st !== "working" && st !== "blocked" && !this.loading && sig === this.readSig && Date.now() - this.readAt < BG_SAFETY_MS;
+    const quiet = !this.bursting && !this.watched && st !== "working" && st !== "blocked" && !this.loading && sig === this.readSig && Date.now() - this.readAt < BG_SAFETY_MS;
     if (quiet) return this.schedule(this.interval(st));
     this.busy = true;
     let done = false;
@@ -345,7 +400,32 @@ export class AgentChat implements ChatFeed {
         return;
       }
     }
-    if (await this.readNew(hc, this.gen)) this.emit();
+    if (this.found?.format === "codex" && this.bursting) {
+      const f = await this.exec(hc, ["sh", "-c", CODEX_SINCE, "sh", t.foreground?.cwd ?? t.cwd, String(this.burstSince)]);
+      const now = f.code === 0 ? foundOf("codex", f.out) : null;
+      if (now && now.path !== this.found.path) return this.switchTo(hc, now);
+    }
+    const r = await this.readNew(hc, this.gen, pids);
+    if (typeof r === "string") {
+      // Claude started a new session in this terminal (/clear, /resume...): follow it now
+      const dir = this.found!.path.slice(0, this.found!.path.lastIndexOf("/") + 1);
+      const f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", ...pids.map(String)]);
+      const now = (f.code === 0 ? foundOf("claude", f.out) : null) ?? { format: "claude" as const, path: `${dir}${r}.jsonl`, size: 0 };
+      return this.switchTo(hc, now);
+    }
+    if (r) this.emit();
+  }
+
+  /** Another file for this terminal: start over on it (empty right after a /clear). `loading` stays as is. */
+  private async switchTo(hc: HcClient, found: Found) {
+    this.burstUntil = 0;
+    this.burstSince = 0;
+    if (found.format === "codex") this.pin = found.path;
+    this.prompt = null;
+    const gen = this.reset(found);
+    this.emit();
+    await this.loadTail(hc, gen);
+    this.emit();
   }
 
   private reset(found: Found | null): number {
@@ -371,7 +451,7 @@ export class AgentChat implements ChatFeed {
     }
     if (prog === "codex") {
       const cwd = t.foreground?.cwd ?? t.cwd;
-      const f = await this.exec(hc, ["sh", "-c", CODEX_FIND, "sh", cwd, ...pids.map(String)]);
+      const f = await this.exec(hc, ["sh", "-c", CODEX_FIND, "sh", cwd, this.pin, ...pids.map(String)]);
       return f.code === 0 ? foundOf("codex", f.out) : null;
     }
     return null;
@@ -461,23 +541,33 @@ export class AgentChat implements ChatFeed {
     }
   }
 
-  /** New bytes since `next`. True when something was parsed. */
-  private async readNew(hc: HcClient, gen: number): Promise<boolean> {
+  /**
+   * New bytes since `next`. True when something was parsed; a string = Claude's sessionId for this
+   * pid is no longer the one of this file (the new id).
+   */
+  private async readNew(hc: HcClient, gen: number, pids: number[]): Promise<boolean | string> {
     let any = false;
+    const claude = this.found!.format === "claude";
+    const sid = claude ? this.found!.path.slice(this.found!.path.lastIndexOf("/") + 1).replace(/\.jsonl$/, "") : "";
     for (let round = 0; round < 8; round++) {
-      const r = await this.exec(hc, ["sh", "-c", READ_NEW, "sh", this.found!.path, String(this.next + 1), String(CHUNK * 4)], 60);
+      const r = await this.exec(hc, ["sh", "-c", READ_NEW, "sh", this.found!.path, String(this.next + 1), String(CHUNK * 4), ...(claude ? pids.map(String) : [])], 60);
       if (gen !== this.gen) return false;
       if (r.code !== 0) {
-        this.found = null; // gone: locate again next tick
+        this.found = null; // locate again next tick
         return any;
       }
-      const nl = r.out.indexOf(0x0a);
-      const size = Number(utf8Decode(r.out.subarray(0, nl < 0 ? r.out.length : nl)).trim());
+      const nl1 = r.out.indexOf(0x0a);
+      const nowSid = utf8Decode(r.out.subarray(0, Math.max(0, nl1))).trim();
+      if (claude && nowSid && nowSid !== sid) return nowSid;
+      const rest = r.out.subarray(nl1 + 1);
+      const nl = rest.indexOf(0x0a);
+      const size = Number(utf8Decode(rest.subarray(0, nl < 0 ? rest.length : nl)).trim());
+      if (size === -1) return any; // not written yet (a new session's file appears with its first line)
       if (Number.isFinite(size) && size < this.next) {
         this.found = null; // rewritten: start over next tick
         return any;
       }
-      let bytes = nl < 0 ? new Uint8Array(0) : r.out.subarray(nl + 1);
+      let bytes = nl < 0 ? new Uint8Array(0) : rest.subarray(nl + 1);
       if (!bytes.length) break;
       this.next += bytes.length;
       if (this.skipTail) {
@@ -515,14 +605,18 @@ export class AgentChat implements ChatFeed {
   private async checkScreen(hc: HcClient, t: HcTerminal, st: string | undefined) {
     const blocked = st === "blocked";
     const working = st === "working" && this.watched;
+    // Claude Code's own /resume picker leaves the agent idle: look while watched after a slash
+    // command, and for as long as a picker is shown
+    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt);
     let prompt: ChatPrompt | null = null;
     let activity: ChatActivity | null = null;
-    if (blocked || working) {
+    if (blocked || working || picker) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
       const r = this.deps.limiter ? await this.deps.limiter.run(read, this.watched) : await read();
       const text = r.text ?? "";
       if (blocked) prompt = parsePrompt(text, t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
-      else activity = parseActivity(text);
+      else if (working) activity = parseActivity(text);
+      else prompt = parseResumePicker(text);
     }
     const changed = JSON.stringify(prompt) !== JSON.stringify(this.prompt) || JSON.stringify(activity) !== JSON.stringify(this.activity);
     this.prompt = prompt;

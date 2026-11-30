@@ -14,9 +14,11 @@ import * as haptics from "../haptics";
 import { Button, Tap } from "../kit";
 import { toast } from "../overlay";
 import { MAX_WIDTH, alpha, font, themed, useTheme } from "../theme";
+import { clearRunning, closeResume, useResumeRequest, useRunning } from "./commands";
 import { Composer } from "./Composer";
 import { Message } from "./Message";
 import { PromptCard } from "./PromptCard";
+import { ResumeSheet } from "./ResumeSheet";
 
 const useStyles = themed((t) => ({
   list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
@@ -28,6 +30,8 @@ const useStyles = themed((t) => ({
   workingAge: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ["tabular-nums"] },
   workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 2 },
   workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
+  running: { flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 4, marginBottom: 4 },
+  runningText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14 },
   pill: { position: "absolute", alignSelf: "center", bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: 13, borderRadius: 18, backgroundColor: t.colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
   pillText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
   pillDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: t.colors.accent },
@@ -149,6 +153,14 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
 
   const working = agent?.status === "working";
 
+  // a slash command or a resume on its way: shown until the conversation changes
+  const feedKey = `${messages.length}:${messages[0]?.id ?? ""}:${messages[messages.length - 1]?.id ?? ""}`;
+  const running = useRunning(address);
+  useEffect(() => {
+    if (running && running.seen !== feedKey) clearRunning(address);
+  }, [running, feedKey, address]);
+  const resume = useResumeRequest(address);
+
   // The keyboard: this view's bottom edge is the bottom of the screen, so padding it by the keyboard's height
   // puts the message box right on top of the keyboard and makes the list shorter (the newest message stays in
   // view: the list is inverted). Nothing is moved or laid over the header, so its buttons keep working.
@@ -214,7 +226,18 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
             showsVerticalScrollIndicator={false}
             initialNumToRender={12}
             windowSize={9}
-            ListHeaderComponent={working ? <View style={[s.item, { marginTop: 14 }]}><Working activity={activity} since={agent?.since ?? 0} /></View> : undefined}
+            ListHeaderComponent={
+              running ? (
+                <View style={[s.item, { marginTop: 14 }]}>
+                  <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(150)} style={s.running}>
+                    <Spinner size={14} color={t.colors.muted} />
+                    <Text style={s.runningText}>{running.label}</Text>
+                  </Animated.View>
+                </View>
+              ) : working ? (
+                <View style={[s.item, { marginTop: 14 }]}><Working activity={activity} since={agent?.since ?? 0} /></View>
+              ) : undefined
+            }
             ListFooterComponent={
               <View style={s.top}>
                 {loadingEarlier ? <Spinner size={16} color={t.colors.dim} /> : !more ? <Text style={s.topText}>The start of this conversation</Text> : null}
@@ -235,13 +258,18 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
       <Animated.View style={[s.dock, dockInset]}>
         <View style={[s.item, { gap: 8 }]}>
           {prompt && <PromptCard key={prompt.question} prompt={prompt} onPick={(keys) => session.keys(address, keys).catch((e) => toast(`Answer: ${e instanceof Error ? e.message : String(e)}`))} />}
-          <Composer session={session} address={address} working={working} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
+          <Composer session={session} address={address} working={working} feedKey={feedKey} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
         </View>
       </Animated.View>
     </>
   );
 
-  return <Animated.View style={[{ flex: 1 }, lift]}>{body}</Animated.View>;
+  return (
+    <Animated.View style={[{ flex: 1 }, lift]}>
+      {body}
+      {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}
+    </Animated.View>
+  );
 }
 
 /** The chat while its first read is on the way: grey bubbles breathing where messages will be. */

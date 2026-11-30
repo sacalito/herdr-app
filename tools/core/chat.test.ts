@@ -4,12 +4,18 @@ import type { HcTerminal } from "../../src/core/world-builder";
 import { base64Encode, concat, utf8Decode, utf8Encode } from "../../src/core/bytes";
 import { toLines, turn } from "./fixtures/claude";
 
-/** A machine with one growing Claude transcript, reached through a fake machine.exec. */
+/**
+ * A machine with Claude transcripts, reached through a fake machine.exec. `sid` = the sessionId in
+ * ~/.claude/sessions/4242.json; its file is <dir>/<sid>.jsonl (missing until something is written).
+ */
+const DIR = "/home/user/.claude/projects/-home-user-my-app/";
 function fakeMachine() {
-  let file: Uint8Array = new Uint8Array(0);
+  const files = new Map<string, Uint8Array>();
+  let sid = "abc-123";
   let screen = "";
   const calls: string[] = [];
   const ok = (b: Uint8Array | string) => ({ code: 0, stdout: base64Encode(typeof b === "string" ? utf8Encode(b) : b), stderr: "" });
+  const cur = () => files.get(DIR + sid + ".jsonl");
   const hc = {
     alive: true,
     async call(method: string, p: any) {
@@ -20,28 +26,40 @@ function fakeMachine() {
       if (method !== "machine.exec") throw new Error(method);
       expect(p.on).toBe("srv");
       const [, , script, , ...args] = p.argv as string[];
-      if (script!.includes(".claude/sessions")) {
-        // one exec: session file of the first pid that has one -> transcript path + size
-        calls.push("find");
-        return args.includes("4242") ? ok(`/home/user/.claude/projects/-home-user-my-app/abc-123.jsonl\n${file.length}\n`) : { code: 3, stdout: "", stderr: "" };
-      }
-      const from = Number(script!.startsWith("wc") ? args[1] : args[1]) - 1;
-      const len = Number(args[2]);
-      const slice = file.slice(from, from + len);
-      if (script!.startsWith("wc")) {
+      if (script!.startsWith('f="$1"')) {
+        // READ_NEW: sessionId line, size line (-1 = missing), new bytes
         calls.push("new");
-        return ok(concat([utf8Encode(`${file.length}\n`), slice]));
+        const [path, from, max, ...pids] = args;
+        const f = files.get(path!);
+        const head = `${pids.includes("4242") ? sid : ""}\n`;
+        if (!f) return ok(head + "-1\n");
+        return ok(concat([utf8Encode(`${head}${f.length}\n`), f.slice(Number(from) - 1, Number(from) - 1 + Number(max))]));
       }
+      if (script!.startsWith('s=""')) {
+        // CLAUDE_FIND: session file of the first pid that has one -> transcript path + size
+        calls.push("find");
+        const f = cur();
+        return args.includes("4242") && f ? ok(`${DIR}${sid}.jsonl\n${f.length}\n`) : { code: 3, stdout: "", stderr: "" };
+      }
+      // READ_RANGE
+      const f = files.get(args[0]!) ?? new Uint8Array(0);
+      const from = Number(args[1]) - 1;
+      const len = Number(args[2]);
       calls.push(`range ${from} ${len}`);
-      return ok(slice);
+      return ok(f.slice(from, from + len));
     },
   };
   return {
     hc,
     calls,
-    append: (s: string | Uint8Array) => (file = concat([file, typeof s === "string" ? utf8Encode(s) : s])),
-    size: () => file.length,
+    append: (s: string | Uint8Array) => {
+      const path = DIR + sid + ".jsonl";
+      files.set(path, concat([files.get(path) ?? new Uint8Array(0), typeof s === "string" ? utf8Encode(s) : s]));
+    },
+    size: () => cur()?.length ?? 0,
     setScreen: (s: string) => (screen = s),
+    /** /clear: a new session id; its file appears with the first write */
+    switchSession: (id: string) => (sid = id),
   };
 }
 
@@ -201,6 +219,59 @@ describe("AgentChat (Claude Code)", () => {
     term = { ...term, status: { app: "claude-code", state: "idle" } };
     feed.poke();
     await until(() => feed.activity === null);
+    off();
+    feed.close();
+  }, 10000);
+
+  test("a new sessionId (/clear) switches the watched feed at the next read; /resume loads history", async () => {
+    const m = fakeMachine();
+    m.append(toLines([...turn(1), ...turn(2)]));
+    const term: HcTerminal = { address: "srv/t7", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const feed = new AgentChat("srv/t7", { hc: () => m.hc as any, terminal: () => term });
+    const off = feed.subscribe(() => {});
+    await until(() => feed.messages.length === 6);
+    // /clear: same pid, new id, no file yet -> empty chat at once, still available, not loading
+    m.switchSession("new-0001");
+    const t0 = Date.now();
+    feed.expectSwitch();
+    await until(() => feed.messages.length === 0, 3000);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect([feed.loading, feed.available]).toEqual([false, true]);
+    // the new file appears with the first prompt
+    m.append(toLines(turn(3)));
+    await until(() => feed.messages.length === 3, 4000);
+    expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 3");
+    // /resume back to the first session: its history loads
+    m.switchSession("abc-123");
+    feed.expectSwitch();
+    await until(() => feed.messages.length === 6, 3000);
+    expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 1");
+    // without expectSwitch, a watched idle feed still notices within ~2 s
+    m.switchSession("new-0001");
+    const t1 = Date.now();
+    await until(() => feed.messages.length === 3, 4000);
+    expect(Date.now() - t1).toBeLessThan(3000);
+    off();
+    feed.close();
+  }, 20000);
+
+  test("the /resume picker typed in the terminal becomes a prompt while watched", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    m.setScreen("Resume Session\n⌕ Search…\n\n❯ Fix the login bug\n  2 hours ago · 45 messages · main\n  Add parser tests\n  1 day ago · 12 messages\n\n  Enter to select · Esc to cancel");
+    const term: HcTerminal = { address: "srv/t8", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const feed = new AgentChat("srv/t8", { hc: () => m.hc as any, terminal: () => term });
+    const off = feed.subscribe(() => {});
+    await until(() => !feed.loading);
+    feed.expectSwitch(); // the app sent "/resume"
+    await until(() => feed.prompt !== null, 3000);
+    expect(feed.prompt!.options.map((o) => [o.label, o.keys.join(" ")])).toEqual([
+      ["Fix the login bug", "enter"],
+      ["Add parser tests", "down enter"],
+      ["Cancel", "esc"],
+    ]);
+    m.setScreen("> ");
+    await until(() => feed.prompt === null, 4000);
     off();
     feed.close();
   }, 10000);
