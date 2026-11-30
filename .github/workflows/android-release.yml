@@ -1,0 +1,168 @@
+# Build the signed Sac Herd APK and attach it to a GitHub Release, on a GitHub-hosted runner.
+# Runs on every pushed tag v<version> (must match app.json expo.version) and by hand (default tag
+# v<app.json version>; created at the dispatched commit if it doesn't exist yet).
+# Signing: tools/android/release.sh with the release keystore from secrets (SACHERD_KEYSTORE_BASE64,
+# SACHERD_KEYSTORE_PASSWORD); the decoded .jks lives in RUNNER_TEMP and is deleted at the end.
+# Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
+# any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
+
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (empty = v<app.json version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sacherd-android-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  apk:
+    if: github.repository == 'sacalito/herdr-app'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
+    steps:
+      - name: Notify start
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          MSG="🚀 *Sac Herd Android* APK release started\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": true, \"channel\": \"dev-logs\", \"severity\": \"info\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true
+
+      - id: checkout
+        uses: actions/checkout@v5
+
+      - id: tag
+        name: Decide tag and version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(node -p 'require("./app.json").expo.version')
+          if [ "$GITHUB_EVENT_NAME" = push ]; then TAG="$GITHUB_REF_NAME"; else TAG="${INPUT_TAG:-v$VERSION}"; fi
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match app.json expo.version $VERSION (expected v$VERSION)"; exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "releasing $TAG"
+
+      - id: java
+        name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - id: android
+        name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - id: node
+        name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - id: bun
+        name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - id: deps
+        name: npm ci
+        run: npm ci
+
+      - id: keystore
+        name: Decode the release keystore
+        env:
+          SACHERD_KEYSTORE_BASE64: ${{ secrets.SACHERD_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$SACHERD_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sacherd-release.jks"
+          echo "SACHERD_KEYSTORE=$RUNNER_TEMP/sacherd-release.jks" >> "$GITHUB_ENV"
+
+      - id: build
+        name: Build the signed APK
+        env:
+          SACHERD_KEYSTORE_PASSWORD: ${{ secrets.SACHERD_KEYSTORE_PASSWORD }}
+        run: tools/android/release.sh
+
+      - id: release
+        name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="dist/sacherd-$VERSION.apk"
+          test -f "$APK"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "Sac Herd $VERSION" --generate-notes --target "$GITHUB_SHA"
+          fi
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+      - name: Clean up
+        if: always()
+        continue-on-error: true
+        run: rm -f "$RUNNER_TEMP/sacherd-release.jks"
+
+      - name: Notify result
+        if: always()
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          SLACK_FAIL_MENTION: ${{ secrets.SLACK_FAIL_MENTION }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          FAILED=""
+          while IFS='=' read -r name outcome; do
+            if [ -z "$FAILED" ] && { [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; }; then FAILED="$name"; fi
+          done <<EOF
+          Checkout=${{ steps.checkout.outcome }}
+          Decide tag and version=${{ steps.tag.outcome }}
+          Set up JDK 21=${{ steps.java.outcome }}
+          Set up Android SDK=${{ steps.android.outcome }}
+          Set up Node=${{ steps.node.outcome }}
+          Set up Bun=${{ steps.bun.outcome }}
+          npm ci=${{ steps.deps.outcome }}
+          Decode the release keystore=${{ steps.keystore.outcome }}
+          Build the signed APK=${{ steps.build.outcome }}
+          GitHub Release=${{ steps.release.outcome }}
+          EOF
+          if [ "$JOB_STATUS" = success ]; then
+            OK=true; CH=dev-logs; SEV=info
+            MSG="✅ *Sac Herd Android* ${TAG} released: sacherd-${VERSION}.apk\n$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${TAG}\n${RUN_URL}"
+          else
+            OK=false; CH=dev-warnings; SEV=warning
+            STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
+            MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd Android* APK release ${STATUS} at step \`${FAILED:-unknown}\`${TAG:+ - $TAG}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          fi
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true

@@ -1,0 +1,127 @@
+# Submit Sac Herd (iOS) to APP STORE review on every push to `release` (merge testflight -> release).
+# Copy of the MB Smart iOS app's review.yml. Builds nothing: it submits the TestFlight build of the newest
+# testflight/<version>-<build> tag merged into `release` (tools/ios/submit-for-review.mjs, dry run first).
+# Released AFTER_APPROVAL, What's New = "Bug fixes and improvements.". Afterwards the next TestFlight upload
+# bumps the version. Only App Store Connect API calls, so it runs on a GitHub-hosted runner.
+# PUBLIC repo: every ID and key comes from repo Actions secrets.
+# Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
+# any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
+
+name: App Store review
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sacherd-ios-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  submit:
+    if: github.repository == 'sacalito/herdr-app' && github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_APP_ID: ${{ secrets.ASC_APP_ID }}
+    steps:
+      - name: Notify start
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          MSG="🚀 *Sac Herd iOS* App Store review submit started\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": true, \"channel\": \"dev-logs\", \"severity\": \"info\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true
+
+      - id: checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - id: node
+        name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - id: apikey
+        name: Write the App Store Connect API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+
+      - id: pick
+        name: Pick the build (newest testflight tag merged here)
+        run: |
+          TAG=$(git tag --merged HEAD -l 'testflight/*' --sort=-v:refname | head -1)
+          if [ -z "$TAG" ]; then echo "::error::no testflight/* tag merged into release - upload through testflight first"; exit 1; fi
+          VB=${TAG#testflight/}
+          echo "VERSION=${VB%-*}" >> "$GITHUB_ENV"
+          echo "BUILD=${VB##*-}" >> "$GITHUB_ENV"
+          echo "submitting $TAG"
+
+      - id: dryrun
+        name: Dry run
+        run: node tools/ios/submit-for-review.mjs "$VERSION" "$BUILD"
+
+      - id: submit
+        name: Submit for App Store review
+        run: node tools/ios/submit-for-review.mjs --submit "$VERSION" "$BUILD"
+
+      - name: Clean up
+        if: always()
+        continue-on-error: true
+        run: rm -rf "$RUNNER_TEMP/asc"
+
+      - name: Notify result
+        if: always()
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          SLACK_FAIL_MENTION: ${{ secrets.SLACK_FAIL_MENTION }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          FAILED=""
+          while IFS='=' read -r name outcome; do
+            if [ -z "$FAILED" ] && { [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; }; then FAILED="$name"; fi
+          done <<EOF
+          Checkout=${{ steps.checkout.outcome }}
+          Set up Node=${{ steps.node.outcome }}
+          Write the App Store Connect API key=${{ steps.apikey.outcome }}
+          Pick the build=${{ steps.pick.outcome }}
+          Dry run=${{ steps.dryrun.outcome }}
+          Submit for App Store review=${{ steps.submit.outcome }}
+          EOF
+          WHAT=""; [ -n "$VERSION" ] && WHAT="$VERSION ($BUILD)"
+          if [ "$JOB_STATUS" = success ]; then
+            OK=true; CH=dev-logs; SEV=info
+            MSG="✅ *Sac Herd iOS* ${WHAT} submitted to App Store review (released after approval)\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          else
+            OK=false; CH=dev-warnings; SEV=warning
+            STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
+            MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd iOS* App Store review submit ${STATUS} at step \`${FAILED:-unknown}\`${WHAT:+ - $WHAT}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          fi
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true

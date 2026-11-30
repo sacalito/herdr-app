@@ -1,0 +1,204 @@
+# Upload Sac Herd (iOS) to TestFlight on the self-hosted Mac mini runner. Copy of the MB Smart iOS app's
+# testflight.yml, for an Expo app: prebuild + CocoaPods + xcodebuild in the job.
+# Runs on every push to `testflight` (main -> testflight -> release; protected branches) and by hand.
+# Version = app.json expo.version (next patch if the App Store has closed it), build = highest build
+# uploaded for that version + 1, both from App Store Connect (tools/ios/release-state.mjs). Nothing is
+# committed; each upload is tagged testflight/<version>-<build>. release.yml submits the newest tag
+# merged into `release`.
+# PUBLIC repo: every ID, key and URL comes from repo Actions secrets. Never add pull_request triggers here.
+# Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
+# any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
+
+name: TestFlight upload
+
+on:
+  push:
+    branches: [testflight]
+  workflow_dispatch:
+    inputs:
+      whats_new:
+        description: 'What to Test text (empty = "Bug fixes and improvements.")'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sacherd-ios-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # /bin/bash 3.2, -eo pipefail. PATH comes from the setup steps (GITHUB_PATH), not a login profile.
+    shell: bash
+
+jobs:
+  upload:
+    if: github.repository == 'sacalito/herdr-app' && github.ref == 'refs/heads/testflight'
+    runs-on: [self-hosted, sacalito-mac-mini-m1-runner]
+    timeout-minutes: 120
+    env:
+      # xcode-select points at the CommandLineTools on the Mac.
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_APP_ID: ${{ secrets.ASC_APP_ID }}
+    steps:
+      - name: Notify start
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          MSG="🚀 *Sac Herd iOS* TestFlight upload started\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": true, \"channel\": \"dev-logs\", \"severity\": \"info\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true
+
+      - id: checkout
+        uses: actions/checkout@v5
+
+      - id: node
+        name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - id: bun
+        name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - id: unlock
+        name: Unlock login keychain
+        env:
+          MAC_LOGIN_PASSWORD: ${{ secrets.MAC_LOGIN_PASSWORD }}
+        run: security unlock-keychain -p "$MAC_LOGIN_PASSWORD" ~/Library/Keychains/login.keychain-db
+
+      - id: apikey
+        name: Write the App Store Connect API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        # altool looks for AuthKey_<id>.p8 in API_PRIVATE_KEYS_DIR. Deleted in "Clean up".
+        run: |
+          umask 077
+          D="$RUNNER_TEMP/asc/private_keys"
+          mkdir -p "$D"
+          printf '%s\n' "$ASC_KEY_P8" > "$D/AuthKey_$ASC_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$D/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+          echo "API_PRIVATE_KEYS_DIR=$D" >> "$GITHUB_ENV"
+
+      - id: decide
+        name: Decide version and build (App Store Connect)
+        run: node tools/ios/release-state.mjs --github-env
+
+      - id: deps
+        name: npm ci
+        run: npm ci
+
+      - id: terminal
+        name: Build the terminal page
+        run: npm run build:terminal
+
+      - id: prebuild
+        name: Expo prebuild (iOS)
+        run: npx expo prebuild -p ios --clean --no-install
+
+      - id: cocoapods
+        name: Install CocoaPods
+        run: tools/ios/install-cocoapods.sh
+
+      - id: pods
+        name: pod install
+        working-directory: ios
+        run: pod install
+
+      - id: ipa
+        name: Archive and export
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SIGN_WITH_API_KEY: ${{ vars.IOS_SIGN_WITH_API_KEY }}
+        run: tools/ios/build-ipa.sh
+
+      - id: upload
+        name: Upload to App Store Connect
+        run: xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - id: tag
+        name: Tag the upload
+        run: |
+          git tag "testflight/$VERSION-$BUILD" "$GITHUB_SHA"
+          git push origin "refs/tags/testflight/$VERSION-$BUILD"
+
+      - id: internal
+        name: Internal testers
+        env:
+          WHATS_NEW: ${{ inputs.whats_new }}
+        # Apple lags a few minutes after processing: linking the build can 404 while it is already VALID.
+        # The script is safe to re-run (done steps are skipped), so retry up to 5 times, 60 s apart.
+        run: |
+          set +e
+          for try in 1 2 3 4 5 6; do
+            node tools/ios/add-to-internal-testing.mjs "$VERSION" "$BUILD"
+            rc=$?
+            if [ "$rc" -eq 0 ]; then exit 0; fi
+            if [ "$try" -lt 6 ]; then echo "attempt $try failed (rc=$rc), retrying in 60 s"; sleep 60; fi
+          done
+          exit "$rc"
+
+      - name: Clean up
+        if: always()
+        continue-on-error: true
+        run: rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/ios-build"
+
+      - name: Notify result
+        if: always()
+        continue-on-error: true
+        # bash {0} = no -e; plain bash 3.2 on macOS is enough.
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          SLACK_FAIL_MENTION: ${{ secrets.SLACK_FAIL_MENTION }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          FAILED=""
+          while IFS='=' read -r name outcome; do
+            if [ -z "$FAILED" ] && { [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; }; then FAILED="$name"; fi
+          done <<EOF
+          Checkout=${{ steps.checkout.outcome }}
+          Set up Node=${{ steps.node.outcome }}
+          Set up Bun=${{ steps.bun.outcome }}
+          Unlock login keychain=${{ steps.unlock.outcome }}
+          Write the App Store Connect API key=${{ steps.apikey.outcome }}
+          Decide version and build=${{ steps.decide.outcome }}
+          npm ci=${{ steps.deps.outcome }}
+          Build the terminal page=${{ steps.terminal.outcome }}
+          Expo prebuild=${{ steps.prebuild.outcome }}
+          Install CocoaPods=${{ steps.cocoapods.outcome }}
+          pod install=${{ steps.pods.outcome }}
+          Archive and export=${{ steps.ipa.outcome }}
+          Upload to App Store Connect=${{ steps.upload.outcome }}
+          Tag the upload=${{ steps.tag.outcome }}
+          Internal testers=${{ steps.internal.outcome }}
+          EOF
+          WHAT=""; [ -n "$VERSION" ] && WHAT="$VERSION ($BUILD)"
+          if [ "$JOB_STATUS" = success ]; then
+            OK=true; CH=dev-logs; SEV=info
+            MSG="✅ *Sac Herd iOS* TestFlight upload OK: ${WHAT} uploaded, tag testflight/${VERSION}-${BUILD}, internal testers\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          else
+            OK=false; CH=dev-warnings; SEV=warning
+            STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
+            MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd iOS* TestFlight upload ${STATUS} at step \`${FAILED:-unknown}\`${WHAT:+ - $WHAT}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          fi
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true

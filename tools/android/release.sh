@@ -8,6 +8,8 @@ cd "$(dirname "$0")/../.."
 : "${SACHERD_KEYSTORE:?path to the release keystore}" "${SACHERD_KEYSTORE_PASSWORD:?keystore password}"
 ALIAS="${SACHERD_KEY_ALIAS:-sacherd}"
 VERSION=$(node -p 'require("./app.json").expo.version')
+# versionCode from the version (1.2.3 -> 1002003), so every release installs over the last one.
+VERSION_CODE=$(node -p 'const [a,b,c]=require("./app.json").expo.version.split(".").map(Number); a*1000000+(b||0)*1000+(c||0)')
 
 npm run build:terminal >/dev/null
 npx expo prebuild -p android --clean --no-install
@@ -31,6 +33,7 @@ end = s.index("signingConfig signingConfigs.debug", rel)
 s = s[:end] + "signingConfig signingConfigs.release" + s[end + len("signingConfig signingConfigs.debug"):]
 open(p, "w").write(s)
 PY
+sed -i -E "s/versionCode [0-9]+/versionCode $VERSION_CODE/" android/app/build.gradle
 
 (cd android && ./gradlew --no-daemon -q assembleRelease -PreactNativeArchitectures="${SACHERD_ABIS:-arm64-v8a}")
 mkdir -p dist
