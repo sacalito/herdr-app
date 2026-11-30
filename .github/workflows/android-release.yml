@@ -99,6 +99,16 @@ jobs:
         name: npm ci
         run: npm ci
 
+      - id: runtime
+        name: OTA runtime version
+        # Pinned into the APK (EXPO_UPDATES_FINGERPRINT_OVERRIDE, read by tools/android/release.sh) and registered
+        # below, so ota.yml can ship JS updates to exactly this APK. CLAUDE.md -> OTA updates.
+        run: |
+          RV=$(node tools/ota/ota.mjs runtime android)
+          echo "RUNTIME_VERSION=$RV" >> "$GITHUB_ENV"
+          echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$RV" >> "$GITHUB_ENV"
+          echo "runtime $RV"
+
       - id: keystore
         name: Decode the release keystore
         env:
@@ -128,6 +138,13 @@ jobs:
           fi
           echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
 
+      - id: register
+        name: Register the OTA runtime
+        # ota.yml (on workflow_run) then publishes main's JS to this APK when main has the same runtime.
+        env:
+          OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
+        run: node tools/ota/ota.mjs register android --runtime "$RUNTIME_VERSION" --version "$VERSION"
+
       - name: Clean up
         if: always()
         continue-on-error: true
@@ -155,9 +172,11 @@ jobs:
           Set up Node=${{ steps.node.outcome }}
           Set up Bun=${{ steps.bun.outcome }}
           npm ci=${{ steps.deps.outcome }}
+          OTA runtime version=${{ steps.runtime.outcome }}
           Decode the release keystore=${{ steps.keystore.outcome }}
           Build the signed APK=${{ steps.build.outcome }}
           GitHub Release=${{ steps.release.outcome }}
+          Register the OTA runtime=${{ steps.register.outcome }}
           EOF
           if [ "$JOB_STATUS" = success ]; then
             OK=true; CH=dev-logs; SEV=info

@@ -12,6 +12,9 @@ VERSION=$(node -p 'require("./app.json").expo.version')
 VERSION_CODE=$(node -p 'const [a,b,c]=require("./app.json").expo.version.split(".").map(Number); a*1000000+(b||0)*1000+(c||0)')
 
 npm run build:terminal >/dev/null
+# OTA runtime version, pinned so this APK and tools/ota (ota.yml) agree on it (CLAUDE.md -> OTA updates)
+export EXPO_UPDATES_FINGERPRINT_OVERRIDE="${EXPO_UPDATES_FINGERPRINT_OVERRIDE:-$(node tools/ota/ota.mjs runtime android)}"
+echo "OTA runtime version: $EXPO_UPDATES_FINGERPRINT_OVERRIDE" >&2
 npx expo prebuild -p android --clean --no-install
 
 # Release signing from the env, not the debug key Expo's template uses.

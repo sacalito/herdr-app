@@ -29,6 +29,13 @@ phone ──ssh (your key)──> host ── hc connect ──> herdr-core ─�
   -> `~/.claude/projects/<dir>/<session>.jsonl`) and sends with `terminal.send`, `terminal.keys`, `terminal.interrupt`.
 - **Terminal view**: xterm.js over `terminal.attach`.
 
+## Updates
+
+New app code (JavaScript only) arrives over the air from [sacherd.sacal.dev/updates](https://sacherd.sacal.dev),
+signed: the app checks at start, downloads in the background and uses it at the next start. Changes to native
+code ship as a new App Store / APK build. The update check sends only what every Expo update client sends
+(platform, runtime version, the running update's id), nothing about you or your hosts.
+
 ## Your settings stay on your phone
 
 The app asks for everything at setup and keeps it only on the device (iOS Keychain / Android Keystore,

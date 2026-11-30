@@ -15,6 +15,7 @@ import { authenticate, canLock } from "../ui/lock";
 import { Logo } from "../ui/logo";
 import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui/machines";
 import { attempt, confirm, prompt, sheet, toast } from "../ui/overlay";
+import { fetchOta, otaLabel, restartIntoOta } from "../ui/ota";
 import { setPrefs, usePrefs } from "../ui/prefs";
 import { pushSummary, sendTestNotification, setPush, usePushStatus } from "../ui/push";
 import { useHosts, useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
@@ -129,9 +130,12 @@ export default function Settings() {
   const checkUpdate = async () => {
     setChecking(true);
     try {
-      const found = await checkForUpdate();
-      if (!found) toast(`Sac Herd ${appVersion()} is the latest.`, "ok");
-      else if (await confirm({ title: `Sac Herd ${found.version} is out`, message: "Download the new APK and open it to update. Your hosts and keys stay.", confirm: "Download" })) openUpdate(found.url);
+      // Android: a new APK first (new native code), then an over-the-air update of this build's JS
+      const found = Platform.OS === "android" ? await checkForUpdate() : null;
+      if (found) {
+        if (await confirm({ title: `Sac Herd ${found.version} is out`, message: "Download the new APK and open it to update. Your hosts and keys stay.", confirm: "Download" })) openUpdate(found.url);
+      } else if (!(await fetchOta())) toast(`Sac Herd ${appVersion()} is the latest.`, "ok");
+      else if (await confirm({ title: "Update downloaded", message: "Restart Sac Herd now to use it? Otherwise it is used the next time the app starts.", confirm: "Restart" })) restartIntoOta();
     } catch (e) {
       toast(`Updates: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -228,10 +232,10 @@ export default function Settings() {
             <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
             <Separator inset={45} />
             <Row icon={Scale} title="Licenses" chevron onPress={() => router.push("/licenses")} />
-            {Platform.OS === "android" && (
+            {Platform.OS !== "web" && (
               <>
                 <Separator inset={45} />
-                <Row icon={Download} title="Check for updates" value={checking ? "Checking…" : appVersion()} onPress={checking ? undefined : checkUpdate} />
+                <Row icon={Download} title="Check for updates" value={checking ? "Checking…" : `${appVersion()} · ${otaLabel()}`} onPress={checking ? undefined : checkUpdate} />
               </>
             )}
             {crash && (

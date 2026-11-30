@@ -108,6 +108,16 @@ jobs:
         name: Build the terminal page
         run: npm run build:terminal
 
+      - id: runtime
+        name: OTA runtime version
+        # Pinned into the build (EXPO_UPDATES_FINGERPRINT_OVERRIDE) and registered below, so ota.yml can ship
+        # JS updates to exactly this binary. CLAUDE.md -> OTA updates.
+        run: |
+          RV=$(node tools/ota/ota.mjs runtime ios)
+          echo "RUNTIME_VERSION=$RV" >> "$GITHUB_ENV"
+          echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$RV" >> "$GITHUB_ENV"
+          echo "runtime $RV"
+
       - id: prebuild
         name: Expo prebuild (iOS)
         run: npx expo prebuild -p ios --clean --no-install
@@ -137,6 +147,14 @@ jobs:
         run: |
           git tag "testflight/$VERSION-$BUILD" "$GITHUB_SHA"
           git push origin "refs/tags/testflight/$VERSION-$BUILD"
+
+      - id: register
+        name: Register the OTA runtime
+        # sacherd.sacal.dev/updates now knows a binary with this runtime exists; ota.yml (on workflow_run) then
+        # publishes main's JS to it when main has the same runtime.
+        env:
+          OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
+        run: node tools/ota/ota.mjs register ios --runtime "$RUNTIME_VERSION" --version "$VERSION" --build "$BUILD"
 
       - id: internal
         name: Internal testers
@@ -183,12 +201,14 @@ jobs:
           Decide version and build=${{ steps.decide.outcome }}
           npm ci=${{ steps.deps.outcome }}
           Build the terminal page=${{ steps.terminal.outcome }}
+          OTA runtime version=${{ steps.runtime.outcome }}
           Expo prebuild=${{ steps.prebuild.outcome }}
           Install CocoaPods=${{ steps.cocoapods.outcome }}
           pod install=${{ steps.pods.outcome }}
           Archive and export=${{ steps.ipa.outcome }}
           Upload to App Store Connect=${{ steps.upload.outcome }}
           Tag the upload=${{ steps.tag.outcome }}
+          Register the OTA runtime=${{ steps.register.outcome }}
           Internal testers=${{ steps.internal.outcome }}
           EOF
           WHAT=""; [ -n "$VERSION" ] && WHAT="$VERSION ($BUILD)"

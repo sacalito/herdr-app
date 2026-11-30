@@ -1,0 +1,98 @@
+# Over-the-air JS update of Sac Herd from main, on a GitHub-hosted runner. CLAUDE.md -> OTA updates.
+# For each platform: runtime version (fingerprint) of main -> if a native build with that runtime is registered
+# on sacherd.sacal.dev/updates (testflight.yml / android-release.yml do it), checks pass, and main is not already
+# what it runs: expo export + publish. Otherwise prints why ("native change: needs a TestFlight/APK build").
+# Runs on every push to main, after every successful TestFlight / Android release (main's JS reaches the new
+# binary when the runtime matches) and by hand. Talks only to the Worker: secret OTA_PUBLISH_TOKEN, nothing else.
+# Never add pull_request triggers here (public repo, the token publishes to every phone).
+# Slack via n8n slack-notify: a published update -> dev-logs, a failed run -> dev-warnings. Nothing when skipped.
+
+name: OTA update
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [TestFlight upload, Android release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sacherd-ota
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'sacalito/herdr-app' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
+    steps:
+      - id: checkout
+        uses: actions/checkout@v5
+
+      - id: node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - id: bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - id: deps
+        run: npm ci
+
+      - id: checks
+        name: Typecheck, lint, tests
+        run: |
+          npx tsc --noEmit
+          npx expo lint
+          bun test tools/core
+
+      - id: terminal
+        name: Build the terminal page
+        run: npm run build:terminal
+
+      - id: publish
+        name: Publish (only to runtimes with a native build)
+        env:
+          OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
+        run: |
+          node tools/ota/ota.mjs publish --if-native-build --skip-unchanged | tee "$RUNNER_TEMP/ota.log"
+          if grep -q ': update ' "$RUNNER_TEMP/ota.log"; then echo "PUBLISHED=$(grep ': update ' "$RUNNER_TEMP/ota.log" | cut -d' ' -f1-3 | tr '\n' ' ')" >> "$GITHUB_ENV"; fi
+
+      - name: Notify result
+        if: always() && (failure() || env.PUBLISHED != '')
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          SLACK_FAIL_MENTION: ${{ secrets.SLACK_FAIL_MENTION }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$JOB_STATUS" = success ]; then
+            OK=true; CH=dev-logs; SEV=info
+            MSG="✅ *Sac Herd* OTA update published: ${PUBLISHED}\n${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          else
+            OK=false; CH=dev-warnings; SEV=warning
+            MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd* OTA update FAILED\n${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          fi
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true
