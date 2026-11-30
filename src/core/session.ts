@@ -382,6 +382,10 @@ class FeedView implements ChatFeed {
   get activity() {
     return this.feed.activity;
   }
+  /** extra (not in the contract yet): older messages still loading in the background */
+  get backfilling(): boolean {
+    return this.feed.backfilling;
+  }
   subscribe(cb: () => void) {
     const off = this.feed.subscribe(cb);
     this.subs.add(off);

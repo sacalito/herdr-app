@@ -23,7 +23,14 @@ import { Transcript, parseLines } from "./transcript";
 import { parseActivity, parsePrompt, parseResumePicker } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 
-export const FIRST_MESSAGES = 200;
+/** first paint: this much of the file's end, extended (backwards) until it holds 2 messages */
+const FIRST_TAIL = 48 * 1024;
+const FIRST_MIN_MESSAGES = 2;
+/** then the background backfill: growing pieces back to this many messages (or the file start) */
+export const FIRST_MESSAGES = 300;
+const BACKFILL_FIRST_PIECE = 256 * 1024;
+const BACKFILL_MAX_PIECE = 4 * 1024 * 1024;
+const MAX_BACKFILL_READ = 64 * 1024 * 1024;
 /** an unwatched feed keeps only the newest messages (loadEarlier pages back again when watched) */
 export const KEEP_MESSAGES = 300;
 const PAGE_MESSAGES = 100;
@@ -31,7 +38,7 @@ const PAGE_MESSAGES = 100;
 const CHUNK = 1024 * 1024;
 /** a transcript line longer than this (a huge pasted image) is dropped */
 const MAX_LINE = 16 * 1024 * 1024;
-const MAX_FIRST_READ = 12 * 1024 * 1024;
+const MAX_FIRST_READ = 8 * 1024 * 1024;
 const MAX_PAGE_READ = 24 * 1024 * 1024;
 /** watched (the UI subscribed): working / blocked agents, others */
 const WATCHED_FAST_MS = 1_000;
@@ -192,12 +199,24 @@ export class AgentChat implements ChatFeed {
   /** bumped on every start-over, so late answers of the old file are dropped */
   private gen = 0;
   private earlier: Promise<boolean> | null = null;
-  /** reads run one at a time (a tick and loadEarlier both move `low` / `end`) */
+  /** ticks run one at a time (they move `next` / `end`, or start over) */
   private queue: Promise<unknown> = Promise.resolve();
+  /** reading back runs one at a time (backfill and loadEarlier move `low` / `head`) */
+  private backQueue: Promise<unknown> = Promise.resolve();
+  private backBusy = 0;
+  /** true while older messages are still being read in the background after the first paint */
+  backfilling = false;
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn);
     this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private back<T>(fn: () => Promise<T>): Promise<T> {
+    this.backBusy++;
+    const run = this.backQueue.then(fn, fn).finally(() => this.backBusy--);
+    this.backQueue = run.catch(() => {});
     return run;
   }
 
@@ -275,12 +294,12 @@ export class AgentChat implements ChatFeed {
 
   async loadEarlier(): Promise<boolean> {
     if (this.earlier) return this.earlier;
-    this.earlier = this.serial(async () => {
+    this.earlier = this.back(async () => {
       const hc = this.deps.hc();
       if (!hc || !this.found || !this.transcript) return this.low > 0;
       const gen = this.gen;
       try {
-        await this.readBack(hc, this.transcript.messages.length + PAGE_MESSAGES, MAX_PAGE_READ, gen);
+        await this.readBack(hc, this.transcript.messages.length + PAGE_MESSAGES, MAX_PAGE_READ, gen, { urgent: this.watched, publish: true });
       } catch {}
       if (gen === this.gen) this.emit();
       return this.low > 0;
@@ -293,15 +312,16 @@ export class AgentChat implements ChatFeed {
   }
 
   /** hc calls of this feed: through the session's limiter, a watched feed first. */
-  private async exec(hc: HcClient, argv: string[], timeout = 20): Promise<{ code: number | null; out: Uint8Array; err: string }> {
+  private async exec(hc: HcClient, argv: string[], timeout = 20, urgent = this.watched): Promise<{ code: number | null; out: Uint8Array; err: string }> {
     const call = () => hc.call("machine.exec", { argv, ...on(this.machine()), timeout }, { timeoutMs: (timeout + 10) * 1000 });
-    const r = this.deps.limiter ? await this.deps.limiter.run(call, this.watched) : await call();
+    const r = this.deps.limiter ? await this.deps.limiter.run(call, urgent) : await call();
     return { code: r.code ?? null, out: base64Decode(r.stdout ?? ""), err: b64text(r.stderr) };
   }
 
   /** Unwatched: drop all but the newest KEEP_MESSAGES (reading back starts again from there). */
   private trim() {
-    if (this.watched || !this.transcript) return;
+    // never under a running backfill / loadEarlier: they hold `low` across a read
+    if (this.watched || !this.transcript || this.backBusy) return;
     const at = this.transcript.trimTo(KEEP_MESSAGES);
     if (at === null) return;
     this.low = at;
@@ -395,8 +415,6 @@ export class AgentChat implements ChatFeed {
       if (!this.found || found.path !== this.found.path || found.size < this.next) {
         const gen = this.reset(found);
         await this.loadTail(hc, gen);
-        // `loading` ends with the first messages, not before (tick clears it right after)
-        this.emit();
         return;
       }
     }
@@ -425,7 +443,6 @@ export class AgentChat implements ChatFeed {
     const gen = this.reset(found);
     this.emit();
     await this.loadTail(hc, gen);
-    this.emit();
   }
 
   private reset(found: Found | null): number {
@@ -438,6 +455,7 @@ export class AgentChat implements ChatFeed {
     this.head = new Uint8Array(0);
     this.tail = new Uint8Array(0);
     this.skipHead = this.skipTail = false;
+    this.backfilling = false;
     return this.gen;
   }
 
@@ -457,21 +475,22 @@ export class AgentChat implements ChatFeed {
     return null;
   }
 
-  private async readRange(hc: HcClient, from: number, length: number): Promise<Uint8Array> {
-    const r = await this.exec(hc, ["sh", "-c", READ_RANGE, "sh", this.found!.path, String(from + 1), String(length)], 60);
+  private async readRange(hc: HcClient, from: number, length: number, urgent = this.watched): Promise<Uint8Array> {
+    const r = await this.exec(hc, ["sh", "-c", READ_RANGE, "sh", this.found!.path, String(from + 1), String(length)], 60, urgent);
     if (r.code !== 0) throw new Error(r.err || "read failed");
     return r.out;
   }
 
   /**
-   * First load: the last piece of the file splits into whole lines (parsed backwards from there)
-   * and an unfinished last line (kept for readNew), then back until FIRST_MESSAGES messages.
+   * First paint, fast whatever the file's size: its last 48 KB split into whole lines (parsed) and an
+   * unfinished last line (kept for readNew), extended backwards until it holds 2 messages. Published
+   * at once (loading off); older messages then come in the background (backfill).
    */
   private async loadTail(hc: HcClient, gen: number) {
     const size = this.found!.size;
     this.low = this.end = this.next = size;
     if (size > 0) {
-      const s = Math.max(0, size - CHUNK);
+      const s = Math.max(0, size - FIRST_TAIL);
       const bytes = await this.readRange(hc, s, size - s);
       if (gen !== this.gen) return;
       const li = bytes.lastIndexOf(0x0a);
@@ -483,13 +502,35 @@ export class AgentChat implements ChatFeed {
         this.end = this.low = 0;
         this.tail = bytes.slice();
       } else {
-        // the end is one line longer than a piece, still being written: dropped both ways
+        // the end is one long line still being written: followed from its end, dropped backwards
         this.skipTail = true;
         this.low = s;
         this.skipHead = true;
       }
+      await this.readBack(hc, FIRST_MIN_MESSAGES, MAX_FIRST_READ, gen, { urgent: true });
+      if (gen !== this.gen) return;
     }
-    await this.readBack(hc, FIRST_MESSAGES, MAX_FIRST_READ, gen);
+    this.loading = false;
+    this.emit();
+    this.backfill(hc, gen);
+  }
+
+  /** Older messages in the background, in growing pieces, published after each; low priority. */
+  private backfill(hc: HcClient, gen: number) {
+    if (this.low === 0 || this.transcript!.messages.length >= FIRST_MESSAGES) return;
+    this.backfilling = true;
+    this.emit();
+    this.back(async () => {
+      if (gen !== this.gen || this.closed) return;
+      await this.readBack(hc, FIRST_MESSAGES, MAX_BACKFILL_READ, gen, { urgent: false, publish: true, grow: true });
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (gen !== this.gen || !this.backfilling) return;
+        this.backfilling = false;
+        this.emit();
+        this.trim(); // unwatched: back to the newest KEEP_MESSAGES
+      });
   }
 
   /**
@@ -497,9 +538,17 @@ export class AgentChat implements ChatFeed {
    * start; head may begin mid-line). Reads pieces before it until `want` messages, the start of the
    * file, or `budget` bytes read. A line longer than MAX_LINE is dropped.
    */
-  private async readBack(hc: HcClient, want: number, budget: number, gen: number) {
+  private async readBack(
+    hc: HcClient,
+    want: number,
+    budget: number,
+    gen: number,
+    opts: { urgent?: boolean; publish?: boolean; grow?: boolean } = {},
+  ) {
     let read = 0;
+    let piece = opts.grow ? BACKFILL_FIRST_PIECE : CHUNK;
     for (;;) {
+      if (gen !== this.gen || this.closed) return;
       if (this.skipHead) {
         // a dropped line ends at `low`: it began after the last newline before it
         const hs = this.low - this.head.length;
@@ -517,7 +566,10 @@ export class AgentChat implements ChatFeed {
       const f = headStart === 0 ? -1 : this.head.indexOf(0x0a);
       if (!this.skipHead && (headStart === 0 || f >= 0)) {
         const cut = f + 1; // 0 at the start of the file
-        if (cut < this.head.length) this.transcript!.prepend(parseLines(this.head.subarray(cut), headStart + cut).entries);
+        if (cut < this.head.length) {
+          this.transcript!.prepend(parseLines(this.head.subarray(cut), headStart + cut).entries);
+          if (opts.publish) this.emit();
+        }
         this.low = headStart + cut;
         this.head = this.head.slice(0, cut);
       }
@@ -532,11 +584,12 @@ export class AgentChat implements ChatFeed {
         return;
       }
       if (this.transcript!.messages.length >= want || read >= budget) return;
-      const s = Math.max(0, start - CHUNK);
-      const bytes = await this.readRange(hc, s, start - s);
+      const s = Math.max(0, start - piece);
+      const bytes = await this.readRange(hc, s, start - s, opts.urgent ?? this.watched);
       if (gen !== this.gen) return;
       if (!bytes.length) return;
       read += bytes.length;
+      if (opts.grow) piece = Math.min(piece * 2, BACKFILL_MAX_PIECE);
       this.head = this.head.length ? concat([bytes, this.head]) : bytes;
     }
   }

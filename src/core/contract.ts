@@ -123,6 +123,8 @@ export interface ChatFeed {
   /** true until the first read finished (transcript found and its last messages parsed, or known missing):
    *  the UI shows a loader, never "no chat", while this is true */
   readonly loading: boolean;
+  /** true while older messages still load in the background after the first (fast) paint */
+  readonly backfilling?: boolean;
   /** false when there is no transcript (not Claude Code / Codex, or not found yet) */
   readonly available: boolean;
   readonly prompt: ChatPrompt | null;

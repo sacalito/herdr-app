@@ -136,6 +136,56 @@ describe("AgentChat (Claude Code)", () => {
     feed.close();
   }, 20000);
 
+  test("first paint from the file's last 48 KB, then backfill in growing pieces; ids stay", async () => {
+    const m = fakeMachine();
+    const all: unknown[] = [];
+    for (let i = 1; i <= 2000; i++) all.push(...turn(i, " " + "z".repeat(1500)));
+    m.append(toLines(all)); // ~4 MB
+    const term: HcTerminal = { address: "srv/t9", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const feed = new AgentChat("srv/t9", { hc: () => m.hc as any, terminal: () => term });
+    // the moment loading ends: what had been read and shown
+    let atPaint: { ranges: string[]; count: number; available: boolean; last?: any } | null = null;
+    const off = feed.subscribe(() => {
+      if (!feed.loading && !atPaint) atPaint = { ranges: m.calls.filter((c) => c.startsWith("range")), count: feed.messages.length, available: feed.available, last: feed.messages.at(-1) };
+    });
+    await until(() => !feed.loading);
+    const p = atPaint!;
+    expect(p.ranges.length).toBe(1);
+    expect(Number(p.ranges[0]!.split(" ")[2])).toBeLessThanOrEqual(48 * 1024);
+    expect([p.available, p.count >= 2, p.count < 100]).toEqual([true, true, true]);
+    const last = p.last;
+    expect((last.blocks[0] as any).text).toBe("answer 2000");
+    await until(() => !feed.backfilling);
+    expect(feed.messages.length).toBeGreaterThanOrEqual(300);
+    expect(feed.messages.at(-1)).toBe(last); // the first-painted message object is kept (scroll position)
+    const sizes = m.calls.filter((c) => c.startsWith("range")).slice(1).map((c) => Number(c.split(" ")[2]));
+    expect(sizes[0]).toBe(256 * 1024);
+    expect(sizes[1]).toBe(512 * 1024);
+    off();
+    feed.close();
+  });
+
+  test("a huge line is clipped before parsing: long tool output cut, big image kept as a placeholder", async () => {
+    const { userBlocks, toolResult, assistant } = await import("./fixtures/claude");
+    const m = fakeMachine();
+    m.append(
+      toLines([
+        assistant("m1", { type: "tool_use", id: "big", name: "Bash", input: { command: "cat huge.log" } }),
+        toolResult("big", "line\n".repeat(600_000) + "end"), // ~3 MB of text in one line
+        userBlocks([{ type: "text", text: "look" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "B".repeat(500_000) } }]),
+      ]),
+    );
+    const term: HcTerminal = { address: "srv/t10", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const feed = new AgentChat("srv/t10", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading && !feed.backfilling);
+    while (await feed.loadEarlier());
+    const tool = feed.messages[0]!.blocks[0] as any;
+    expect(tool.result.text.length).toBeLessThan(21_000);
+    expect(tool.result.text.endsWith("… truncated")).toBe(true);
+    expect((feed.messages[1]!.blocks[1] as any).base64.length).toBe(500_000); // under 1 MB: kept
+    feed.close();
+  });
+
   test("lines longer than a read piece are joined; longer than 16 MB are dropped", async () => {
     const m = fakeMachine();
     const img = (kb: number) => [{ type: "text", text: "see" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(kb * 1024) } }];
@@ -146,7 +196,7 @@ describe("AgentChat (Claude Code)", () => {
     await until(() => feed.messages.length > 0 && !(m.calls.length < 3));
     while (await feed.loadEarlier());
     const shape = feed.messages.map((x) => x.blocks.map((b) => (b.kind === "image" ? `img${Math.round((b.base64?.length ?? 0) / 1048576)}` : b.kind)).join("+"));
-    expect(shape).toEqual(["text", "thinking+tool", "text", "text+img3", "text", "thinking+tool", "text", "text", "thinking+tool", "text", "text+img2"]);
+    expect(shape).toEqual(["text", "thinking+tool", "text", "text+img0", "text", "thinking+tool", "text", "text", "thinking+tool", "text", "text+img0"]);
     // a 3 MB line written in pieces while followed
     const more = new TextEncoder().encode(toLines([userBlocks(img(3 * 1024)), ...turn(4)]));
     for (let i = 0; i < more.length; i += 700_000) {
@@ -166,7 +216,7 @@ describe("AgentChat (Claude Code)", () => {
     m.append(toLines(all));
     const term: HcTerminal = { address: "srv/t5", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
     const feed = new AgentChat("srv/t5", { hc: () => m.hc as any, terminal: () => term });
-    await until(() => !feed.loading);
+    await until(() => !feed.loading && !feed.backfilling);
     expect(feed.messages.length).toBe(300);
     expect((feed.messages.at(-1)!.blocks[0] as any).text).toBe("answer 1000");
     const off = feed.subscribe(() => {});

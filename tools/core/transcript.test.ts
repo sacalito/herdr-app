@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Transcript, claudeProjectDir, parseLines, toolSummary } from "../../src/core/transcript";
+import { Transcript, claudeProjectDir, clipJsonLine, parseLines, toolSummary } from "../../src/core/transcript";
 import { utf8Encode } from "../../src/core/bytes";
 import { assistant, noise, toLines, toolResult, turn, user, userBlocks } from "./fixtures/claude";
 import { codexLines } from "./fixtures/codex";
@@ -97,5 +97,19 @@ describe("helpers", () => {
     expect(toolSummary("mcp__x__search", { query: "q" })).toBe("q");
     expect(toolSummary("TodoWrite", { todos: [1, 2] })).toBe("2 todos");
     expect(toolSummary("Bash", { command: "x".repeat(300) }).length).toBe(160);
+  });
+});
+
+describe("clipJsonLine", () => {
+  test("cuts long strings, keeps escapes whole, drops a big data string, stays valid JSON", () => {
+    const v = { a: "x".repeat(50) + '\\"q\\"' + "y".repeat(100), data: "D".repeat(30), other: ["\u00e9".repeat(80)], short: "ok" };
+    const clipped = clipJsonLine(JSON.stringify(v), 52);
+    const back = JSON.parse(clipped);
+    expect(back.short).toBe("ok");
+    expect(back.a.startsWith("x".repeat(50))).toBe(true);
+    expect(back.a.endsWith("… truncated")).toBe(true);
+    expect(back.data).toBe("D".repeat(30));
+    const big = JSON.parse(clipJsonLine(JSON.stringify({ source: { data: "Z".repeat(1024 * 1024 + 1) } })));
+    expect(big.source.data).toBe("");
   });
 });

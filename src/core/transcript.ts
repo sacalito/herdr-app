@@ -20,6 +20,10 @@ type ToolResult = NonNullable<ToolBlock["result"]>;
 
 /** Longest tool result text kept (the chat shows a collapsed row; the rest is in the terminal). */
 export const RESULT_MAX = 20_000;
+/** an inline image bigger than this (base64 characters) is kept as a placeholder only */
+export const IMAGE_MAX = 1024 * 1024;
+/** a line longer than this is clipped before JSON.parse (see clipJsonLine) */
+export const CLIP_LINE = 2 * 1024 * 1024;
 const SUMMARY_MAX = 160;
 
 /** One line, cut to `max`. */
@@ -132,7 +136,11 @@ export function classifyUserText(s: string): { role: "user" | "system"; text: st
 
 function imageBlock(b: any): ChatBlock | null {
   const src = b?.source;
-  if (src?.type === "base64") return { kind: "image", mediaType: str(src.media_type) || "image/png", base64: str(src.data) };
+  if (src?.type === "base64") {
+    const data = str(src.data);
+    // too big to keep (or clipped by clipJsonLine): the type only, shown as a placeholder
+    return data && data.length <= IMAGE_MAX ? { kind: "image", mediaType: str(src.media_type) || "image/png", base64: data } : { kind: "image", mediaType: str(src.media_type) || "image/png" };
+  }
   if (b?.type === "input_image" && typeof b.image_url === "string") {
     const m = /^data:([^;]+);base64,(.*)$/.exec(b.image_url);
     return m ? { kind: "image", mediaType: m[1]!, base64: m[2]! } : { kind: "image", mediaType: "image/png" };
@@ -405,9 +413,54 @@ export class Transcript {
 }
 
 /**
+ * A huge JSON line (a big tool output, a pasted image) made small before JSON.parse, still valid
+ * JSON: every string longer than `maxString` characters is cut there with "… truncated", except a
+ * `"data"` string (base64 image) up to IMAGE_MAX, which is kept whole; a bigger one becomes "".
+ */
+export function clipJsonLine(line: string, maxString = RESULT_MAX): string {
+  const out: string[] = [];
+  const quote = /["\\]/g;
+  let at = 0; // copied up to here
+  let i = 0;
+  while (i < line.length) {
+    const open = line.indexOf('"', i);
+    if (open < 0) break;
+    // find the closing quote (skipping escapes)
+    quote.lastIndex = open + 1;
+    let close = -1;
+    for (let m = quote.exec(line); m; m = quote.exec(line)) {
+      if (m[0] === "\\") {
+        quote.lastIndex = m.index + 2;
+        continue;
+      }
+      close = m.index;
+      break;
+    }
+    if (close < 0) break; // unterminated: leave the rest as is (JSON.parse decides)
+    const len = close - open - 1;
+    const isData = line.endsWith('"data":', open) || line.endsWith('"data": ', open);
+    if (isData ? len > IMAGE_MAX : len > maxString) {
+      out.push(line.slice(at, open + 1));
+      if (!isData) {
+        let keep = line.slice(open + 1, open + 1 + maxString);
+        // never end inside an escape: a lone backslash or a cut \uXXXX
+        keep = keep.replace(/\\u[0-9a-fA-F]{0,3}$/, "");
+        const slashes = /\\+$/.exec(keep)?.[0].length ?? 0;
+        if (slashes % 2) keep = keep.slice(0, -1);
+        out.push(keep, "\\n… truncated");
+      }
+      at = close;
+    }
+    i = close + 1;
+  }
+  out.push(line.slice(at));
+  return out.join("");
+}
+
+/**
  * Splits bytes into complete JSON lines. Returns the entries (with the byte offset of their line:
  * `baseOffset` = where `bytes` starts in the file) and how many bytes were consumed, up to and
- * including the last newline; an unfinished last line is left for later.
+ * including the last newline; an unfinished last line is left for later. Lines over CLIP_LINE are clipped first.
  */
 export function parseLines(bytes: Uint8Array, baseOffset: number): { entries: Entry[]; consumed: number } {
   const entries: Entry[] = [];
@@ -416,7 +469,8 @@ export function parseLines(bytes: Uint8Array, baseOffset: number): { entries: En
     const nl = bytes.indexOf(0x0a, off);
     if (nl < 0) break;
     if (nl > off) {
-      const line = utf8Decode(bytes.subarray(off, nl));
+      let line = utf8Decode(bytes.subarray(off, nl));
+      if (line.length > CLIP_LINE) line = clipJsonLine(line);
       if (line.trim())
         try {
           entries.push({ at: baseOffset + off, value: JSON.parse(line) });
