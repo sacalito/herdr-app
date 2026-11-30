@@ -86,20 +86,20 @@ jobs:
         run: ./gradlew --no-daemon assembleDebug -PreactNativeArchitectures=arm64-v8a
 
   # Same for iOS: prebuild + CocoaPods + simulator build, no signing. GitHub-hosted only (public repo).
+  # GitHub's hosted macOS runners kept refusing this job (capacity), so it runs on our Mac mini runner, and only
+  # for pushes (ours): never for pull requests, which on a public repo could come from anyone.
   native-ios:
-    runs-on: macos-26
+    if: github.event_name == 'push'
+    runs-on: [self-hosted, sacalito-mac-mini-m1-runner]
     timeout-minutes: 90
     env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       CI: '1'
       EXPO_NO_TELEMETRY: '1'
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
     steps:
       - uses: actions/checkout@v5
-
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
 
       - uses: actions/setup-node@v5
         with:
@@ -108,8 +108,15 @@ jobs:
 
       - run: npm ci
 
-      - name: Expo prebuild (iOS) + pod install
-        run: npx expo prebuild -p ios
+      - name: Expo prebuild (iOS)
+        run: npx expo prebuild -p ios --clean --no-install
+
+      - name: Install CocoaPods
+        run: tools/ios/install-cocoapods.sh
+
+      - name: pod install
+        working-directory: ios
+        run: pod install
 
       - name: xcodebuild (simulator, Debug, unsigned)
         run: |
