@@ -1,6 +1,7 @@
-# herdr-app
+# herdr-app = Sac Herd
 
-Native iOS + Android app for herdr-core. What it is and how it works: `README.md`.
+Native iOS + Android app for herdr-core, named **Sac Herd** (store and home screen; `sacherd` in bundle ID,
+scheme, file names). Never "Herdr" or its logo in the app name or icon: they belong to the Herdr team. What it is and how it works: `README.md`.
 
 ## Rules for this repo
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
