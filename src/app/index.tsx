@@ -1,7 +1,7 @@
 // Home: herdr-web's sidebar, made for a phone. Agents first, by priority (Needs you, Working, Done, Idle),
 // then Spaces grouped by machine. A banner says what the connection is doing.
 import { Redirect, router } from "expo-router";
-import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, KeyRound, Lock, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, KeyRound, Lock, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshControl, StyleSheet, Text, View } from "react-native";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
@@ -15,7 +15,7 @@ import { Button, Center, IconButton, Screen, Tap } from "../ui/kit";
 import { Logo } from "../ui/logo";
 import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui/machines";
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
-import { prefs, usePrefs } from "../ui/prefs";
+import { prefs, setPrefs, usePrefs } from "../ui/prefs";
 import { DEMO_PROFILE, profileById } from "../ui/profiles";
 import { useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
@@ -52,6 +52,11 @@ const useStyles = themed((t) => ({
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 62 },
   swipe: { width: 92, alignItems: "center", justifyContent: "center", gap: 4 },
   swipeText: { fontFamily: font.semibold, fontSize: 12 },
+  fold: { flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: GUTTER + 4, paddingRight: GUTTER + 2, marginTop: 30, minHeight: 44 },
+  foldTitle: { color: t.colors.foreground, fontFamily: font.bold, fontSize: 22, letterSpacing: -0.4 },
+  foldCount: { color: t.colors.dim, fontFamily: font.medium, fontSize: 15 },
+  foldPill: { height: 22, paddingHorizontal: 8, borderRadius: 7, alignItems: "center", justifyContent: "center" },
+  foldPillText: { fontFamily: font.semibold, fontSize: 11.5 },
   heading: { color: t.colors.foreground, fontFamily: font.bold, fontSize: 22, letterSpacing: -0.4, paddingHorizontal: GUTTER + 4, marginTop: 34 },
   machine: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: GUTTER + 4, paddingRight: 8, paddingTop: 16, paddingBottom: 5, minHeight: 50 },
   machineName: { color: t.colors.muted, fontFamily: font.semibold, fontSize: 13.5 },
@@ -93,7 +98,7 @@ function HomeBody({ session }: { session: HerdrSession }) {
   const world = useWorld();
   const state = useSessionState();
   const { profile, reconnect } = useSessionControl();
-  const { machineOrder } = usePrefs();
+  const { machineOrder, agentsCollapsed } = usePrefs();
   const now = useNow();
   const [refreshing, setRefreshing] = useState(false);
 
@@ -171,35 +176,56 @@ function HomeBody({ session }: { session: HerdrSession }) {
             </Animated.View>
           )}
 
-          {SECTIONS.map((status) => {
-            const members = sorted.filter((a) => a.status === status);
-            if (!members.length) return null;
-            return (
-              <Animated.View key={status} layout={LinearTransition.duration(220)}>
-                <View style={s.group}>
-                  <Text style={[s.groupLabel, { color: status === "idle" ? t.colors.dim : statusColor(t, status) }]}>{STATUS_LABEL[status]}</Text>
-                  <Text style={s.groupCount}>{members.length}</Text>
-                </View>
-                <View style={[s.card, status === "blocked" && { borderColor: alpha(t.colors.blocked, 0.45) }]}>
-                  {members.map((a, i) => (
-                    <Animated.View key={a.address} entering={FadeIn.duration(200)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(220)}>
-                      {i > 0 && <View style={s.sep} />}
-                      <AgentRow agent={a} now={now} session={session} />
-                    </Animated.View>
-                  ))}
-                </View>
-              </Animated.View>
-            );
-          })}
-          {world.connected && sorted.length === 0 && <Text style={s.empty}>No agent status yet. Agents show up here when they report what they are doing.</Text>}
-
           <Animated.View layout={LinearTransition.duration(220)}>
-            <Text style={s.heading}>Spaces</Text>
+            <Text style={[s.heading, { marginTop: 26 }]}>Spaces</Text>
             {machines.map((m) => (
               <MachineBlock key={m.name ?? ""} machine={m} world={world} session={session} profileId={profile?.id ?? ""} remoteCount={machines.filter((x) => x.name).length} />
             ))}
             {state.kind === "connected" && machines.length === 0 && <Text style={s.empty}>No machines yet. Add one in Settings.</Text>}
           </Animated.View>
+
+          {(sorted.length > 0 || world.connected) && (
+            <Animated.View layout={LinearTransition.duration(220)}>
+              {/* tap the header to fold the agents away and see only the spaces (remembered on this phone) */}
+              <Tap style={s.fold} scale={0.99} onPress={() => (haptics.select(), setPrefs({ agentsCollapsed: !agentsCollapsed }))} accessibilityRole="button" accessibilityLabel={agentsCollapsed ? "Show agents" : "Hide agents"}>
+                <Text style={s.foldTitle}>Agents</Text>
+                {agentsCollapsed && needs > 0 && (
+                  <View style={[s.foldPill, { backgroundColor: alpha(t.colors.blocked, 0.15) }]}>
+                    <Text style={[s.foldPillText, { color: t.colors.blocked }]}>{needs === 1 ? "1 needs you" : `${needs} need you`}</Text>
+                  </View>
+                )}
+                {agentsCollapsed && working > 0 && <Spinner size={14} />}
+                {agentsCollapsed && <Text style={s.foldCount}>{sorted.length}</Text>}
+                <View style={{ flex: 1 }} />
+                <ChevronDown size={20} color={t.colors.dim} style={{ transform: [{ rotate: agentsCollapsed ? "-90deg" : "0deg" }] }} />
+              </Tap>
+              {!agentsCollapsed && (
+                <Animated.View entering={FadeIn.duration(180)}>
+                  {SECTIONS.map((status) => {
+                    const members = sorted.filter((a) => a.status === status);
+                    if (!members.length) return null;
+                    return (
+                      <Animated.View key={status} layout={LinearTransition.duration(220)}>
+                        <View style={[s.group, { paddingTop: 12 }]}>
+                          <Text style={[s.groupLabel, { color: status === "idle" ? t.colors.dim : statusColor(t, status) }]}>{STATUS_LABEL[status]}</Text>
+                          <Text style={s.groupCount}>{members.length}</Text>
+                        </View>
+                        <View style={[s.card, status === "blocked" && { borderColor: alpha(t.colors.blocked, 0.45) }]}>
+                          {members.map((a, i) => (
+                            <Animated.View key={a.address} entering={FadeIn.duration(200)} exiting={FadeOut.duration(120)} layout={LinearTransition.duration(220)}>
+                              {i > 0 && <View style={s.sep} />}
+                              <AgentRow agent={a} now={now} session={session} />
+                            </Animated.View>
+                          ))}
+                        </View>
+                      </Animated.View>
+                    );
+                  })}
+                  {world.connected && sorted.length === 0 && <Text style={s.empty}>No agent status yet. Agents show up here when they report what they are doing.</Text>}
+                </Animated.View>
+              )}
+            </Animated.View>
+          )}
         </Center>
       </Animated.ScrollView>
     </Screen>

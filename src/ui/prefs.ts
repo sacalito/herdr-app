@@ -16,12 +16,14 @@ export type Prefs = {
   machineOrder: Record<string, string[]>;
   /** Android: the folder picked for "Save to folder" (a Storage Access Framework uri), remembered */
   saveDir: string | null;
+  /** Home: the Agents section is folded, only the spaces show */
+  agentsCollapsed: boolean;
   /** the profile opened last */
   lastProfile: string | null;
 };
 
 const KEY = "sacherd.prefs";
-const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, lastProfile: null };
+const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null };
 
 let current: Prefs = DEFAULTS;
 let loaded = false;
