@@ -286,35 +286,35 @@ class Session implements HerdrSession, SessionExtras {
     this.builder.soon();
   }
 
-  hubPublicKey(): Promise<string> {
+  async hubPublicKey(): Promise<string> {
     return files.hubPublicKey(this.need());
   }
 
-  machineLoad(machine: string | null): Promise<MachineLoad> {
+  async machineLoad(machine: string | null): Promise<MachineLoad> {
     return files.machineLoad(this.need(), machine);
   }
 
-  ls(machine: string | null, path: string): Promise<FileEntry[]> {
+  async ls(machine: string | null, path: string): Promise<FileEntry[]> {
     return files.ls(this.need(), machine, path);
   }
 
-  readFile(machine: string | null, path: string, opts?: { offset?: number; length?: number }): Promise<Uint8Array> {
+  async readFile(machine: string | null, path: string, opts?: { offset?: number; length?: number }): Promise<Uint8Array> {
     return files.readFile(this.need(), machine, path, opts);
   }
 
-  fileSize(machine: string | null, path: string): Promise<number> {
+  async fileSize(machine: string | null, path: string): Promise<number> {
     return files.fileSize(this.need(), machine, path);
   }
 
-  upload(machine: string | null, dir: string, name: string, bytes: Uint8Array, onProgress?: (sent: number) => void): Promise<string> {
+  async upload(machine: string | null, dir: string, name: string, bytes: Uint8Array, onProgress?: (sent: number) => void): Promise<string> {
     return files.upload(this.need(), machine, dir, name, bytes, onProgress);
   }
 
-  remove(machine: string | null, path: string): Promise<void> {
+  async remove(machine: string | null, path: string): Promise<void> {
     return files.remove(this.need(), machine, path);
   }
 
-  zip(machine: string | null, path: string): Promise<string> {
+  async zip(machine: string | null, path: string): Promise<string> {
     return files.zip(this.need(), machine, path);
   }
 

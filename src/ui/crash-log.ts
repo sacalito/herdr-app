@@ -26,6 +26,16 @@ export function installCrashLog() {
   installed = true;
   const previous = eu.getGlobalHandler();
   eu.setGlobalHandler((e, isFatal) => {
+    // A lost or slow connection (HcError "closed" / "timeout") that escaped a caller is never worth killing the app:
+    // the session reconnects by itself. Keep a note of it, but do not hand it to React Native's fatal handler.
+    const kind = (e as { kind?: unknown } | null)?.kind;
+    if (kind === "closed" || kind === "timeout") {
+      try {
+        const err = e as { message?: string; stack?: string };
+        file("last-survived.txt")?.writeSync(`survived ${kind} at ${new Date().toISOString()}\nmessage: ${err.message}\nstack:\n${err.stack ?? "-"}`);
+      } catch {}
+      return;
+    }
     if (isFatal) {
       try {
         const err = (e ?? {}) as { name?: string; message?: string; stack?: string; componentStack?: string };
