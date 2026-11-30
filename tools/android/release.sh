@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds a signed release APK of Sac Herd into dist/sacherd-<version>.apk.
+# Builds a signed release APK of Sac Herd into dist/sacherd-<version>.apk; SACHERD_FORMAT=aab builds the Google Play
+# bundle dist/sacherd-<version>.aab instead (all ABIs: Play splits them per phone).
 # Env (never in the repo): SACHERD_KEYSTORE (path to the .jks), SACHERD_KEYSTORE_PASSWORD,
 # SACHERD_KEY_ALIAS (default sacherd), SACHERD_ABIS (default arm64-v8a: every phone from the last ~8 years),
 # SACHERD_GOOGLE_SERVICES_JSON (path to google-services.json, kept outside the repo: Android push; unset = no push).
@@ -45,6 +46,13 @@ open(p, "w").write(s)
 PY
 sed -i -E "s/versionCode [0-9]+/versionCode $VERSION_CODE/" android/app/build.gradle
 
+if [ "${SACHERD_FORMAT:-apk}" = aab ]; then
+  (cd android && ./gradlew --no-daemon -q bundleRelease)
+  mkdir -p dist
+  cp android/app/build/outputs/bundle/release/app-release.aab "dist/sacherd-$VERSION.aab"
+  echo "dist/sacherd-$VERSION.aab"
+  exit 0
+fi
 (cd android && ./gradlew --no-daemon -q assembleRelease -PreactNativeArchitectures="${SACHERD_ABIS:-arm64-v8a}")
 mkdir -p dist
 cp android/app/build/outputs/apk/release/app-release.apk "dist/sacherd-$VERSION.apk"
