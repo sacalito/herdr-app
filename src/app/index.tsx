@@ -495,6 +495,8 @@ function MachineBlock({ machine: m, world, session, profileId, remoteCount, reor
             <Text style={{ color: hot(load.disk) }}>disk {load.disk}%</Text>
           </Text>
         )}
+        <View style={{ flex: 1 }} />
+        {m.connected && <IconButton icon={Plus} size={19} label={`New space on ${label}`} onPress={() => attempt("New space", () => session.do({ command: "space.new", args: { machine: m.name } }))} style={{ width: 34, height: 34 }} />}
       </Tap>
       <View style={s.card}>
         {spaces.length === 0 && <Text style={s.emptySpaces}>{m.connected ? "No spaces here yet." : "Its spaces come back when it is online."}</Text>}
