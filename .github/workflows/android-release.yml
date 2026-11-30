@@ -78,6 +78,9 @@ jobs:
       - id: android
         name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # the default list asks for 'tools', which Google removed; gradle fetches platforms/build-tools itself
+          packages: platform-tools
 
       - id: node
         name: Set up Node
