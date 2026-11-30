@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Builds a signed release APK of Sac Herd into dist/sacherd-<version>.apk.
+# Env (never in the repo): SACHERD_KEYSTORE (path to the .jks), SACHERD_KEYSTORE_PASSWORD,
+# SACHERD_KEY_ALIAS (default sacherd). Needs ANDROID_HOME and a JDK 21 (JAVA_HOME).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${SACHERD_KEYSTORE:?path to the release keystore}" "${SACHERD_KEYSTORE_PASSWORD:?keystore password}"
+ALIAS="${SACHERD_KEY_ALIAS:-sacherd}"
+VERSION=$(node -p 'require("./app.json").expo.version')
+
+npm run build:terminal >/dev/null
+npx expo prebuild -p android --clean --no-install
+
+# Release signing from the env, not the debug key Expo's template uses.
+python3 - "$SACHERD_KEYSTORE" "$ALIAS" <<'PY'
+import sys, re
+store, alias = sys.argv[1], sys.argv[2]
+p = "android/app/build.gradle"
+s = open(p).read()
+s = s.replace("    signingConfigs {\n", f"""    signingConfigs {{
+        release {{
+            storeFile file('{store}')
+            storePassword System.getenv('SACHERD_KEYSTORE_PASSWORD')
+            keyAlias '{alias}'
+            keyPassword System.getenv('SACHERD_KEYSTORE_PASSWORD')
+        }}
+""", 1)
+rel = s.index("release {", s.index("buildTypes"))
+end = s.index("signingConfig signingConfigs.debug", rel)
+s = s[:end] + "signingConfig signingConfigs.release" + s[end + len("signingConfig signingConfigs.debug"):]
+open(p, "w").write(s)
+PY
+
+(cd android && ./gradlew --no-daemon -q assembleRelease)
+mkdir -p dist
+cp android/app/build/outputs/apk/release/app-release.apk "dist/sacherd-$VERSION.apk"
+echo "dist/sacherd-$VERSION.apk"
