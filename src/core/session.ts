@@ -349,6 +349,9 @@ class FeedView implements ChatFeed {
   get prompt() {
     return this.feed.prompt;
   }
+  get activity() {
+    return this.feed.activity;
+  }
   subscribe(cb: () => void) {
     const off = this.feed.subscribe(cb);
     this.subs.add(off);

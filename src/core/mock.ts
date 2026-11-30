@@ -5,6 +5,7 @@
 
 import type {
   Agent,
+  ChatActivity,
   ChatBlock,
   ChatFeed,
   ChatMessage,
@@ -47,6 +48,8 @@ class MockFeed implements ChatFeed {
   messages: ChatMessage[] = [];
   available = true;
   prompt: ChatPrompt | null = null;
+  /** what a working agent's screen says right now (the session fakes it for the demo) */
+  activity: ChatActivity | null = null;
   /** true until the first read finished: here, a moment after the first subscriber */
   loading = true;
   private subs = new Set<() => void>();
@@ -86,6 +89,11 @@ class MockFeed implements ChatFeed {
     if (!last) return;
     this.messages[this.messages.length - 1] = { ...last, blocks };
     this.emit();
+  }
+
+  setActivity(a: ChatActivity | null) {
+    this.activity = a;
+    for (const cb of this.subs) cb();
   }
 
   setPrompt(p: ChatPrompt | null) {
@@ -363,6 +371,7 @@ export class MockSession implements HerdrSession {
   private nextTerm = 40;
   /** working agents: what stops their stream */
   private streams = new Map<string, () => void>();
+  private activities = new Map<string, ReturnType<typeof setInterval>>();
 
   constructor() {
     const now = Date.now();
@@ -431,6 +440,8 @@ export class MockSession implements HerdrSession {
       this.rebuild();
       this.streamScript("t5", WEB_STREAM, 2600);
       this.streamLoop("laptop/t2");
+      this.startActivity("t5", 372);
+      this.startActivity("laptop/t2", 184);
     });
   }
 
@@ -492,7 +503,36 @@ export class MockSession implements HerdrSession {
     p.status = status;
     p.since = Date.now();
     p.read = read;
+    if (status === "working") this.startActivity(address, 0);
+    else this.stopActivity(address);
     this.rebuild();
+  }
+
+  /** The live status line of a working agent, as Claude Code prints it: a verb, the seconds, the tokens. */
+  private startActivity(address: string, already: number) {
+    this.stopActivity(address);
+    const verbs = ["Herding…", "Pondering…", "Wrangling…", "Stitching…", "Untangling…"];
+    const began = Date.now() - already * 1000;
+    const tick = () => {
+      const f = this.feed(address);
+      const secs = Math.floor((Date.now() - began) / 1000);
+      const last = f.messages[f.messages.length - 1]?.blocks.slice(-1)[0];
+      f.setActivity({
+        line: verbs[Math.floor(secs / 7) % verbs.length]!,
+        elapsed: secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`,
+        detail: `↓ ${(0.4 + secs * 0.06).toFixed(1)}k tokens`,
+        tool: last?.kind === "tool" && !last.result ? `${last.name}(${last.summary})` : undefined,
+      });
+    };
+    tick();
+    this.activities.set(address, setInterval(tick, 1000));
+  }
+
+  private stopActivity(address: string) {
+    const t = this.activities.get(address);
+    if (t) clearInterval(t);
+    this.activities.delete(address);
+    this.feeds.get(address)?.setActivity(null);
   }
 
   private feed(address: string): MockFeed {
@@ -913,6 +953,8 @@ export class MockSession implements HerdrSession {
     this.closed = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
+    for (const t of this.activities.values()) clearInterval(t);
+    this.activities.clear();
     for (const stop of this.streams.values()) stop();
     this.streams.clear();
     this.state = { kind: "closed" };

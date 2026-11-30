@@ -1,19 +1,19 @@
 // The chat with one agent, like a chat app: its transcript (ChatFeed), newest at the bottom.
 // It follows new output while you are at the bottom and stays put when you scroll up ("jump to latest" brings
 // you back); older messages load when you reach the top; a blocked agent's question sits above the message box.
-import { ArrowDown, MessagesSquare, SquareTerminal } from "lucide-react-native";
+import { ArrowDown, Asterisk, MessagesSquare, SquareTerminal } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
+import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { Agent, ChatFeed, ChatMessage, HerdrSession } from "../../core/contract";
+import type { Agent, ChatActivity, ChatFeed, ChatMessage, HerdrSession } from "../../core/contract";
 import { Spinner } from "../bits";
 import { duration, useNow } from "../format";
 import * as haptics from "../haptics";
 import { Button, Tap } from "../kit";
 import { toast } from "../overlay";
-import { MAX_WIDTH, font, themed, useTheme } from "../theme";
+import { MAX_WIDTH, alpha, font, themed, useTheme } from "../theme";
 import { Composer } from "./Composer";
 import { Message } from "./Message";
 import { PromptCard } from "./PromptCard";
@@ -22,9 +22,12 @@ const useStyles = themed((t) => ({
   list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
   item: { width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center" },
   dock: { paddingHorizontal: 10, paddingTop: 6, gap: 8 },
-  working: { flexDirection: "row", alignItems: "center", gap: 9, paddingTop: 2, paddingBottom: 6 },
-  workingText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14.5 },
-  workingAge: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13, fontVariant: ["tabular-nums"] },
+  working: { alignSelf: "flex-start", maxWidth: "100%", gap: 7, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 14, backgroundColor: alpha(t.colors.working, 0.08), borderWidth: StyleSheet.hairlineWidth, borderColor: alpha(t.colors.working, 0.3), marginBottom: 4 },
+  workingRow: { flexDirection: "row", alignItems: "center", gap: 9 },
+  workingText: { color: t.colors.working, fontFamily: font.semibold, fontSize: 15, flexShrink: 1 },
+  workingAge: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ["tabular-nums"] },
+  workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 2 },
+  workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
   pill: { position: "absolute", alignSelf: "center", bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: 13, borderRadius: 18, backgroundColor: t.colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
   pillText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
   pillDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: t.colors.accent },
@@ -49,24 +52,44 @@ function useFeed(feed: ChatFeed) {
     () => version.current,
     () => 0,
   );
-  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading, activity: feed.activity }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-/** Three dots breathing while the agent works. */
-function Working({ since }: { since: number }) {
+/**
+ * The live block under the conversation while the agent works: what its own screen says right now
+ * (Claude Code's spinner line: a verb, the time, the tokens, the tool running), pulsing in the working color.
+ * No activity read yet = "Working…" with the time since the turn began.
+ */
+function Working({ activity, since }: { activity: ChatActivity | null; since: number }) {
   const s = useStyles();
+  const t = useTheme();
   const now = useNow(1000);
-  const pulse = useSharedValue(0.55);
+  const pulse = useSharedValue(0.5);
+  const turn = useSharedValue(0);
   useEffect(() => {
-    pulse.value = withRepeat(withSequence(withTiming(1, { duration: 700 }), withTiming(0.55, { duration: 700 })), -1);
-  }, [pulse]);
-  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+    pulse.value = withRepeat(withSequence(withTiming(1, { duration: 800 }), withTiming(0.5, { duration: 800 })), -1);
+    turn.value = withRepeat(withTiming(1, { duration: 2600, easing: Easing.linear }), -1);
+  }, [pulse, turn]);
+  const glow = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }, { scale: 0.85 + 0.25 * pulse.value }] }));
   const secs = Math.max(0, Math.floor((now - since) / 1000));
+  const elapsed = activity?.elapsed ?? (since > 0 ? (secs < 60 ? `${secs}s` : duration(now - since)) : "");
+  const meta = [elapsed, activity?.detail].filter(Boolean).join(" · ");
   return (
-    <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={s.working}>
-      <Spinner size={15} />
-      <Animated.Text style={[s.workingText, style]}>Working</Animated.Text>
-      {since > 0 && <Text style={s.workingAge}>{secs < 60 ? `${secs}s` : duration(now - since)}</Text>}
+    <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={s.working} accessibilityLabel={`Working. ${activity?.line ?? ""} ${meta}`}>
+      <View style={s.workingRow}>
+        <Animated.View style={spin}>
+          <Asterisk size={19} color={t.colors.working} strokeWidth={2.6} />
+        </Animated.View>
+        <Animated.Text style={[s.workingText, glow]} numberOfLines={1}>{activity?.line || "Working…"}</Animated.Text>
+        {!!meta && <Text style={s.workingAge} numberOfLines={1}>{meta}</Text>}
+      </View>
+      {!!activity?.tool && (
+        <View style={s.workingTool}>
+          <SquareTerminal size={13} color={t.colors.dim} />
+          <Text style={s.workingToolText} numberOfLines={1}>{activity.tool}</Text>
+        </View>
+      )}
     </Animated.View>
   );
 }
@@ -78,7 +101,7 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const feed = useMemo(() => session.chat(address), [session, address]);
-  const { messages, prompt, available, loading } = useFeed(feed);
+  const { messages, prompt, available, loading, activity } = useFeed(feed);
   const now = useNow();
   const list = useRef<FlatList<ChatMessage>>(null);
   const [away, setAway] = useState(false);
@@ -191,7 +214,7 @@ export function ChatView({ session, address, agent, onOpenTerminal }: { session:
             showsVerticalScrollIndicator={false}
             initialNumToRender={12}
             windowSize={9}
-            ListHeaderComponent={working ? <View style={[s.item, { marginTop: 14 }]}><Working since={agent?.since ?? 0} /></View> : undefined}
+            ListHeaderComponent={working ? <View style={[s.item, { marginTop: 14 }]}><Working activity={activity} since={agent?.since ?? 0} /></View> : undefined}
             ListFooterComponent={
               <View style={s.top}>
                 {loadingEarlier ? <Spinner size={16} color={t.colors.dim} /> : !more ? <Text style={s.topText}>The start of this conversation</Text> : null}

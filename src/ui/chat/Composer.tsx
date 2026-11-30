@@ -1,14 +1,14 @@
 // The message box: multiline text, Send, Stop while the agent works, and attachments.
 // An attachment (clipboard image, photo, file) is sent to the agent's machine right away (session.put),
-// and its path is written into the message, as herdr-web does on paste and drop. No Enter until Send.
+// and shows as a chip; its path is added after the text when the message is sent.
 import { Image } from "expo-image";
 import { ArrowUp, Camera, ClipboardPaste, File as FileIcon, Image as ImageIcon, Paperclip, Plus, Square, X } from "lucide-react-native";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ZoomIn, ZoomOut } from "react-native-reanimated";
 import type { HerdrSession } from "../../core/contract";
 import { Spinner } from "../bits";
-import { getDraft, setDraft, useDraft } from "../drafts";
+import { setDraft, useDraft } from "../drafts";
 import { quote } from "../format";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
@@ -45,15 +45,22 @@ export function Composer({ session, address, working, placeholder = "Message", o
   const [height, setHeight] = useState(40);
 
   // an image on the clipboard: offer it (looked at when the app comes forward and when the box gets focus)
+  const pasted = useRef(false);
   const lookAtClipboard = useCallback(() => {
-    clipboardHasImage().then(setCanPaste);
+    clipboardHasImage().then((has) => setCanPaste(has && !pasted.current));
   }, []);
   useEffect(() => {
     lookAtClipboard();
-    const sub = AppState.addEventListener("change", (st) => st === "active" && lookAtClipboard());
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st !== "active") return;
+      pasted.current = false;
+      lookAtClipboard();
+    });
     return () => sub.remove();
   }, [lookAtClipboard]);
 
+  // An attachment is sent to the agent's machine right away and stays a chip. Its path is NOT typed into the
+  // box (typing next to it used to land inside the path): the paths are added after the text when it is sent.
   const add = useCallback(
     async (picked: Picked[]) => {
       for (const p of picked) {
@@ -61,10 +68,7 @@ export function Composer({ session, address, working, placeholder = "Message", o
         setChips((c) => [...c, { id, name: p.name, preview: p.preview }]);
         try {
           const path = await session.put(address, p.name, p.bytes);
-          const q = quote(path);
-          const now = getDraft(address);
-          setDraft(address, `${now}${now && !/\s$/.test(now) ? " " : ""}${q} `);
-          setChips((c) => c.map((x) => (x.id === id ? { ...x, path: q } : x)));
+          setChips((c) => c.map((x) => (x.id === id ? { ...x, path: quote(path) } : x)));
           haptics.success();
         } catch (e) {
           setChips((c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
@@ -86,6 +90,8 @@ export function Composer({ session, address, working, placeholder = "Message", o
   const paste = () =>
     run("Paste", async () => {
       const img = await clipboardImage();
+      // used: the pill stays away until the app comes forward again (when something new may have been copied)
+      pasted.current = true;
       setCanPaste(false);
       if (!img) throw new Error("There is no image on the clipboard");
       return [img];
@@ -94,7 +100,7 @@ export function Composer({ session, address, working, placeholder = "Message", o
   const attach = () =>
     sheet({
       title: "Attach",
-      message: "It is sent to this agent's machine, and its path goes into your message.",
+      message: "It is sent to this agent's machine. Its path is added at the end of your message when you send it.",
       actions: [
         { label: "Paste image", icon: ClipboardPaste, onPress: paste },
         { label: "Photos", icon: ImageIcon, onPress: () => run("Photos", pickPhotos) },
@@ -103,17 +109,17 @@ export function Composer({ session, address, working, placeholder = "Message", o
       ],
     });
 
-  const removeChip = (chip: Chip) => {
-    setChips((c) => c.filter((x) => x.id !== chip.id));
-    if (chip.path) setDraft(address, getDraft(address).replace(`${chip.path} `, "").replace(chip.path, ""));
-  };
+  const removeChip = (chip: Chip) => setChips((c) => c.filter((x) => x.id !== chip.id));
 
   const uploading = chips.some((c) => !c.path && !c.failed);
-  const canSend = text.trim().length > 0 && !uploading && !sending;
+  const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
+  const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading && !sending;
 
   const send = async () => {
     if (!canSend) return;
-    const body = text.trim();
+    // the words first, then the attachments' paths (already quoted) on their own line
+    const body = [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
+    const kept = { text, chips };
     haptics.bump();
     setSending(true);
     setDraft(address, "");
@@ -122,7 +128,8 @@ export function Composer({ session, address, working, placeholder = "Message", o
       await session.send(address, body);
       onSent?.();
     } catch (e) {
-      setDraft(address, body);
+      setDraft(address, kept.text);
+      setChips(kept.chips);
       toast(`Send: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSending(false);
@@ -134,7 +141,8 @@ export function Composer({ session, address, working, placeholder = "Message", o
     session.interrupt(address).catch((e) => toast(`Stop: ${e instanceof Error ? e.message : String(e)}`));
   };
 
-  const showStop = working && !text.trim();
+  // while the agent works Stop is always there; with something to send, Send (it queues) sits beside it
+  const hasContent = text.trim().length > 0 || chips.length > 0;
 
   return (
     <View>
@@ -181,7 +189,7 @@ export function Composer({ session, address, working, placeholder = "Message", o
             value={text}
             onChangeText={(v) => setDraft(address, v)}
             onFocus={lookAtClipboard}
-            placeholder={working ? "Type to queue a message" : placeholder}
+            placeholder={working ? "Message to queue…" : placeholder}
             placeholderTextColor={t.colors.dim}
             selectionColor={t.colors.accent}
             keyboardAppearance={t.light ? "light" : "dark"}
@@ -190,15 +198,16 @@ export function Composer({ session, address, working, placeholder = "Message", o
             scrollEnabled={height > 148}
             accessibilityLabel="Message"
           />
-          {showStop ? (
-            <Animated.View key="stop" entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
-              <Tap style={[s.round, { backgroundColor: t.colors.solid }]} onPress={stop} scale={0.88} haptic={false} accessibilityLabel="Stop">
-                <Square size={14} color={t.colors.solid_foreground} fill={t.colors.solid_foreground} />
+          {working && (
+            <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
+              <Tap style={[s.round, { backgroundColor: hasContent ? t.colors.hover : t.colors.solid }, hasContent && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border }]} onPress={stop} scale={0.88} haptic={false} accessibilityLabel="Stop">
+                <Square size={14} color={hasContent ? t.colors.foreground : t.colors.solid_foreground} fill={hasContent ? t.colors.foreground : t.colors.solid_foreground} />
               </Tap>
             </Animated.View>
-          ) : (
-            <Animated.View key="send" entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
-              <Tap style={[s.round, { backgroundColor: canSend ? t.colors.accent : t.colors.hover }]} onPress={send} disabled={!canSend} scale={0.88} haptic={false} accessibilityLabel="Send">
+          )}
+          {(!working || hasContent) && (
+            <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
+              <Tap style={[s.round, { backgroundColor: canSend ? t.colors.accent : t.colors.hover }]} onPress={send} disabled={!canSend} scale={0.88} haptic={false} accessibilityLabel={working ? "Queue message" : "Send"}>
                 {uploading ? <Spinner size={16} color={t.colors.muted} /> : <ArrowUp size={21} color={canSend ? t.colors.accent_foreground : t.colors.dim} strokeWidth={2.6} />}
               </Tap>
             </Animated.View>

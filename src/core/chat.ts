@@ -14,12 +14,13 @@
 // otherwise. Unwatched (preloaded): every 8 s while it works, else only when its terminal changed
 // (status, turn, title) or every 3 min, keeping the newest 300 messages. loadEarlier() goes back a
 // page at a time. A new session in the same terminal (/clear, a restart) starts the feed over.
-// The blocked question is read from the screen only for watched or blocked agents.
-import type { ChatFeed, ChatMessage, ChatPrompt } from "./contract";
+// The screen is read (terminal.read) for a blocked agent's question, and for a watched working agent's
+// live status line (`activity`, about every second); never for unwatched working agents.
+import type { ChatActivity, ChatFeed, ChatMessage, ChatPrompt } from "./contract";
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines } from "./transcript";
-import { parsePrompt } from "./prompt";
+import { parseActivity, parsePrompt } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 
 export const FIRST_MESSAGES = 200;
@@ -132,6 +133,7 @@ export class AgentChat implements ChatFeed {
   available = false;
   loading = true;
   prompt: ChatPrompt | null = null;
+  activity: ChatActivity | null = null;
 
   private listeners = new Set<() => void>();
   private cache = new Map<string, ChatMessage>();
@@ -191,7 +193,10 @@ export class AgentChat implements ChatFeed {
     if (first) this.poke();
     return () => {
       this.listeners.delete(cb);
-      if (!this.listeners.size) this.trim();
+      if (!this.listeners.size) {
+        this.activity = null; // unwatched: no screen reads
+        this.trim();
+      }
     };
   }
 
@@ -299,7 +304,7 @@ export class AgentChat implements ChatFeed {
       if (hc?.alive && t) {
         await this.serial(async () => {
           await this.follow(hc, t);
-          if (this.watched || st === "blocked" || this.prompt) await this.checkPrompt(hc, t, st === "blocked");
+          await this.checkScreen(hc, t, st);
         });
         this.readSig = sig;
         this.readAt = Date.now();
@@ -503,17 +508,26 @@ export class AgentChat implements ChatFeed {
     return any;
   }
 
-  private async checkPrompt(hc: HcClient, t: HcTerminal, blocked: boolean) {
-    let next: ChatPrompt | null = null;
-    if (blocked) {
+  /**
+   * One screen read serves both: the question of a blocked agent (watched or not) and the live
+   * status line of a working agent (watched only). No read otherwise.
+   */
+  private async checkScreen(hc: HcClient, t: HcTerminal, st: string | undefined) {
+    const blocked = st === "blocked";
+    const working = st === "working" && this.watched;
+    let prompt: ChatPrompt | null = null;
+    let activity: ChatActivity | null = null;
+    if (blocked || working) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
       const r = this.deps.limiter ? await this.deps.limiter.run(read, this.watched) : await read();
-      next = parsePrompt(r.text ?? "", t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
+      const text = r.text ?? "";
+      if (blocked) prompt = parsePrompt(text, t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
+      else activity = parseActivity(text);
     }
-    if (JSON.stringify(next) !== JSON.stringify(this.prompt)) {
-      this.prompt = next;
-      this.emit();
-    }
+    const changed = JSON.stringify(prompt) !== JSON.stringify(this.prompt) || JSON.stringify(activity) !== JSON.stringify(this.activity);
+    this.prompt = prompt;
+    this.activity = activity;
+    if (changed) this.emit();
   }
 }
 

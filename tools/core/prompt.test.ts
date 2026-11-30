@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parsePrompt } from "../../src/core/prompt";
+import { parseActivity, parsePrompt } from "../../src/core/prompt";
 
 // Synthetic screens, shaped like Claude Code / Codex menus.
 const boxed = `
@@ -100,5 +100,78 @@ describe("parsePrompt", () => {
   });
   test("no menu", () => {
     expect(parsePrompt("just output\n$ ")).toBeNull();
+  });
+});
+
+// Synthetic working screens.
+const claudeWorking = `
+● I'll run the tests now.
+
+● Bash(npm test -- --watch=false)
+  ⎿  Running…
+
+✻ Herding… (13s · ↓ 1.3k tokens · esc to interrupt)
+
+──────────────────────────────────────────────
+> 
+──────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
+`;
+
+const claudeThinking = `
+● Read(src/a.ts)
+  ⎿  Read 120 lines
+
+✶ Pondering… (esc to interrupt · ctrl+t to show todos)
+  ⎿  Next: write the tests
+
+──────────────────────────────────────────────
+> 
+`;
+
+const claudeLong = `
+● Edit(src/b.ts)
+  ⎿  Updated src/b.ts with 2 additions
+
+✳ Cogitating… (1m 05s · ↑ 4.2k tokens · thought for 7s)
+──────────────
+> 
+`;
+
+const claudeWaiting = `
+● Agent(Review the code)
+  ⎿  Backgrounded agent
+
+✻ Waiting for 3 background agents to finish
+──────────────
+> 
+`;
+
+const codexWorking = `
+• Ran git status
+  └ clean
+
+• Working (12s • esc to interrupt)
+
+› Ask Codex to do anything
+`;
+
+describe("parseActivity", () => {
+  test("Claude Code spinner with a running tool", () => {
+    expect(parseActivity(claudeWorking)).toEqual({ line: "Herding…", elapsed: "13s", detail: "↓ 1.3k tokens", tool: "Bash(npm test -- --watch=false)" });
+  });
+  test("hints dropped; a finished tool is not running", () => {
+    expect(parseActivity(claudeThinking)).toEqual({ line: "Pondering…" });
+    expect(parseActivity(claudeLong)).toEqual({ line: "Cogitating…", elapsed: "1m 05s", detail: "↑ 4.2k tokens · thought for 7s" });
+  });
+  test("a status without brackets", () => {
+    expect(parseActivity(claudeWaiting)).toEqual({ line: "Waiting for 3 background agents to finish" });
+  });
+  test("Codex", () => {
+    expect(parseActivity(codexWorking)).toEqual({ line: "Working", elapsed: "12s" });
+  });
+  test("nothing to show", () => {
+    expect(parseActivity("$ ls\na b\n$ ")).toBeNull();
+    expect(parseActivity("● Done. All tests pass.\n> ")).toBeNull();
   });
 });

@@ -13,7 +13,10 @@ function fakeMachine() {
   const hc = {
     alive: true,
     async call(method: string, p: any) {
-      if (method === "terminal.read") return { text: screen };
+      if (method === "terminal.read") {
+        calls.push("read");
+        return { text: screen };
+      }
       if (method !== "machine.exec") throw new Error(method);
       expect(p.on).toBe("srv");
       const [, , script, , ...args] = p.argv as string[];
@@ -175,6 +178,32 @@ describe("AgentChat (Claude Code)", () => {
     expect(peak).toBe(3);
     expect(order.indexOf("urgent")).toBe(3);
   });
+
+  test("activity: only for a watched working agent, fired on change", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    m.setScreen("● Bash(make)\n  ⎿  Running…\n\n✻ Herding… (3s · ↓ 20 tokens · esc to interrupt)\n> ");
+    let term: HcTerminal = { address: "srv/t6", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "working" } };
+    const feed = new AgentChat("srv/t6", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading);
+    expect(m.calls.includes("read")).toBe(false); // unwatched working: no screen reads
+    expect(feed.activity).toBeNull();
+    let fired = 0;
+    const off = feed.subscribe(() => fired++);
+    await until(() => feed.activity !== null);
+    expect(feed.activity).toEqual({ line: "Herding…", elapsed: "3s", detail: "↓ 20 tokens", tool: "Bash(make)" });
+    const after = fired;
+    await new Promise((r) => setTimeout(r, 1300)); // same screen: no new events
+    expect(fired).toBe(after);
+    m.setScreen("✻ Herding… (5s · ↓ 90 tokens · esc to interrupt)\n> ");
+    await until(() => feed.activity?.elapsed === "5s", 3000);
+    expect(feed.activity!.tool).toBeUndefined();
+    term = { ...term, status: { app: "claude-code", state: "idle" } };
+    feed.poke();
+    await until(() => feed.activity === null);
+    off();
+    feed.close();
+  }, 10000);
 
   test("no transcript: not available", async () => {
     const m = fakeMachine();

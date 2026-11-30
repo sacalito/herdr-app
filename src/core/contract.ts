@@ -84,6 +84,18 @@ export type ChatMessage = {
   blocks: ChatBlock[];
 };
 
+/** What a working agent shows on its screen right now. */
+export type ChatActivity = {
+  /** the verb / status text, e.g. "Herding…", "Running tests…" */
+  line: string;
+  /** as the agent prints it, e.g. "13s", "1m 05s" */
+  elapsed?: string;
+  /** the rest, e.g. "↓ 1.3k tokens" */
+  detail?: string;
+  /** the tool running now, when the screen shows one (e.g. "Bash(npm test)") */
+  tool?: string;
+};
+
 /** What the agent is waiting on, read from its screen while its status is "blocked". */
 export type ChatPrompt = {
   question: string;
@@ -99,6 +111,9 @@ export interface ChatFeed {
   /** false when there is no transcript (not Claude Code / Codex, or not found yet) */
   readonly available: boolean;
   readonly prompt: ChatPrompt | null;
+  /** while the agent works: its live status line read from its screen (Claude Code's spinner line, Codex's
+   *  "Working" line), e.g. { line: "Herding…", elapsed: "13s", detail: "↓ 1.3k tokens" }; null when not working */
+  readonly activity: ChatActivity | null;
   /** fires on any change of messages / prompt / available */
   subscribe(cb: () => void): () => void;
   /** older messages; resolves false when there are no more */
