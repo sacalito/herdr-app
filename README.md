@@ -5,6 +5,8 @@ agents, with a live terminal view and a chat view of each agent (Claude Code, Co
 
 > Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.
 
+Website: [sacherd.sacal.dev](https://sacherd.sacal.dev) · [Privacy policy](https://sacherd.sacal.dev/privacy) · [Support](https://sacherd.sacal.dev/support) · [Terms](https://sacherd.sacal.dev/terms)
+
 Status: planning, nothing built yet.
 
 ## How it works

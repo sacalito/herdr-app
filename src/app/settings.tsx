@@ -1,7 +1,7 @@
 // Settings: the host in use, machines, the look, alerts, the lock, about.
 import Constants from "expo-constants";
 import { router } from "expo-router";
-import { ArrowDown, ArrowUp, Bell, Check, Ellipsis, Fingerprint, LogOut, Pencil, Play, Plus, Scale, Server, Trash2, Vibrate } from "lucide-react-native";
+import { ArrowDown, ArrowUp, Bell, Check, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -9,6 +9,7 @@ import type { Machine } from "../core/contract";
 import { playSound } from "../ui/alerts";
 import * as haptics from "../ui/haptics";
 import { Card, Center, Header, IconButton, Row, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
+import { PRIVACY_URL, SUPPORT_URL, WEBSITE_URL, openLink } from "../ui/links";
 import { authenticate, canLock } from "../ui/lock";
 import { Logo } from "../ui/logo";
 import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui/machines";
@@ -182,6 +183,12 @@ export default function Settings() {
 
           <SectionTitle>About</SectionTitle>
           <Card>
+            <Row icon={Globe} title="Website" chevron onPress={() => openLink(WEBSITE_URL)} />
+            <Separator inset={45} />
+            <Row icon={ShieldCheck} title="Privacy policy" chevron onPress={() => openLink(PRIVACY_URL)} />
+            <Separator inset={45} />
+            <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
+            <Separator inset={45} />
             <Row icon={Scale} title="Licenses" chevron onPress={() => router.push("/licenses")} />
           </Card>
 

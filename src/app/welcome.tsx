@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button, Center, Screen, Tap } from "../ui/kit";
+import { PRIVACY_URL, openLink } from "../ui/links";
 import { Logo } from "../ui/logo";
 import { DEMO_PROFILE, useProfiles } from "../ui/profiles";
 import { useSessionControl } from "../ui/session-context";
@@ -27,6 +28,7 @@ const useStyles = themed((t) => ({
   hostSub: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12, marginTop: 2 },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 56 },
   note: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12, lineHeight: 17, textAlign: "center", marginTop: 16 },
+  noteLink: { color: t.colors.muted, textDecorationLine: "underline" },
 }));
 
 const FEATURES = [
@@ -97,7 +99,12 @@ export default function Welcome() {
           <Animated.View entering={FadeInDown.delay(160).duration(420)} style={{ gap: 10 }}>
             <Button label={saved.length ? "Add another host" : "Add a host"} icon={Plus} onPress={() => router.push("/profile")} />
             <Button label="Try the demo" kind="ghost" onPress={() => start(DEMO_PROFILE)} />
-            <Text style={s.note}>Unofficial. Not made by or affiliated with the Herdr team.{"\n"}Herdr, its name and logo belong to them.</Text>
+            <Text style={s.note}>
+              Unofficial. Not made by or affiliated with the Herdr team.{"\n"}Herdr, its name and logo belong to them.{" "}
+              <Text style={s.noteLink} accessibilityRole="link" onPress={() => openLink(PRIVACY_URL)}>
+                Privacy
+              </Text>
+            </Text>
           </Animated.View>
         </Center>
       </ScrollView>
