@@ -3,12 +3,16 @@
     "name": "Sac Herd",
     "slug": "sacherd",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "dev.sacal.sacherd"
+      "bundleIdentifier": "dev.sacal.sacherd",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIFileSharingEnabled": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -21,16 +25,45 @@
       "package": "dev.sacal.sacherd"
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single"
     },
     "scheme": "sacherd",
     "plugins": [
       "expo-router",
       "expo-secure-store",
       "expo-font",
-      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#16191d"
+        }
+      ],
       "expo-image",
-      "expo-build-properties"
-    ]
+      "expo-build-properties",
+      "expo-sharing",
+      "expo-audio",
+      "expo-video",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Sac Herd uses Face ID to unlock your hosts and keys."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Sac Herd sends the photos you pick to your own machines.",
+          "cameraPermission": "Sac Herd sends the photos you take to your own machines.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-document-picker"
+    ],
+    "backgroundColor": "#16191d"
   }
 }

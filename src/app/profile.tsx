@@ -1,0 +1,260 @@
+// Add or edit a host profile: where it is, how to reach it, and the SSH key (paste, pick a file, or make one here).
+// Everything is kept on this phone only (profiles.ts); secrets in the Keychain / Keystore.
+import * as Clipboard from "expo-clipboard";
+import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
+import { router, useLocalSearchParams } from "expo-router";
+import { Check, ClipboardPaste, FileKey2, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
+import { useEffect, useMemo, useState } from "react";
+import { Platform, StyleSheet, Text, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import Animated, { FadeIn, FadeInDown, LinearTransition } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
+import * as haptics from "../ui/haptics";
+import { authorizedKeysLine, generateKey, looksLikePrivateKey, publicKeyOf } from "../ui/keygen";
+import { Button, Center, Field, Header, Hint, IconButton, Screen, Segmented } from "../ui/kit";
+import { CopyBox } from "../ui/copy-box";
+import { toast } from "../ui/overlay";
+import { blankProfile, loadSecrets, profileById, saveProfile } from "../ui/profiles";
+import { useSessionControl } from "../ui/session-context";
+import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
+
+type KeyMode = "paste" | "file" | "generate";
+
+const useStyles = themed((t) => ({
+  section: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 19, letterSpacing: -0.2, marginTop: 26, marginBottom: 4 },
+  sectionNote: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13.5, lineHeight: 19, marginBottom: 14 },
+  row: { flexDirection: "row", gap: 12 },
+  saved: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: radius.md, backgroundColor: alpha(t.colors.ansi2, 0.1), borderWidth: StyleSheet.hairlineWidth, borderColor: alpha(t.colors.ansi2, 0.3), marginBottom: 12 },
+  savedText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 14.5, flex: 1 },
+  footer: { paddingHorizontal: GUTTER, paddingTop: 10, backgroundColor: t.colors.chrome, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.colors.border },
+  warn: { color: t.colors.working, fontFamily: font.regular, fontSize: 12.5, lineHeight: 18, marginTop: 2, marginBottom: 12 },
+}));
+
+export default function ProfileForm() {
+  const s = useStyles();
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const existing = useMemo(() => (id ? profileById(id) : undefined), [id]);
+  const { open, profile: active } = useSessionControl();
+
+  const [p, setP] = useState<Profile>(() => existing ?? blankProfile());
+  const [port, setPort] = useState(String(p.port));
+  const [keyMode, setKeyMode] = useState<KeyMode>("generate");
+  const [replaceKey, setReplaceKey] = useState(!existing);
+  const [privateKey, setPrivateKey] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [publicKey, setPublicKey] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [cfId, setCfId] = useState("");
+  const [cfSecret, setCfSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  // the public half of the key already saved for this host (to copy or share again later)
+  const [savedPublic, setSavedPublic] = useState<string | null>(null);
+  useEffect(() => {
+    if (existing) loadSecrets(existing.id).then((sec) => setSavedPublic(publicKeyOf(sec.privateKey, "sacherd")));
+  }, [existing]);
+  // the public half of what was pasted or picked
+  const importedPublic = useMemo(() => (keyMode !== "generate" && looksLikePrivateKey(privateKey) ? publicKeyOf(privateKey, "sacherd") : null), [keyMode, privateKey]);
+
+  const set = (patch: Partial<Profile>) => setP((x) => ({ ...x, ...patch }));
+  const command = p.command.trim() || DEFAULT_COMMAND;
+
+  const pickFile = async () => {
+    try {
+      const r = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: false });
+      if (r.canceled || !r.assets[0]) return;
+      const a = r.assets[0];
+      const text = Platform.OS === "web" && a.file ? await a.file.text() : await new File(a.uri).text();
+      if (!looksLikePrivateKey(text)) return toast("That file is not a private key");
+      setPrivateKey(text);
+      setPublicKey("");
+      setFileName(a.name);
+      haptics.success();
+    } catch (e) {
+      toast(`Could not read the file: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const pasteKey = async () => {
+    const text = await Clipboard.getStringAsync();
+    if (!looksLikePrivateKey(text)) return toast("The clipboard has no private key");
+    setPrivateKey(text);
+    setPublicKey("");
+    haptics.success();
+  };
+
+  const generate = () => {
+    const k = generateKey(`sacherd-${(p.name || "phone").toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`);
+    setPrivateKey(k.privateKey);
+    setPublicKey(k.publicKey);
+    setPassphrase("");
+    haptics.success();
+  };
+
+  const missing =
+    !p.host.trim() ? "the host" : !p.user.trim() ? "the user" : !(Number(port) > 0 && Number(port) < 65536) ? "a port" : p.transport === "cloudflare" && !p.cfHostname?.trim() ? "the Cloudflare hostname" : replaceKey && !looksLikePrivateKey(privateKey) ? "an SSH key" : null;
+
+  const save = async () => {
+    if (missing) return toast(`Add ${missing} first`);
+    setBusy(true);
+    try {
+      const profile: Profile = { ...p, name: p.name.trim() || p.host.trim(), host: p.host.trim(), user: p.user.trim(), port: Number(port), command, cfHostname: p.transport === "cloudflare" ? p.cfHostname?.trim() : undefined };
+      let secrets: ProfileSecrets | undefined;
+      if (replaceKey || cfId || cfSecret) {
+        const old: ProfileSecrets = existing ? await loadSecrets(p.id) : { privateKey: "" };
+        secrets = {
+          ...old,
+          ...(replaceKey ? { privateKey, passphrase: passphrase || undefined } : null),
+          ...(cfId.trim() ? { cfClientId: cfId.trim() } : null),
+          ...(cfSecret.trim() ? { cfClientSecret: cfSecret.trim() } : null),
+        };
+      }
+      await saveProfile(profile, secrets);
+      haptics.success();
+      if (!existing || active?.id === profile.id) {
+        await open(profile);
+        router.dismissTo("/");
+      } else router.back();
+    } catch (e) {
+      toast(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Screen>
+      <Header
+        title={existing ? "Edit host" : "Add a host"}
+        left={<IconButton icon={X} label="Close" color={t.colors.foreground} onPress={() => (router.canGoBack() ? router.back() : router.replace("/welcome"))} />}
+        back={false}
+      />
+      <KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: GUTTER + 4, paddingBottom: 28 }}>
+        <Center>
+          <Text style={[s.section, { marginTop: 18 }]}>Host</Text>
+          <Text style={s.sectionNote}>The one machine that runs herdr-core. It reaches all your other machines for the app.</Text>
+          <Field label="Name" placeholder="home" value={p.name} onChangeText={(name) => set({ name })} autoCapitalize="words" />
+          <View style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Field label="Host" placeholder="server-1 or herdr.example.com" value={p.host} onChangeText={(host) => set({ host })} keyboardType="url" />
+            </View>
+            <View style={{ width: 92 }}>
+              <Field label="Port" placeholder="22" value={port} onChangeText={setPort} keyboardType="number-pad" />
+            </View>
+          </View>
+          <Field label="User" placeholder="user" value={p.user} onChangeText={(user) => set({ user })} />
+          <Field label="Command" placeholder={DEFAULT_COMMAND} value={p.command} onChangeText={(c) => set({ command: c })} mono hint="Runs on the host after login and speaks herdr-core's protocol. In Docker: docker exec -i herdr-web herdr-core connect" />
+
+          <Text style={s.section}>How to reach it</Text>
+          <Text style={s.sectionNote}>Plain SSH for your LAN or VPN. Cloudflare carries SSH inside a tunnel with an Access service token.</Text>
+          <Segmented
+            value={p.transport}
+            onChange={(transport) => set({ transport })}
+            options={[
+              { value: "ssh", label: "Plain SSH" },
+              { value: "cloudflare", label: "Cloudflare" },
+            ]}
+            style={{ marginBottom: 16 }}
+          />
+          {p.transport === "cloudflare" && (
+            <Animated.View entering={FadeInDown.duration(220)}>
+              <Field label="Tunnel hostname" placeholder="ssh.example.com" value={p.cfHostname ?? ""} onChangeText={(cfHostname) => set({ cfHostname })} keyboardType="url" />
+              <Field label="Service token Client ID" placeholder={existing ? "Saved. Type to replace" : "xxxxxxxx.access"} value={cfId} onChangeText={setCfId} mono />
+              <Field label="Service token Client Secret" placeholder={existing ? "Saved. Type to replace" : "Secret"} value={cfSecret} onChangeText={setCfSecret} secureTextEntry mono />
+            </Animated.View>
+          )}
+
+          <Animated.View layout={LinearTransition.duration(200)}>
+            <Text style={s.section}>SSH key</Text>
+            <Text style={s.sectionNote}>The key this phone logs in with: make a new one here, or bring your own. It is stored in the {Platform.OS === "android" ? "Android Keystore" : "iOS Keychain"} and never leaves the phone.</Text>
+
+            {!replaceKey ? (
+              <>
+                <View style={s.saved}>
+                  <ShieldCheck size={20} color={t.colors.ansi2} />
+                  <Text style={s.savedText}>A key is saved for this host</Text>
+                </View>
+                {savedPublic && (
+                  <>
+                    <CopyBox label="Its public key" text={savedPublic} share />
+                    <CopyBox label="Line for ~/.ssh/authorized_keys on the host" text={authorizedKeysLine(savedPublic, command)} share />
+                  </>
+                )}
+                <Button label="Replace the key" kind="ghost" small icon={KeyRound} onPress={() => setReplaceKey(true)} style={{ alignSelf: "flex-start" }} />
+              </>
+            ) : (
+              <>
+                <Segmented
+                  value={keyMode}
+                  onChange={(m) => {
+                    setKeyMode(m);
+                    setPrivateKey("");
+                    setPublicKey("");
+                    setFileName("");
+                  }}
+                  options={[
+                    { value: "generate", label: "Generate" },
+                    { value: "paste", label: "Paste mine" },
+                    { value: "file", label: "From a file" },
+                  ]}
+                  style={{ marginBottom: 16 }}
+                />
+
+                {keyMode === "generate" &&
+                  (publicKey ? (
+                    <Animated.View entering={FadeIn.duration(220)}>
+                      <CopyBox label="Line for ~/.ssh/authorized_keys on the host" text={authorizedKeysLine(publicKey, command)} share />
+                      <CopyBox label="Public key" text={publicKey} share />
+                      <Text style={s.warn}>The first line locks this key to the herdr-core API. That API can run commands on every machine added to it: treat the key like a root key.</Text>
+                      <Button label="Make a different key" kind="plain" small onPress={generate} style={{ alignSelf: "flex-start", paddingHorizontal: 0 }} />
+                    </Animated.View>
+                  ) : (
+                    <>
+                      <Button label="Generate a key on this phone" kind="ghost" icon={Sparkles} onPress={generate} />
+                      <Hint>Makes a new ed25519 key here and shows you the public half to add on the host.</Hint>
+                    </>
+                  ))}
+
+                {keyMode === "paste" && (
+                  <>
+                    <Field placeholder={"-----BEGIN OPENSSH PRIVATE KEY-----\n…"} value={privateKey} onChangeText={setPrivateKey} multiline mono secureTextEntry={false} />
+                    <Button label="Paste from the clipboard" kind="ghost" small icon={ClipboardPaste} onPress={pasteKey} style={{ alignSelf: "flex-start", marginTop: -4, marginBottom: 16 }} />
+                  </>
+                )}
+
+                {keyMode === "file" && (
+                  <>
+                    <Button label={fileName ? `Picked: ${fileName}` : "Pick the key file"} kind="ghost" icon={fileName ? Check : FileKey2} onPress={pickFile} />
+                    <Hint style={{ marginBottom: 16 }}>The private key file, like id_ed25519 (not the .pub one).</Hint>
+                  </>
+                )}
+
+                {keyMode !== "generate" && <Field label="Passphrase (if the key has one)" placeholder="None" value={passphrase} onChangeText={setPassphrase} secureTextEntry />}
+                {keyMode !== "generate" && looksLikePrivateKey(privateKey) && (
+                  <Animated.View entering={FadeIn.duration(220)}>
+                    {importedPublic ? (
+                      <>
+                        <CopyBox label="Its public key" text={importedPublic} share />
+                        <CopyBox label="Line for ~/.ssh/authorized_keys on the host" text={authorizedKeysLine(importedPublic, command)} share />
+                      </>
+                    ) : (
+                      <Hint style={{ marginTop: -6, marginBottom: 12 }}>Key imported. Its public half cannot be shown for this file format yet; it is the .pub file next to the key.</Hint>
+                    )}
+                  </Animated.View>
+                )}
+              </>
+            )}
+          </Animated.View>
+        </Center>
+      </KeyboardAwareScrollView>
+      <View style={[s.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <Center>
+          <Button label={existing ? "Save" : "Save and connect"} onPress={save} busy={busy} />
+        </Center>
+      </View>
+    </Screen>
+  );
+}
