@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["SacherdSshModule"]
+  },
+  "android": {
+    "modules": ["dev.sacal.sacherd.ssh.SacherdSshModule"]
+  }
+}

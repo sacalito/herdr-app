@@ -1,17 +1,17 @@
 // The ONE place a session is made. Everything in the UI takes its HerdrSession from here
 // (through session-context.tsx).
 //
-// TODO(wiring): the native SSH connect (modules/sacherd-ssh) is not here yet. When it lands:
-//   import { connect } from "../../modules/sacherd-ssh";
-//   setConnect(connect);            // or assign `connect` below
-// and real profiles open createSession(profile, secrets, connect). Until then every profile opens the mock
+// Real profiles open createSession(profile, secrets, connect) with the native SSH module
+// (modules/sacherd-ssh). The web preview has no native module: there every profile opens the mock
 // (and Home says so). The demo profile always opens the mock.
+import { Platform } from "react-native";
+import { connect as sshConnect } from "../../modules/sacherd-ssh";
 import { createSession } from "../core";
 import type { Connect, HerdrSession, Profile, ProfileSecrets } from "../core/contract";
 import { createMockSession } from "../core/mock";
 import { DEMO_PROFILE } from "./profiles";
 
-let connect: Connect | null = null;
+let connect: Connect | null = Platform.OS === "web" ? null : sshConnect;
 
 /** Gives the app its way to reach a host. Call once at start, before a profile is opened. */
 export function setConnect(fn: Connect | null) {

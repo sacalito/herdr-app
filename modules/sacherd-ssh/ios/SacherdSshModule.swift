@@ -1,0 +1,110 @@
+import ExpoModulesCore
+
+struct ConnectOptions: Record {
+  @Field var host: String = ""
+  @Field var port: Int = 22
+  @Field var user: String = ""
+  @Field var command: String = "hc connect"
+  @Field var transport: String = "ssh"
+  @Field var cfHostname: String? = nil
+  @Field var hostKey: String? = nil
+  @Field var privateKey: String = ""
+  @Field var passphrase: String? = nil
+  @Field var cfClientId: String? = nil
+  @Field var cfClientSecret: String? = nil
+
+  func options() -> SshOptions {
+    SshOptions(
+      host: host, port: port, user: user, command: command, transport: transport, cfHostname: cfHostname,
+      hostKey: hostKey, privateKey: privateKey, passphrase: passphrase, cfClientId: cfClientId,
+      cfClientSecret: cfClientSecret
+    )
+  }
+}
+
+private final class Registry: @unchecked Sendable {
+  private let lock = NSLock()
+  private var conns: [String: SshConnection] = [:]
+  func set(_ id: String, _ c: SshConnection) { lock.withLock { conns[id] = c } }
+  func get(_ id: String) -> SshConnection? { lock.withLock { conns[id] } }
+  func remove(_ id: String) { _ = lock.withLock { conns.removeValue(forKey: id) } }
+  func removeAll() -> [SshConnection] {
+    lock.withLock {
+      let all = Array(conns.values)
+      conns.removeAll()
+      return all
+    }
+  }
+}
+
+private final class WeakRef<T: AnyObject>: @unchecked Sendable {
+  weak var value: T?
+  init(_ value: T) { self.value = value }
+}
+
+/// JS error message = "<kind>: <detail>", code = kind.
+private func exception(_ error: Error) -> Exception {
+  let f = (error as? SshFailure) ?? SshFailure("net", "\(error)")
+  return Exception(name: "SshError", description: f.description, code: f.kind)
+}
+
+public class SacherdSshModule: Module {
+  private let conns = Registry()
+
+  public func definition() -> ModuleDefinition {
+    Name("SacherdSsh")
+
+    Events("onData", "onClose")
+
+    OnDestroy {
+      self.conns.removeAll().forEach { $0.close() }
+    }
+
+    AsyncFunction("connect") { (id: String, options: ConnectOptions) async throws -> String in
+      let opts = options.options()
+      let conns = self.conns
+      let module = WeakRef(self)
+      let conn = SshConnection(
+        onData: { data in
+          module.value?.sendEvent("onData", ["id": id, "data": data])
+        },
+        onClose: { reason in
+          conns.remove(id)
+          module.value?.sendEvent("onClose", ["id": id, "reason": reason])
+        }
+      )
+      conns.set(id, conn)
+      do {
+        return try await conn.open(opts)
+      } catch {
+        conns.remove(id)
+        throw exception(error)
+      }
+    }
+
+    Function("write") { (id: String, data: Data) in
+      self.conns.get(id)?.write(data)
+    }
+
+    Function("close") { (id: String) in
+      self.conns.get(id)?.close()
+    }
+
+    AsyncFunction("generateKey") { (comment: String) -> [String: String] in
+      let key = OpenSshKeys.generateEd25519(comment: comment)
+      return ["privateKey": key.privateKey, "publicKey": key.publicKey]
+    }
+
+    AsyncFunction("publicKeyOf") { (privateKey: String, passphrase: String?) throws -> String in
+      do {
+        let c = try OpenSshKeys.parse(privateKey)
+        if c.encrypted, let passphrase, !passphrase.isEmpty {
+          _ = try ParsedKey(text: privateKey, passphrase: passphrase) // checks the passphrase
+        }
+        return OpenSshKeys.publicLine(blob: c.publicBlob, comment: OpenSshKeys.comment(c))
+      } catch {
+        throw exception(error)
+      }
+    }
+  }
+}

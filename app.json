@@ -44,7 +44,17 @@
         }
       ],
       "expo-image",
-      "expo-build-properties",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "17.0"
+          },
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
       "expo-sharing",
       "expo-audio",
       "expo-video",

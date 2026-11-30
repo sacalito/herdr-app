@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.sacal.sacherd.ssh'
+version = '0.1.0'
+
+android {
+  namespace "dev.sacal.sacherd.ssh"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // SSH: ed25519 / ecdsa / rsa (rsa-sha2-*), OpenSSH keys with bcrypt passphrase. Pulls BouncyCastle 1.84.
+  implementation 'com.hierynomus:sshj:0.41.2'
+  // sshj has it as a runtime dependency only; we use it directly (ed25519 key generation, provider swap)
+  implementation 'org.bouncycastle:bcprov-jdk18on:1.84'
+  // WebSocket for Cloudflare Access. Same version React Native ships, so Gradle keeps one copy.
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+}

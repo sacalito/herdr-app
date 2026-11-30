@@ -62,7 +62,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "build:terminal": "bun tools/terminal/build.ts"
   },
   "private": true,
   "license": "Apache-2.0"
