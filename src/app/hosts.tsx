@@ -102,7 +102,7 @@ export default function Hosts() {
               <Hint style={{ paddingHorizontal: GUTTER + 4 }}>These stay connected next to the host you are on. Home shows their machines, spaces and agents together, each with its host&apos;s name. Each one asks for its key when the app opens.</Hint>
             </>
           )}
-          {Platform.OS === "web" && (
+          {(saved.length === 0 || Platform.OS === "web") && (
             <>
               <SectionTitle>Demo</SectionTitle>
               <Card>{row(DEMO_PROFILE, true)}</Card>

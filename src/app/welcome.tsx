@@ -98,7 +98,7 @@ export default function Welcome() {
 
           <Animated.View entering={FadeInDown.delay(160).duration(420)} style={{ gap: 10 }}>
             <Button label={saved.length ? "Add another host" : "Add a host"} icon={Plus} onPress={() => router.push("/profile")} />
-            {Platform.OS === "web" && <Button label="Try the demo" kind="ghost" onPress={() => start(DEMO_PROFILE)} />}
+            {(saved.length === 0 || Platform.OS === "web") && <Button label="Try the demo" kind="ghost" onPress={() => start(DEMO_PROFILE)} />}
             <Text style={s.note}>
               Unofficial. Not made by or affiliated with the Herdr team.{"\n"}Herdr, its name and logo belong to them.{" "}
               <Text style={s.noteLink} accessibilityRole="link" onPress={() => openLink(PRIVACY_URL)}>
