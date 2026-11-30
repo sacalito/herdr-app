@@ -17,6 +17,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useAgentAlerts } from "../ui/alerts";
+import { installCrashLog } from "../ui/crash-log";
 import { LockGate } from "../ui/lock";
 import { OverlayHost } from "../ui/overlay";
 import { loadPrefs } from "../ui/prefs";
@@ -25,6 +26,7 @@ import { SessionProvider, useWorld } from "../ui/session-context";
 import { useLooking } from "../ui/looking";
 import { useTheme } from "../ui/theme";
 
+installCrashLog();
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {

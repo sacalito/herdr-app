@@ -1,19 +1,21 @@
 // Settings: the host in use, machines, the look, alerts, the lock, about.
+import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { router } from "expo-router";
-import { ArrowDown, ArrowUp, Bell, Check, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
+import { ArrowDown, ArrowUp, Bell, Bug, Check, Copy, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Machine } from "../core/contract";
 import { playSound } from "../ui/alerts";
+import { clearCrash, lastCrash } from "../ui/crash-log";
 import * as haptics from "../ui/haptics";
 import { Card, Center, Header, IconButton, Row, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
 import { PRIVACY_URL, SUPPORT_URL, WEBSITE_URL, openLink } from "../ui/links";
 import { authenticate, canLock } from "../ui/lock";
 import { Logo } from "../ui/logo";
 import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui/machines";
-import { attempt, confirm, prompt, sheet } from "../ui/overlay";
+import { attempt, confirm, prompt, sheet, toast } from "../ui/overlay";
 import { setPrefs, usePrefs } from "../ui/prefs";
 import { useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
 import { GUTTER, THEMES, font, themed, useTheme, type Theme } from "../ui/theme";
@@ -66,6 +68,7 @@ export default function Settings() {
   const state = useSessionState();
   const { profile, close } = useSessionControl();
   const [lockable, setLockable] = useState(false);
+  const [crash, setCrash] = useState(lastCrash);
   useEffect(() => {
     canLock().then(setLockable);
   }, []);
@@ -98,6 +101,18 @@ export default function Settings() {
             if (await confirm({ title: `Remove ${name}?`, message: "Its terminals keep running there. Adding it again brings its spaces back.", confirm: "Remove", danger: true })) attempt("Remove", () => session.machineRemove(name));
           },
         },
+      ],
+    });
+  };
+
+  const crashMenu = () => {
+    if (!crash) return;
+    sheet({
+      title: "Last crash",
+      message: crash.length > 700 ? `${crash.slice(0, 700)}…` : crash,
+      actions: [
+        { label: "Copy", icon: Copy, onPress: () => Clipboard.setStringAsync(crash).then(() => toast("Copied", "ok"), () => {}) },
+        { label: "Clear", icon: Trash2, danger: true, onPress: () => (clearCrash(), setCrash(null)) },
       ],
     });
   };
@@ -190,6 +205,12 @@ export default function Settings() {
             <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
             <Separator inset={45} />
             <Row icon={Scale} title="Licenses" chevron onPress={() => router.push("/licenses")} />
+            {crash && (
+              <>
+                <Separator inset={45} />
+                <Row icon={Bug} title="Last crash" subtitle={crash.split("\n").slice(0, 2).join(" · ")} chevron onPress={crashMenu} />
+              </>
+            )}
           </Card>
 
           <View style={s.about}>
