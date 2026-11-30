@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds a signed release APK of Sac Herd into dist/sacherd-<version>.apk.
 # Env (never in the repo): SACHERD_KEYSTORE (path to the .jks), SACHERD_KEYSTORE_PASSWORD,
-# SACHERD_KEY_ALIAS (default sacherd). Needs ANDROID_HOME and a JDK 21 (JAVA_HOME).
+# SACHERD_KEY_ALIAS (default sacherd), SACHERD_ABIS (default arm64-v8a: every phone from the last ~8 years).
+# Needs ANDROID_HOME and a JDK 21 (JAVA_HOME).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${SACHERD_KEYSTORE:?path to the release keystore}" "${SACHERD_KEYSTORE_PASSWORD:?keystore password}"
@@ -31,7 +32,7 @@ s = s[:end] + "signingConfig signingConfigs.release" + s[end + len("signingConfi
 open(p, "w").write(s)
 PY
 
-(cd android && ./gradlew --no-daemon -q assembleRelease)
+(cd android && ./gradlew --no-daemon -q assembleRelease -PreactNativeArchitectures="${SACHERD_ABIS:-arm64-v8a}")
 mkdir -p dist
 cp android/app/build/outputs/apk/release/app-release.apk "dist/sacherd-$VERSION.apk"
 echo "dist/sacherd-$VERSION.apk"
