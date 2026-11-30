@@ -73,6 +73,18 @@ jobs:
 
       - run: npm ci
 
+      # Android push (FCM) like the release APK: google-services.json from a secret, outside the repo, pushes
+      # only. Pull requests (forks have no secrets) build without push.
+      - name: Decode google-services.json (Android push)
+        if: github.event_name == 'push'
+        env:
+          SACHERD_GOOGLE_SERVICES_JSON_B64: ${{ secrets.SACHERD_GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -z "$SACHERD_GOOGLE_SERVICES_JSON_B64" ]; then echo "::notice::no SACHERD_GOOGLE_SERVICES_JSON_B64: building without push"; exit 0; fi
+          umask 077
+          printf '%s' "$SACHERD_GOOGLE_SERVICES_JSON_B64" | base64 -d > "$RUNNER_TEMP/google-services.json"
+          echo "SACHERD_GOOGLE_SERVICES_JSON=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
+
       - name: SSH module JVM checks
         run: |
           command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || sudo apt-get install -y -q openssh-server
@@ -84,6 +96,10 @@ jobs:
       - name: Gradle assembleDebug (arm64)
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug -PreactNativeArchitectures=arm64-v8a
+
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/google-services.json"
 
   # Same for iOS: prebuild + CocoaPods + simulator build, no signing. GitHub-hosted only (public repo).
   # GitHub's hosted macOS runners kept refusing this job (capacity), so it runs on our Mac mini runner, and only

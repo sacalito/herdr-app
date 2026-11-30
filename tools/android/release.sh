@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # Builds a signed release APK of Sac Herd into dist/sacherd-<version>.apk.
 # Env (never in the repo): SACHERD_KEYSTORE (path to the .jks), SACHERD_KEYSTORE_PASSWORD,
-# SACHERD_KEY_ALIAS (default sacherd), SACHERD_ABIS (default arm64-v8a: every phone from the last ~8 years).
+# SACHERD_KEY_ALIAS (default sacherd), SACHERD_ABIS (default arm64-v8a: every phone from the last ~8 years),
+# SACHERD_GOOGLE_SERVICES_JSON (path to google-services.json, kept outside the repo: Android push; unset = no push).
 # Needs ANDROID_HOME and a JDK 21 (JAVA_HOME).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${SACHERD_KEYSTORE:?path to the release keystore}" "${SACHERD_KEYSTORE_PASSWORD:?keystore password}"
 ALIAS="${SACHERD_KEY_ALIAS:-sacherd}"
+if [ -n "${SACHERD_GOOGLE_SERVICES_JSON:-}" ]; then
+  [ -f "$SACHERD_GOOGLE_SERVICES_JSON" ] || { echo "SACHERD_GOOGLE_SERVICES_JSON=$SACHERD_GOOGLE_SERVICES_JSON: no such file" >&2; exit 1; }
+  echo "Android push: on ($SACHERD_GOOGLE_SERVICES_JSON)" >&2
+else
+  echo "WARNING: SACHERD_GOOGLE_SERVICES_JSON is not set: this APK gets NO Android push notifications" >&2
+fi
 VERSION=$(node -p 'require("./app.json").expo.version')
 # versionCode from the version (1.2.3 -> 1002003), so every release installs over the last one.
 VERSION_CODE=$(node -p 'const [a,b,c]=require("./app.json").expo.version.split(".").map(Number); a*1000000+(b||0)*1000+(c||0)')

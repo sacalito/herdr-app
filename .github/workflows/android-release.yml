@@ -3,6 +3,8 @@
 # v<app.json version>; created at the dispatched commit if it doesn't exist yet).
 # Signing: tools/android/release.sh with the release keystore from secrets (SACHERD_KEYSTORE_BASE64,
 # SACHERD_KEYSTORE_PASSWORD); the decoded .jks lives in RUNNER_TEMP and is deleted at the end.
+# Android push (FCM): google-services.json from secret SACHERD_GOOGLE_SERVICES_JSON_B64, decoded to RUNNER_TEMP
+# (never into the repo) for plugins/with-google-services.js, deleted at the end. Missing secret = the run fails.
 # Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
 # any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
 
@@ -109,6 +111,18 @@ jobs:
           echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$RV" >> "$GITHUB_ENV"
           echo "runtime $RV"
 
+      - id: google
+        name: Decode google-services.json (Android push)
+        # Changes the app config, not the OTA runtime: tools/ota/ota.mjs computes the runtime without it.
+        env:
+          SACHERD_GOOGLE_SERVICES_JSON_B64: ${{ secrets.SACHERD_GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -z "$SACHERD_GOOGLE_SERVICES_JSON_B64" ]; then echo "::error::secret SACHERD_GOOGLE_SERVICES_JSON_B64 is not set: a release APK must have push"; exit 1; fi
+          umask 077
+          printf '%s' "$SACHERD_GOOGLE_SERVICES_JSON_B64" | base64 -d > "$RUNNER_TEMP/google-services.json"
+          node -e 'const j=require(process.argv[1]); if(!j.project_info||!j.client) throw new Error("not a google-services.json")' "$RUNNER_TEMP/google-services.json"
+          echo "SACHERD_GOOGLE_SERVICES_JSON=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
+
       - id: keystore
         name: Decode the release keystore
         env:
@@ -148,7 +162,7 @@ jobs:
       - name: Clean up
         if: always()
         continue-on-error: true
-        run: rm -f "$RUNNER_TEMP/sacherd-release.jks"
+        run: rm -f "$RUNNER_TEMP/sacherd-release.jks" "$RUNNER_TEMP/google-services.json"
 
       - name: Notify result
         if: always()
@@ -173,6 +187,7 @@ jobs:
           Set up Bun=${{ steps.bun.outcome }}
           npm ci=${{ steps.deps.outcome }}
           OTA runtime version=${{ steps.runtime.outcome }}
+          Decode google-services.json=${{ steps.google.outcome }}
           Decode the release keystore=${{ steps.keystore.outcome }}
           Build the signed APK=${{ steps.build.outcome }}
           GitHub Release=${{ steps.release.outcome }}

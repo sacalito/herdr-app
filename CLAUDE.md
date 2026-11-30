@@ -26,6 +26,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   registered native build. Otherwise it prints "native change: needs a TestFlight/APK build" and ships nothing.
   `testflight.yml` / `android-release.yml` pin the runtime into the binary (`EXPO_UPDATES_FINGERPRINT_OVERRIDE`,
   also `tools/android/release.sh`) and register it after the upload. Actions secret: `OTA_PUBLISH_TOKEN`.
+  The runtime is always computed by `tools/ota/ota.mjs runtime` WITHOUT `SACHERD_GOOGLE_SERVICES_JSON` (Android
+  push config: changes the raw fingerprint, never the JS), so an APK built with push and `ota.yml` (no secret) agree.
 - **Code signing**: every manifest is signed (RSA-SHA256, keyid `main`); the app only runs updates that verify
   against `certs/certificate.pem` (public, valid to 2036-11-30). The private key is a Worker secret, never here.
   New cert = new runtime = native build.
