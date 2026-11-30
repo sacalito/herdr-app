@@ -35,7 +35,8 @@ export type ProfileSecrets = {
   cfClientSecret?: string;
 };
 
-export const DEFAULT_COMMAND = "hc connect";
+/** herdr-web's Docker container (the usual hub); a plain host with hc installed uses "hc connect" */
+export const DEFAULT_COMMAND = "docker exec -i herdr-web herdr-core connect";
 
 // ---------------------------------------------------------------------------------------------
 // Transport: a byte pipe to `hc connect` on the host. Native module modules/sacherd-ssh makes one.
