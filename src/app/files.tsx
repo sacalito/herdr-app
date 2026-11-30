@@ -2,7 +2,7 @@
 // (share sheet), download a folder as a zip, upload into the folder shown, delete (asks first),
 // put a path into the pane's message or terminal.
 import { router, useLocalSearchParams } from "expo-router";
-import { CornerUpLeft, Download, File as FileIcon, FileArchive, FileCode2, FileImage, FileText, FileVideo, Folder, FolderArchive, Image as ImageIcon, LocateFixed, MessageSquareText, Music, Paperclip, RefreshCw, SquareTerminal, Trash2, Upload, type LucideIcon } from "lucide-react-native";
+import { CornerUpLeft, Download, File as FileIcon, FileArchive, FileCode2, FileImage, FileText, FileVideo, Folder, FolderArchive, FolderInput, Image as ImageIcon, LocateFixed, MessageSquareText, Music, Paperclip, RefreshCw, Share2, SquareTerminal, Trash2, Upload, type LucideIcon } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
@@ -11,7 +11,7 @@ import type { FileEntry } from "../core/contract";
 import { Spinner } from "../ui/bits";
 import { pickFiles, pickPhotos, type Picked } from "../ui/chat/attach";
 import { insertIntoDraft, queueTerminalInsert } from "../ui/drafts";
-import { AUDIO, IMAGE, PDF, VIDEO, fetchFile, shareFile, toCache } from "../ui/files/io";
+import { AUDIO, IMAGE, PDF, VIDEO, fetchFile, saveToFolder, savedFolderName, shareFile, toCache } from "../ui/files/io";
 import { baseName, clock, fileSize, parentPath, quote } from "../ui/format";
 import * as haptics from "../ui/haptics";
 import { Center, Header, IconButton, Screen, Tap } from "../ui/kit";
@@ -91,25 +91,35 @@ export default function Files() {
     setTimeout(() => setJob(null), 6000);
   };
 
-  const download = async (e: FileEntry) => {
+  type How = "save" | "choose" | "share";
+  /** share = the share sheet; save = into the remembered folder (asks the first time); choose = pick a folder */
+  const deliver = async (name: string, bytes: Uint8Array, how: How) => {
+    setJob(null);
+    if (how === "share") return shareFile(name, toCache(name, bytes));
+    const done = await saveToFolder(name, bytes, how === "choose");
+    if (done) {
+      haptics.success();
+      toast(done, "ok");
+    }
+  };
+
+  const download = async (e: FileEntry, how: How) => {
     setJob({ label: `Getting ${e.name}`, pct: 0 });
     try {
       const bytes = await fetchFile(session, machine, e.path, (p) => setJob({ label: `Getting ${e.name}`, pct: p }), e.size);
-      setJob(null);
-      await shareFile(e.name, toCache(e.name, bytes));
+      await deliver(e.name, bytes, how);
     } catch (err) {
       fail(e.name, err);
     }
   };
 
-  const downloadZip = async (e: FileEntry) => {
+  const downloadZip = async (e: FileEntry, how: How) => {
     const name = `${e.name}.zip`;
     setJob({ label: `Zipping ${e.name} on ${machine ?? "the host"}`, pct: null });
     try {
       const zip = await session.zip(machine, e.path);
       const bytes = await fetchFile(session, machine, zip, (p) => setJob({ label: `Getting ${name}`, pct: p }));
-      setJob(null);
-      await shareFile(name, toCache(name, bytes));
+      await deliver(name, bytes, how);
     } catch (err) {
       fail(name, err);
     }
@@ -151,12 +161,21 @@ export default function Files() {
     router.dismissTo({ pathname: "/pane", params: { address, view: where } });
   };
 
+  const saveActions = (what: string, run: (how: How) => void) => {
+    const folder = savedFolderName();
+    return [
+      { label: folder ? `Save ${what}to ${folder}` : `Save ${what}to a folder`, icon: what ? FolderArchive : Download, onPress: () => run("save") },
+      ...(folder ? [{ label: "Choose another folder", icon: FolderInput, onPress: () => run("choose") }] : []),
+      { label: `Share ${what.trim() || "it"}`, icon: Share2, onPress: () => run("share") },
+    ];
+  };
+
   const menu = (e: FileEntry) =>
     sheet({
       title: e.name,
       message: e.dir ? e.path : `${fileSize(e.size)} · ${e.path}`,
       actions: [
-        e.dir ? { label: "Download as zip", icon: FolderArchive, onPress: () => void downloadZip(e) } : { label: "Download", icon: Download, onPress: () => void download(e) },
+        ...saveActions(e.dir ? "as zip " : "", (how) => void (e.dir ? downloadZip(e, how) : download(e, how))),
         ...(params.address
           ? [
               ...(agent ? [{ label: "Put its path in the message", icon: MessageSquareText, onPress: () => insert(e, "chat") }] : []),

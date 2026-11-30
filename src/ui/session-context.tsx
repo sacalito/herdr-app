@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { HerdrSession, Profile, SessionState, World } from "../core/contract";
 import { setPrefs } from "./prefs";
 import { loadSecrets, profileById, saveProfile } from "./profiles";
+import { ProtectedReadError } from "./storage";
 import { openSession } from "./wiring";
 
 type Ctx = {
@@ -14,35 +15,51 @@ type Ctx = {
   /** closes and opens the same profile again (pull to refresh, Retry) */
   reconnect(): Promise<void>;
   close(): void;
+  /** the profile that could not be opened because its key stayed locked or is gone, and why */
+  locked: { profile: Profile; kind: "cancelled" | "invalidated" | "failed"; message: string } | null;
 };
 
 const SessionContext = createContext<Ctx | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [current, setCurrent] = useState<{ session: HerdrSession; profile: Profile } | null>(null);
+  const [locked, setLocked] = useState<Ctx["locked"]>(null);
   const ref = useRef(current);
+  const lockedRef = useRef(locked);
   useEffect(() => {
     ref.current = current;
-  }, [current]);
+    lockedRef.current = locked;
+  }, [current, locked]);
 
   const open = useCallback(async (profile: Profile) => {
     ref.current?.session.close();
-    const secrets = await loadSecrets(profile.id);
+    setPrefs({ lastProfile: profile.id });
+    let secrets;
+    try {
+      // asks Face ID / fingerprint: every connect does
+      secrets = await loadSecrets(profile.id);
+    } catch (e) {
+      setCurrent(null);
+      setLocked({ profile, kind: e instanceof ProtectedReadError ? e.kind : "failed", message: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    setLocked(null);
     const session = openSession(profile, secrets);
     // development only: reach the session from the debugger (the preview screenshots use it)
     if (__DEV__) (globalThis as { __sacherdSession?: HerdrSession }).__sacherdSession = session;
     setCurrent({ session, profile });
-    setPrefs({ lastProfile: profile.id });
   }, []);
 
   const close = useCallback(() => {
     ref.current?.session.close();
     setCurrent(null);
+    setLocked(null);
     setPrefs({ lastProfile: null });
   }, []);
 
   const reconnect = useCallback(async () => {
-    if (ref.current) await open(ref.current.profile);
+    const profile = ref.current?.profile ?? lockedRef.current?.profile;
+    if (profile) await open(profile);
   }, [open]);
 
   useEffect(() => () => ref.current?.session.close(), []);
@@ -60,8 +77,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [current]);
 
   const value = useMemo<Ctx>(
-    () => ({ session: current?.session ?? null, profile: current?.profile ?? null, open, reconnect, close }),
-    [current, open, reconnect, close],
+    () => ({ session: current?.session ?? null, profile: current?.profile ?? null, open, reconnect, close, locked }),
+    [current, open, reconnect, close, locked],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

@@ -1,7 +1,7 @@
 // Home: herdr-web's sidebar, made for a phone. Agents first, by priority (Needs you, Working, Done, Idle),
 // then Spaces grouped by machine. A banner says what the connection is doing.
 import { Redirect, router } from "expo-router";
-import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
+import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, KeyRound, Lock, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshControl, StyleSheet, Text, View } from "react-native";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
@@ -61,12 +61,16 @@ const useStyles = themed((t) => ({
   spaceGit: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13, flexShrink: 1 },
   tabsCount: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
   emptySpaces: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13.5, paddingHorizontal: 14, paddingVertical: 16 },
+  lockWrap: { flex: 1, paddingHorizontal: 28 },
+  lockIcon: { width: 76, height: 76, borderRadius: 24, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, alignItems: "center", justifyContent: "center", marginBottom: 6 },
+  lockTitle: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 22, letterSpacing: -0.3, textAlign: "center" },
+  lockText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 22, textAlign: "center", maxWidth: 420 },
   empty: { color: t.colors.dim, fontFamily: font.regular, fontSize: 14.5, lineHeight: 21, paddingHorizontal: GUTTER + 4, marginTop: 18 },
 }));
 
 export default function Home() {
   const session = useSession();
-  const { open } = useSessionControl();
+  const { open, locked } = useSessionControl();
   // No session yet: open the profile used last, else the welcome screen
   const [last] = useState(() => {
     const id = prefs().lastProfile;
@@ -77,6 +81,7 @@ export default function Home() {
     if (!session && last && !checked) open(last).finally(() => setChecked(true));
   }, [session, last, checked, open]);
 
+  if (!session && locked) return <KeyLocked />;
   if (!session) return checked ? <Redirect href="/welcome" /> : <Screen><View /></Screen>;
   return <HomeBody session={session} />;
 }
@@ -197,6 +202,44 @@ function HomeBody({ session }: { session: HerdrSession }) {
           </Animated.View>
         </Center>
       </Animated.ScrollView>
+    </Screen>
+  );
+}
+
+/** The host could not be opened because its key stayed locked, or cannot be read any more. */
+function KeyLocked() {
+  const s = useStyles();
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const { locked, reconnect } = useSessionControl();
+  const [busy, setBusy] = useState(false);
+  if (!locked) return null;
+  const { profile, kind, message } = locked;
+  const retry = async () => {
+    setBusy(true);
+    await reconnect();
+    setBusy(false);
+  };
+  const gone = kind === "invalidated";
+  return (
+    <Screen>
+      <View style={[s.lockWrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 20 }]}>
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12 }}>
+          <View style={[s.lockIcon, gone && { backgroundColor: alpha(t.colors.blocked, 0.12), borderColor: alpha(t.colors.blocked, 0.35) }]}>
+            {gone ? <KeyRound size={30} color={t.colors.blocked} /> : <Lock size={30} color={t.colors.muted} />}
+          </View>
+          <Text style={s.lockTitle}>{gone ? "Import the key again" : kind === "cancelled" ? `${profile.name} is locked` : "Could not read the key"}</Text>
+          <Text style={s.lockText}>
+            {message}
+            {gone ? "\n\nNothing changed on the host. Open this host's key screen and paste, pick or generate a key again." : kind === "cancelled" ? "\n\nNot connected. Each connect asks, so the key is never read without you." : ""}
+          </Text>
+        </View>
+        <Center style={{ gap: 10, maxWidth: 460 }}>
+          {gone ? <Button label="Open the key screen" icon={KeyRound} onPress={() => router.push({ pathname: "/profile", params: { id: profile.id } })} /> : <Button label={kind === "cancelled" ? "Unlock and connect" : "Retry"} onPress={retry} busy={busy} />}
+          {gone && <Button label="Retry" kind="ghost" onPress={retry} busy={busy} />}
+          <Button label="Other hosts" kind="plain" onPress={() => router.push("/hosts")} />
+        </Center>
+      </View>
     </Screen>
   );
 }

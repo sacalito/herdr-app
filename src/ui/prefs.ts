@@ -5,7 +5,7 @@ import { getJson, setJson } from "./storage";
 export type Prefs = {
   /** a theme name from themes.json, or "system" (graphite dark / paper light, like the Herdr app) */
   theme: string;
-  /** ask for Face ID / fingerprint when the app opens */
+  /** also ask for Face ID / fingerprint when the app opens (each connect asks for the key anyway) */
   lock: boolean;
   /** play the Needs you / Done sounds while the app is open */
   sound: boolean;
@@ -14,12 +14,14 @@ export type Prefs = {
   termFontSize: number;
   /** remote machine names in the order shown, per profile id */
   machineOrder: Record<string, string[]>;
+  /** Android: the folder picked for "Save to folder" (a Storage Access Framework uri), remembered */
+  saveDir: string | null;
   /** the profile opened last */
   lastProfile: string | null;
 };
 
 const KEY = "sacherd.prefs";
-const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: true, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, lastProfile: null };
+const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, lastProfile: null };
 
 let current: Prefs = DEFAULTS;
 let loaded = false;

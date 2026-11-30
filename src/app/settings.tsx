@@ -173,8 +173,8 @@ export default function Settings() {
           <Card>
             <Row
               icon={Fingerprint}
-              title={Platform.OS === "ios" ? "Lock with Face ID" : "Lock with fingerprint"}
-              subtitle={lockable ? "Asked when the app opens. Your keys stay in the phone's secure storage either way." : "Set up Face ID or a fingerprint on this phone to use the lock."}
+              title={Platform.OS === "ios" ? "Lock the app with Face ID" : "Lock the app with fingerprint"}
+              subtitle={lockable ? "Also asked when the app opens. Every connect already asks before your key is read, with this on or off." : "Set up Face ID or a fingerprint on this phone to use the lock."}
               toggle={lockable && p.lock}
               onToggle={lockable ? toggleLock : undefined}
             />

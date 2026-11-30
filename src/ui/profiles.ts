@@ -2,7 +2,8 @@
 // Keychain / Keystore items; the secrets are only read when a session opens.
 import { useSyncExternalStore } from "react";
 import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
-import { getJson, removeItem, setJson } from "./storage";
+import { publicKeyOf } from "./keygen";
+import { ProtectedReadError, getJson, getProtected, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
 
 const LIST_KEY = "sacherd.profiles";
 const secretKey = (id: string) => `sacherd.secrets.${id}`;
@@ -51,23 +52,45 @@ export function blankProfile(): Profile {
   return { id: newProfileId(), name: "", host: "", port: 22, user: "", command: DEFAULT_COMMAND, transport: "ssh" };
 }
 
+/** What is known about a profile's saved key without unlocking it. */
+export type KeyMeta = { protection: Protection; /** "ssh-ed25519 AAAA... sacherd", when it could be worked out */ publicKey: string | null };
+const metaKey = (id: string) => `sacherd.keymeta.${id}`;
+export const keyMeta = (id: string) => getJson<KeyMeta | null>(metaKey(id), null);
+
+const unlockPrompt = (profile: Profile | undefined) => `Unlock your key for ${profile?.name || profile?.host || "this host"}`;
+
 /** Adds or replaces a profile; secrets are replaced only when given. */
 export async function saveProfile(profile: Profile, secrets?: ProfileSecrets): Promise<void> {
   const at = list.findIndex((p) => p.id === profile.id);
   list = at < 0 ? [...list, profile] : list.map((p) => (p.id === profile.id ? profile : p));
   await setJson(LIST_KEY, list);
-  if (secrets) await setJson(secretKey(profile.id), secrets);
+  if (secrets) {
+    const protection = await setProtected(secretKey(profile.id), JSON.stringify(secrets), unlockPrompt(profile));
+    await setJson(metaKey(profile.id), { protection, publicKey: publicKeyOf(secrets.privateKey, "sacherd") } satisfies KeyMeta);
+  }
   changed();
 }
 
 export async function deleteProfile(id: string): Promise<void> {
   list = list.filter((p) => p.id !== id);
   await setJson(LIST_KEY, list);
-  await removeItem(secretKey(id));
+  await removeProtected(secretKey(id));
+  await removeItem(metaKey(id));
   changed();
 }
 
+/**
+ * A profile's secrets. Asks Face ID / fingerprint (or the device passcode) EVERY time: each connect does.
+ * Throws ProtectedReadError: "cancelled" (try again), "invalidated" (biometrics changed: import the key again).
+ */
 export async function loadSecrets(id: string): Promise<ProfileSecrets> {
   if (id === DEMO_PROFILE.id) return { privateKey: "" };
-  return getJson<ProfileSecrets>(secretKey(id), { privateKey: "" });
+  const meta = await keyMeta(id);
+  if (!meta) throw new ProtectedReadError("invalidated", "No key is saved for this host.");
+  const raw = await getProtected(secretKey(id), meta.protection, unlockPrompt(profileById(id)));
+  try {
+    return JSON.parse(raw) as ProfileSecrets;
+  } catch {
+    throw new ProtectedReadError("invalidated", "The saved key could not be read.");
+  }
 }

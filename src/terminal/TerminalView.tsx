@@ -3,7 +3,7 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { ArrowDown, History } from "lucide-react-native";
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import { ActivityIndicator, AppState, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View, type HostInstance, type KeyboardEvent, type StyleProp, type ViewStyle } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { base64Decode, base64Encode, concat } from "../core/bytes";
@@ -167,10 +167,15 @@ export function TerminalView({
   const keepPlace = useRef(false);
   const focusedRef = useRef(false);
   const activeRef = useRef(active);
-  activeRef.current = active;
   const fontRef = useRef(fontSize);
   const fontCb = useRef(onFontSizeChange);
-  fontCb.current = onFontSizeChange;
+  // kept current for the callbacks below (set after render, before any other effect here runs)
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    fontCb.current = onFontSizeChange;
+  });
+  /** the terminal whose history is loaded to the last step: no "Load more history" for it */
+  const [maxed, setMaxed] = useState<{ session: HerdrSession; address: string } | null>(null);
 
   /** bumped to load a fresh WebView after its process died */
   const [page, setPage] = useState(0);
@@ -447,22 +452,23 @@ export function TerminalView({
     const last = HISTORY_STEPS.length - 1;
     if (step.current >= last) return `All ${HISTORY_STEPS[last].toLocaleString()} lines already loaded`;
     step.current++;
+    if (step.current >= last) setMaxed({ session, address });
     keepPlace.current = true;
     setAgain((n) => n + 1);
     return `Loading ${HISTORY_STEPS[step.current]!.toLocaleString()} lines of history`;
-  }, []);
+  }, [session, address]);
 
   useImperativeHandle(ref, () => ({ insertText: (t) => void insertText(t), insertPath, loadMoreHistory, focus, blur, scrollToBottom: () => send({ t: "bottom" }) }), [insertText, insertPath, loadMoreHistory, focus, blur, send]);
 
   // the page starts with the font size and theme it is first given; later changes go through the bridge
-  const initScript = useRef(`window.__sacherdInit=${JSON.stringify({ fontSize, theme })};true;`).current;
+  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme })};true;`);
   const reload = useCallback(() => {
     setReady(false);
     size.current = null;
     setPage((n) => n + 1);
   }, []);
 
-  const moreLeft = step.current < HISTORY_STEPS.length - 1;
+  const moreLeft = !(maxed && maxed.session === session && maxed.address === address);
   return (
     <View ref={box} style={[styles.box, { backgroundColor: c.background, paddingBottom: overlap || bottomInset }, style]}>
       <View style={styles.term}>
@@ -500,7 +506,7 @@ export function TerminalView({
           webviewDebuggingEnabled={__DEV__}
         />
 
-        {scroll.top && moreLeft && status.kind === "live" && stream.current ? (
+        {scroll.top && moreLeft && status.kind === "live" ? (
           <Pressable
             style={[styles.pill, styles.top, { backgroundColor: c.popover, borderColor: c.border }]}
             onPress={() => {

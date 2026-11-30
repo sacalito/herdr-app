@@ -5,7 +5,7 @@ import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { Download, Eye, File as FileIcon, MessageSquareText, Pause, Play } from "lucide-react-native";
+import { Download, Eye, File as FileIcon, FolderInput, MessageSquareText, Pause, Play, Share2 } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,11 +13,11 @@ import { WebView } from "react-native-webview";
 import { Spinner } from "../ui/bits";
 import { CodeBlock, Markdown } from "../ui/chat/Markdown";
 import { insertIntoDraft } from "../ui/drafts";
-import { asText, fetchFile, kindOf, shareFile, toCache, type FileKind } from "../ui/files/io";
+import { asText, fetchFile, kindOf, saveToFolder, savedFolderName, shareFile, toCache, type FileKind } from "../ui/files/io";
 import { baseName, fileSize, quote } from "../ui/format";
 import * as haptics from "../ui/haptics";
 import { Button, Header, IconButton, Screen, Tap } from "../ui/kit";
-import { toast } from "../ui/overlay";
+import { sheet, toast } from "../ui/overlay";
 import { useSession, useWorld } from "../ui/session-context";
 import { font, themed, useTheme } from "../ui/theme";
 
@@ -79,6 +79,8 @@ export default function FileScreen() {
   const [uri, setUri] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [getting, setGetting] = useState(false);
   const isAgent = world.agents.some((a) => a.address === params.address);
 
   useEffect(() => {
@@ -89,6 +91,7 @@ export default function FileScreen() {
     fetchFile(session, machine, path, (p) => !stop && setProgress(p), size || undefined)
       .then((bytes) => {
         if (stop) return;
+        setBytes(bytes);
         if (kindOf(name, size) === "text") {
           const body = asText(bytes);
           if (body === null) setKind("other");
@@ -104,22 +107,41 @@ export default function FileScreen() {
 
   if (!session) return null;
 
-  const download = async () => {
+  const deliver = async (how: "save" | "choose" | "share") => {
     try {
       haptics.bump();
-      let u = uri;
-      if (!u) {
-        const bytes = await fetchFile(session, machine, path, setProgress, size || undefined);
-        u = toCache(name, bytes);
-        setUri(u);
+      let data = bytes;
+      if (!data) {
+        setGetting(true);
+        data = await fetchFile(session, machine, path, setProgress, size || undefined);
+        setBytes(data);
+        setGetting(false);
       }
-      await shareFile(name, u);
+      if (how === "share") return await shareFile(name, uri ?? toCache(name, data));
+      const done = await saveToFolder(name, data, how === "choose");
+      if (done) {
+        haptics.success();
+        toast(done, "ok");
+      }
     } catch (e) {
+      setGetting(false);
       toast(`Download: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+  const download = () => {
+    const folder = savedFolderName();
+    sheet({
+      title: name,
+      message: fileSize(size),
+      actions: [
+        { label: folder ? `Save to ${folder}` : "Save to a folder", icon: Download, onPress: () => void deliver("save") },
+        ...(folder ? [{ label: "Choose another folder", icon: FolderInput, onPress: () => void deliver("choose") }] : []),
+        { label: "Share", icon: Share2, onPress: () => void deliver("share") },
+      ],
+    });
+  };
 
-  const preview = () => uri && new File(uri).preview().catch(() => download());
+  const preview = () => uri && new File(uri).preview().catch(() => deliver("share"));
 
   let body = null;
   if (error) body = <View style={s.center}><Text style={s.error}>{error}</Text></View>;
@@ -130,7 +152,7 @@ export default function FileScreen() {
         <Text style={s.name}>{name}</Text>
         <Text style={s.meta}>{fileSize(size)} · No preview for this kind of file</Text>
         <Button label="Download" icon={Download} onPress={download} style={{ marginTop: 10, alignSelf: "stretch" }} />
-        {progress > 0 && progress < 1 && <Text style={s.pct}>{Math.round(progress * 100)}%</Text>}
+        {getting && <Text style={s.pct}>{Math.round(progress * 100)}% of {fileSize(size)}</Text>}
       </View>
     );
   else if (!uri)

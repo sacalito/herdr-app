@@ -1,9 +1,10 @@
 // Moving file bytes between a machine and the phone: read in pieces with progress, keep a copy in the
 // app's cache, hand it to the share sheet (iOS: Save to Files, AirDrop...; Android: any app that takes it).
-import { File, Paths } from "expo-file-system";
+import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { Platform } from "react-native";
 import type { HerdrSession } from "../../core/contract";
+import { prefs, setPrefs } from "../prefs";
 
 const PIECE = 512 * 1024;
 
@@ -79,4 +80,76 @@ export function asText(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// "Save to folder": straight into a folder the user picks, no share sheet.
+// Android: the Storage Access Framework. The folder is picked once and remembered (prefs.saveDir);
+// "Choose another folder" picks again. iOS: the Files folder picker each time (its access to a picked folder
+// does not outlive the app run, so there is nothing to remember).
+
+/** The remembered folder's name, for menus ("Save to Download"). null = none yet (or not Android). */
+export function savedFolderName(): string | null {
+  const uri = Platform.OS === "android" ? prefs().saveDir : null;
+  return uri ? folderName(uri) : null;
+}
+
+function folderName(uri: string): string {
+  const last = decodeURIComponent(uri.replace(/\/+$/, "")).split(/[/:]/).filter(Boolean).pop();
+  return last || "the folder";
+}
+
+const cancelled = (e: unknown) => /cancel|dismiss|no directory|not selected/i.test(e instanceof Error ? e.message : String(e));
+
+function writeInto(dir: Directory, name: string, bytes: Uint8Array) {
+  const dot = name.lastIndexOf(".");
+  let lastError: unknown;
+  // never overwrite: a taken name gets -2, -3... (Android renames by itself; iOS refuses)
+  for (let i = 1; i <= 20; i++) {
+    const candidate = i === 1 ? name : dot > 0 ? `${name.slice(0, dot)}-${i}${name.slice(dot)}` : `${name}-${i}`;
+    try {
+      const file = dir.createFile(candidate, mimeOf(name));
+      file.write(bytes);
+      return file.name || candidate;
+    } catch (e) {
+      lastError = e;
+      if (!/exist/i.test(e instanceof Error ? e.message : String(e))) break;
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Writes the file into a folder on the phone. Resolves "Saved to <folder>" text, or null when the user backed
+ * out of the folder picker. choose = pick a folder even when one is remembered.
+ */
+export async function saveToFolder(name: string, bytes: Uint8Array, choose = false): Promise<string | null> {
+  if (Platform.OS === "web") {
+    await shareFile(name, toCache(name, bytes));
+    return "Downloaded";
+  }
+  const pick = async (): Promise<Directory | null> => {
+    try {
+      const dir = await Directory.pickDirectoryAsync(Platform.OS === "android" ? prefs().saveDir ?? undefined : undefined);
+      if (Platform.OS === "android") setPrefs({ saveDir: dir.uri });
+      return dir;
+    } catch (e) {
+      if (cancelled(e)) return null;
+      throw e;
+    }
+  };
+  const remembered = Platform.OS === "android" && !choose ? prefs().saveDir : null;
+  if (remembered) {
+    try {
+      const saved = writeInto(new Directory(remembered), name, bytes);
+      return `Saved ${saved} to ${folderName(remembered)}`;
+    } catch {
+      // the folder is gone or its permission was taken back: ask again
+      setPrefs({ saveDir: null });
+    }
+  }
+  const dir = await pick();
+  if (!dir) return null;
+  const saved = writeInto(dir, name, bytes);
+  return `Saved ${saved} to ${folderName(dir.uri)}`;
 }

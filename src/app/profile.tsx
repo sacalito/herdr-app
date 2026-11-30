@@ -16,7 +16,8 @@ import { authorizedKeysLine, generateKey, looksLikePrivateKey, publicKeyOf } fro
 import { Button, Center, Field, Header, Hint, IconButton, Screen, Segmented } from "../ui/kit";
 import { CopyBox } from "../ui/copy-box";
 import { toast } from "../ui/overlay";
-import { blankProfile, loadSecrets, profileById, saveProfile } from "../ui/profiles";
+import { blankProfile, keyMeta, loadSecrets, profileById, saveProfile, type KeyMeta } from "../ui/profiles";
+import { ProtectedReadError, bestProtection, type Protection } from "../ui/storage";
 import { useSessionControl } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
 
@@ -38,12 +39,18 @@ export default function ProfileForm() {
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const existing = useMemo(() => (id ? profileById(id) : undefined), [id]);
-  const { open, profile: active } = useSessionControl();
+  const { open, profile: active, locked } = useSessionControl();
+  // sent here because this host's key can no longer be read: straight to a new key
+  const keyGone = !!existing && locked?.profile.id === existing.id && locked.kind === "invalidated";
 
   const [p, setP] = useState<Profile>(() => existing ?? blankProfile());
   const [port, setPort] = useState(String(p.port));
   const [keyMode, setKeyMode] = useState<KeyMode>("generate");
-  const [replaceKey, setReplaceKey] = useState(!existing);
+  const [replaceKey, setReplaceKey] = useState(!existing || keyGone);
+  // editing a host whose key is gone (biometrics changed): straight to a new key
+  useEffect(() => {
+    if (existing) keyMeta(existing.id).then((m) => !m && setReplaceKey(true));
+  }, [existing]);
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [publicKey, setPublicKey] = useState("");
@@ -52,10 +59,16 @@ export default function ProfileForm() {
   const [cfSecret, setCfSecret] = useState("");
   const [busy, setBusy] = useState(false);
   // the public half of the key already saved for this host (to copy or share again later)
-  const [savedPublic, setSavedPublic] = useState<string | null>(null);
+  // (kept beside the key when it was saved, so showing it never asks to unlock the key)
+  const [saved, setSaved] = useState<KeyMeta | null>(null);
   useEffect(() => {
-    if (existing) loadSecrets(existing.id).then((sec) => setSavedPublic(publicKeyOf(sec.privateKey, "sacherd")));
+    if (existing) keyMeta(existing.id).then(setSaved);
   }, [existing]);
+  const savedPublic = saved?.publicKey ?? null;
+  const [guard, setGuard] = useState<Protection | null>(null);
+  useEffect(() => {
+    bestProtection().then(setGuard);
+  }, []);
   // the public half of what was pasted or picked
   const importedPublic = useMemo(() => (keyMode !== "generate" && looksLikePrivateKey(privateKey) ? publicKeyOf(privateKey, "sacherd") : null), [keyMode, privateKey]);
 
@@ -104,7 +117,21 @@ export default function ProfileForm() {
       const profile: Profile = { ...p, name: p.name.trim() || p.host.trim(), host: p.host.trim(), user: p.user.trim(), port: Number(port), command, cfHostname: p.transport === "cloudflare" ? p.cfHostname?.trim() : undefined };
       let secrets: ProfileSecrets | undefined;
       if (replaceKey || cfId || cfSecret) {
-        const old: ProfileSecrets = existing ? await loadSecrets(p.id) : { privateKey: "" };
+        // the saved secrets are only unlocked when part of them is being kept
+        const keepsOld = existing && saved && (!replaceKey || (p.transport === "cloudflare" && (!cfId.trim() || !cfSecret.trim())));
+        let old: ProfileSecrets = { privateKey: "" };
+        if (keepsOld) {
+          try {
+            old = await loadSecrets(p.id);
+          } catch (e) {
+            if (e instanceof ProtectedReadError && e.kind === "invalidated") {
+              setSaved(null);
+              setReplaceKey(true);
+              return toast(`${e.message} Add the key${p.transport === "cloudflare" ? " and the Cloudflare token" : ""} again.`);
+            }
+            return toast(e instanceof Error ? e.message : String(e));
+          }
+        }
         secrets = {
           ...old,
           ...(replaceKey ? { privateKey, passphrase: passphrase || undefined } : null),
@@ -114,7 +141,7 @@ export default function ProfileForm() {
       }
       await saveProfile(profile, secrets);
       haptics.success();
-      if (!existing || active?.id === profile.id) {
+      if (!existing || active?.id === profile.id || locked?.profile.id === profile.id) {
         await open(profile);
         router.dismissTo("/");
       } else router.back();
@@ -175,7 +202,7 @@ export default function ProfileForm() {
               <>
                 <View style={s.saved}>
                   <ShieldCheck size={20} color={t.colors.ansi2} />
-                  <Text style={s.savedText}>A key is saved for this host</Text>
+                  <Text style={s.savedText}>{saved ? `A key is saved for this host${saved.protection === "biometric" ? ", behind Face ID or your fingerprint" : saved.protection === "passcode" ? ", behind the phone's passcode" : ""}` : "No key is saved for this host yet"}</Text>
                 </View>
                 {savedPublic && (
                   <>
@@ -246,6 +273,15 @@ export default function ProfileForm() {
                   </Animated.View>
                 )}
               </>
+            )}
+            {guard && (
+              <Hint style={{ marginTop: 14 }}>
+                {guard === "biometric"
+                  ? "Every connect asks Face ID or your fingerprint to read this key. If the phone's Face ID or fingerprints change, the key can no longer be read and must be imported again."
+                  : guard === "passcode"
+                    ? "This phone has no Face ID or fingerprint set up, so every connect asks for the phone's passcode instead."
+                    : "This phone has no screen lock, so nothing can be asked before the key is read. Set a passcode and Face ID or a fingerprint, then save the key again."}
+              </Hint>
             )}
           </Animated.View>
         </Center>
