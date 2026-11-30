@@ -1,11 +1,11 @@
 // Home: herdr-web's sidebar, made for a phone. Agents first, by priority (Needs you, Working, Done, Idle),
 // then Spaces grouped by machine. A banner says what the connection is doing.
 import { Redirect, router } from "expo-router";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, KeyRound, Lock, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsUpDown, FolderOpen, GitBranch, GripVertical, KeyRound, Lock, MailWarning, Pencil, Plus, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshControl, StyleSheet, Text, View } from "react-native";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
-import Animated, { Extrapolation, FadeIn, FadeInDown, FadeOut, LinearTransition, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, { Extrapolation, FadeIn, FadeInDown, FadeOut, LinearTransition, interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Agent, HerdrSession, Machine, MachineLoad, SessionState, Space, Status, World } from "../core/contract";
 import { ProgramTile, SpaceAvatar, Spinner, STATUS_LABEL, StatusDot, StatusMark, statusColor } from "../ui/bits";
@@ -17,10 +17,13 @@ import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../ui
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
 import { prefs, setPrefs, usePrefs } from "../ui/prefs";
 import { DEMO_PROFILE, profileById } from "../ui/profiles";
+import { ReorderList, type ReorderScroll } from "../ui/reorder";
 import { useSession, useSessionControl, useSessionState, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
 import { realSessionsWired } from "../ui/wiring";
 
+/** height of a space row (the reorder list needs one fixed height) */
+const SPACE_ROW = 58;
 const RANK: Record<Status, number> = { blocked: 3, working: 2, done: 1, idle: 0 };
 const SECTIONS: Status[] = ["blocked", "working", "done", "idle"];
 
@@ -61,7 +64,10 @@ const useStyles = themed((t) => ({
   machine: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: GUTTER + 4, paddingRight: 8, paddingTop: 16, paddingBottom: 5, minHeight: 50 },
   machineName: { color: t.colors.muted, fontFamily: font.semibold, fontSize: 13.5 },
   load: { color: t.colors.dim, fontFamily: font.mono, fontSize: 11 },
-  space: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, height: 58 },
+  space: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, height: SPACE_ROW },
+  spacesHead: { flexDirection: "row", alignItems: "flex-end", marginTop: 26, paddingRight: GUTTER + 2 },
+  reorderBtn: { height: 30, justifyContent: "center", paddingHorizontal: 4 },
+  reorderText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14.5 },
   spaceName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16 },
   spaceGit: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13, flexShrink: 1 },
   tabsCount: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
@@ -102,6 +108,10 @@ function HomeBody({ session }: { session: HerdrSession }) {
   const now = useNow();
   const [refreshing, setRefreshing] = useState(false);
 
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  // "Reorder": the spaces get drag handles; the page does not scroll while one is being dragged
+  const [reordering, setReordering] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const y = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
     y.value = e.contentOffset.y;
@@ -151,6 +161,8 @@ function HomeBody({ session }: { session: HerdrSession }) {
       </View>
 
       <Animated.ScrollView
+        ref={scrollRef}
+        scrollEnabled={!dragging}
         onScroll={onScroll}
         scrollEventThrottle={16}
         contentContainerStyle={{ paddingTop: barHeight + 6, paddingBottom: insets.bottom + 40 }}
@@ -177,9 +189,16 @@ function HomeBody({ session }: { session: HerdrSession }) {
           )}
 
           <Animated.View layout={LinearTransition.duration(220)}>
-            <Text style={[s.heading, { marginTop: 26 }]}>Spaces</Text>
+            <View style={s.spacesHead}>
+              <Text style={[s.heading, { marginTop: 0, flex: 1 }]}>Spaces</Text>
+              {(reordering || world.spaces.length > 1) && (
+                <Tap style={s.reorderBtn} onPress={() => (haptics.select(), setReordering((r) => !r))} hitSlop={8} accessibilityRole="button">
+                  <Text style={[s.reorderText, reordering && { color: t.colors.accent, fontFamily: font.semibold }]}>{reordering ? "Done" : "Reorder"}</Text>
+                </Tap>
+              )}
+            </View>
             {machines.map((m) => (
-              <MachineBlock key={m.name ?? ""} machine={m} world={world} session={session} profileId={profile?.id ?? ""} remoteCount={machines.filter((x) => x.name).length} />
+              <MachineBlock key={m.name ?? ""} machine={m} world={world} session={session} profileId={profile?.id ?? ""} remoteCount={machines.filter((x) => x.name).length} reordering={reordering} onReorder={() => setReordering(true)} onDragging={setDragging} scroll={{ ref: scrollRef, offset: y }} />
             ))}
             {state.kind === "connected" && machines.length === 0 && <Text style={s.empty}>No machines yet. Add one in Settings.</Text>}
           </Animated.View>
@@ -405,11 +424,26 @@ function useLoad(session: HerdrSession, machine: Machine): MachineLoad | null {
   return machine.connected ? load : null;
 }
 
-function MachineBlock({ machine: m, world, session, profileId, remoteCount }: { machine: Machine; world: World; session: HerdrSession; profileId: string; remoteCount: number }) {
+function MachineBlock({ machine: m, world, session, profileId, remoteCount, reordering, onReorder, onDragging, scroll }: { machine: Machine; world: World; session: HerdrSession; profileId: string; remoteCount: number; reordering: boolean; onReorder: () => void; onDragging: (on: boolean) => void; scroll: ReorderScroll }) {
   const s = useStyles();
   const t = useTheme();
   const load = useLoad(session, m);
-  const spaces = world.spaces.filter((x) => x.machine === m.name);
+  const real = world.spaces.filter((x) => x.machine === m.name);
+  // a dropped space shows in its new place right away; the world's own order takes over once it agrees
+  // (or the move failed: then it snaps back)
+  const [pending, setPending] = useState<string[] | null>(null);
+  const realIds = real.map((x) => x.id).join("\n");
+  if (pending && (pending.join("\n") === realIds || pending.length !== real.length)) setPending(null);
+  const spaces = pending ? pending.flatMap((id) => real.find((x) => x.id === id) ?? []) : real;
+  const move = async (id: string, to: number) => {
+    const ids = real.map((x) => x.id).filter((x) => x !== id);
+    ids.splice(to, 0, id);
+    setPending(ids);
+    const ok = await attempt("Move", () => session.do({ command: "space.move", args: { id, to } }).then(() => true));
+    if (!ok) setPending(null);
+    // the world should agree within a refresh or two; if it never does, stop pretending
+    else setTimeout(() => setPending((p) => (p === ids ? null : p)), 8000);
+  };
   const label = machineLabel(m);
   const hot = (v: number) => (v >= 90 ? t.colors.blocked : v >= 75 ? t.colors.working : t.colors.dim);
 
@@ -466,18 +500,32 @@ function MachineBlock({ machine: m, world, session, profileId, remoteCount }: { 
       </Tap>
       <View style={s.card}>
         {spaces.length === 0 && <Text style={s.emptySpaces}>{m.connected ? "No spaces here yet." : "Its spaces come back when it is online."}</Text>}
-        {spaces.map((sp, i) => (
-          <Animated.View key={sp.id} layout={LinearTransition.duration(220)}>
-            {i > 0 && <View style={[s.sep, { marginLeft: 54 }]} />}
-            <SpaceRow space={sp} index={i} count={spaces.length} session={session} />
-          </Animated.View>
-        ))}
+        {reordering && spaces.length > 1 ? (
+          <ReorderList
+            ids={spaces.map((x) => x.id)}
+            rowHeight={SPACE_ROW}
+            onMove={move}
+            onDragging={onDragging}
+            scroll={scroll}
+            renderRow={(id, i) => {
+              const sp = spaces[i];
+              return sp ? <SpaceRow space={sp} index={i} count={spaces.length} session={session} onReorder={onReorder} editing /> : null;
+            }}
+          />
+        ) : (
+          spaces.map((sp, i) => (
+            <Animated.View key={sp.id} layout={LinearTransition.duration(220)}>
+              {i > 0 && <View style={[s.sep, { marginLeft: 54 }]} />}
+              <SpaceRow space={sp} index={i} count={spaces.length} session={session} onReorder={onReorder} />
+            </Animated.View>
+          ))
+        )}
       </View>
     </View>
   );
 }
 
-function SpaceRow({ space: sp, index, count, session }: { space: Space; index: number; count: number; session: HerdrSession }) {
+function SpaceRow({ space: sp, index, count, session, onReorder, editing }: { space: Space; index: number; count: number; session: HerdrSession; onReorder: () => void; /** reorder mode: no chevron, no menu, the drag handle sits on the right */ editing?: boolean }) {
   const s = useStyles();
   const t = useTheme();
   const tail = gitTail(sp.name, sp.git);
@@ -496,12 +544,13 @@ function SpaceRow({ space: sp, index, count, session }: { space: Space; index: n
           },
         },
         { label: "New tab", icon: Plus, onPress: () => attempt("New tab", () => session.do({ command: "tab.new", args: { space: sp.id } })) },
+        ...(count > 1 ? [{ label: "Reorder spaces", icon: GripVertical, hint: "drag", onPress: onReorder }] : []),
         { label: "Move up", icon: ArrowUp, disabled: index === 0, onPress: () => attempt("Move", () => session.do({ command: "space.move", args: { id: sp.id, to: index - 1 } })) },
         { label: "Move down", icon: ArrowDown, disabled: index === count - 1, onPress: () => attempt("Move", () => session.do({ command: "space.move", args: { id: sp.id, to: index + 1 } })) },
       ],
     });
   return (
-    <Tap style={s.space} scale={0.985} onPress={openIt} onLongPress={menu}>
+    <Tap style={[s.space, editing && { paddingRight: 0 }]} scale={0.985} onPress={editing ? undefined : openIt} onLongPress={editing ? undefined : menu} haptic={!editing}>
       <SpaceAvatar name={sp.name} color={sp.color} size={30} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={s.spaceName} numberOfLines={1}>{sp.name}</Text>
@@ -518,7 +567,7 @@ function SpaceRow({ space: sp, index, count, session }: { space: Space; index: n
         ))}
       </View>
       <Text style={s.tabsCount}>{sp.tabs.length} {sp.tabs.length === 1 ? "tab" : "tabs"}</Text>
-      <ChevronRight size={17} color={t.colors.dim} />
+      {!editing && <ChevronRight size={17} color={t.colors.dim} />}
     </Tap>
   );
 }
