@@ -17,7 +17,8 @@ import { AppState, Platform } from "react-native";
 import { ACTION, CATEGORY_DONE, CATEGORY_PROMPT, registerNotificationCategories } from "../../targets/notifications";
 import type { HerdrSession } from "../core/contract";
 import { answer, canAct, findHub, hostToOpen, OpenInstead, readAnswer, type Answer } from "../core/push-answer";
-import { lookingAt } from "./looking";
+import { lookingAt, useLooking } from "./looking";
+import { sweep } from "./push-clear";
 import { useNav } from "./nav";
 import { toast } from "./overlay";
 import { setPrefs, usePrefs } from "./prefs";
@@ -177,6 +178,7 @@ export function PushBridge() {
   const { push } = usePrefs();
   const nav = useNav();
   const token = usePushStatus().token;
+  const looking = useLooking();
   // an answer that came before a session was open (the tap that started the app): done when one is
   const waiting = useRef<Answer | null>(null);
   const handled = useRef(new Set<string>());
@@ -228,8 +230,9 @@ export function PushBridge() {
     // in the app: its own sounds already say it (alerts.ts), and the pane on screen needs no banner
     Notifications.setNotificationHandler({
       handleNotification: async (n) => {
-        const data = (n.request.content.data ?? {}) as { address?: unknown; test?: unknown };
-        const show = !data.address || data.address !== lookingAt();
+        const data = (n.request.content.data ?? {}) as { address?: unknown; test?: unknown; kind?: unknown };
+        // herdr-web's silent clear (an Android one comes here while the app is open): the task does the work
+        const show = data.kind !== "clear" && (!data.address || data.address !== lookingAt());
         return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: !!data.test, shouldSetBadge: false };
       },
     });
@@ -249,6 +252,25 @@ export function PushBridge() {
     } catch {}
     const subs = [Notifications.addNotificationResponseReceivedListener(take), Notifications.addPushTokenListener((t) => typeof t.data === "string" && set({ token: t.data, tokenError: null }))];
     return () => subs.forEach((s) => s.remove());
+  }, []);
+
+  // notifications whose agent is gone, moved on (answered elsewhere, /clear) or on screen go away; the world
+  // changes often, so at most one sweep a second
+  const sweepAt = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sweepArgs = useRef({ hosts, looking });
+  useEffect(() => {
+    sweepArgs.current = { hosts, looking };
+    if (!pushSupported || sweepAt.current) return;
+    sweepAt.current = setTimeout(() => {
+      sweepAt.current = null;
+      void sweep(sweepArgs.current.hosts, sweepArgs.current.looking);
+    }, 1000);
+  }, [hosts, looking]);
+  useEffect(() => () => void (sweepAt.current && clearTimeout(sweepAt.current)), []);
+  useEffect(() => {
+    if (!pushSupported) return;
+    const sub = AppState.addEventListener("change", (s) => s === "active" && void sweep(sweepArgs.current.hosts, sweepArgs.current.looking));
+    return () => sub.remove();
   }, []);
 
   // turned on: keep the permission state and the token current

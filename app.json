@@ -100,7 +100,8 @@
         {
           "icon": "./assets/android-icon-monochrome.png",
           "color": "#21252b",
-          "enableRemoteNotifications": true
+          "enableRemoteNotifications": true,
+          "enableBackgroundRemoteNotifications": true
         }
       ],
       [

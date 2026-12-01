@@ -80,4 +80,10 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Notification buttons** act only when the push's `hub` (core id), `turn` and `since` (sent by herdr-web
   `server/apns.ts`) still match, and Approve only picks a yes-like option (`src/core/push-answer.ts`). Pushes
   without them only open the agent.
+- **Notifications go away when the agent is over** (2026-12-01, `src/core/push-clear.ts`, `src/ui/push-clear.ts`):
+  herdr-web sends a silent push `{kind: "clear", address, hub}` (APNs background / FCM data-only, no title) when
+  an alerted agent leaves Needs you / Done or a herdr-web tab opens it; background task `sacherd-push-clear`
+  (defined in `index.ts`, the entry, before expo-router) dismisses that agent's notifications. iOS wakes the app
+  for only a few per hour and never after a swipe-away, so while the app is open a sweep (`PushBridge`, at most
+  1/s + on foreground) also dismisses any whose agent is gone, has another status or is the pane on screen.
 - Lint: `npx expo lint src tools` (CI). Never change `package.json` `scripts` for it: scripts are in the OTA fingerprint.
