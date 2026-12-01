@@ -10,13 +10,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FileEntry } from "../core/contract";
 import { Spinner } from "../ui/bits";
 import { pickFiles, pickPhotos, type Picked } from "../ui/chat/attach";
+import { chatKey } from "../ui/chat/key";
 import { insertIntoDraft, queueTerminalInsert } from "../ui/drafts";
-import { AUDIO, IMAGE, PDF, VIDEO, fetchFile, saveToFolder, savedFolderName, shareFile, toCache } from "../ui/files/io";
+import { AUDIO, IMAGE, PDF, VIDEO, fetchFile, saveToFolder, savedFolderName, shareFile } from "../ui/files/io";
 import { baseName, clock, fileSize, parentPath, quote } from "../ui/format";
 import * as haptics from "../ui/haptics";
 import { Center, Header, IconButton, Screen, Tap } from "../ui/kit";
 import { confirm, sheet, toast } from "../ui/overlay";
-import { useSession, useWorld } from "../ui/session-context";
+import { useSessionControl, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, themed, useTheme } from "../ui/theme";
 
 const useStyles = themed((t) => ({
@@ -51,7 +52,8 @@ export default function Files() {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const session = useSession();
+  const { session, profile } = useSessionControl();
+  const profileId = profile?.id ?? "none";
   const world = useWorld();
   const params = useLocalSearchParams<{ address?: string; machine?: string; path?: string }>();
   const pane = world.panes.find((p) => p.id === params.address);
@@ -93,10 +95,10 @@ export default function Files() {
 
   type How = "save" | "choose" | "share";
   /** share = the share sheet; save = into the remembered folder (asks the first time); choose = pick a folder */
-  const deliver = async (name: string, bytes: Uint8Array, how: How) => {
+  const deliver = async (name: string, cached: string, how: How) => {
     setJob(null);
-    if (how === "share") return shareFile(name, toCache(name, bytes));
-    const done = await saveToFolder(name, bytes, how === "choose");
+    if (how === "share") return shareFile(name, cached);
+    const done = await saveToFolder(name, cached, how === "choose");
     if (done) {
       haptics.success();
       toast(done, "ok");
@@ -106,8 +108,8 @@ export default function Files() {
   const download = async (e: FileEntry, how: How) => {
     setJob({ label: `Getting ${e.name}`, pct: 0 });
     try {
-      const bytes = await fetchFile(session, machine, e.path, (p) => setJob({ label: `Getting ${e.name}`, pct: p }), e.size);
-      await deliver(e.name, bytes, how);
+      const cached = await fetchFile(session, { profile: profileId, machine, path: e.path, size: e.size, onProgress: (p) => setJob({ label: `Getting ${e.name}`, pct: p }) });
+      await deliver(e.name, cached, how);
     } catch (err) {
       fail(e.name, err);
     }
@@ -118,8 +120,8 @@ export default function Files() {
     setJob({ label: `Zipping ${e.name} on ${machine ?? "the host"}`, pct: null });
     try {
       const zip = await session.zip(machine, e.path);
-      const bytes = await fetchFile(session, machine, zip, (p) => setJob({ label: `Getting ${name}`, pct: p }));
-      await deliver(name, bytes, how);
+      const cached = await fetchFile(session, { profile: profileId, machine, path: zip, name, onProgress: (p) => setJob({ label: `Getting ${name}`, pct: p }) });
+      await deliver(name, cached, how);
     } catch (err) {
       fail(name, err);
     }
@@ -156,8 +158,8 @@ export default function Files() {
 
   const insert = (e: FileEntry, where: "chat" | "terminal") => {
     const address = params.address!;
-    if (where === "chat") insertIntoDraft(address, quote(e.path));
-    else queueTerminalInsert(address, e.path);
+    if (where === "chat") insertIntoDraft(chatKey(profileId, address), quote(e.path));
+    else queueTerminalInsert(chatKey(profileId, address), e.path);
     haptics.success();
     router.dismissTo({ pathname: "/pane", params: { address, view: where } });
   };

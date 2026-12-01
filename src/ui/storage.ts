@@ -1,13 +1,18 @@
-// Key-value storage on the phone: iOS Keychain / Android Keystore (expo-secure-store).
-// The web build is only a preview: it uses localStorage, nothing secret belongs there.
+// What the app keeps on the phone. Secrets (a profile's SSH key, Cloudflare token: setProtected below) live in the
+// iOS Keychain / Android Keystore (expo-secure-store). Everything else (getJson / setJson / removeItem) is a JSON
+// file in Documents/state (state-files.ts); older builds kept it in the Keychain too, and each such item moves to
+// its file the first time it is read. The web build is only a preview: it uses localStorage, nothing secret belongs there.
 import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
+import { readState, removeState, writeState } from "./state-files";
 
 const web = Platform.OS === "web";
 const OPTS: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
-export async function getItem(key: string): Promise<string | null> {
+// --- Keychain / Keystore items (only protected ones are written here now) ---
+
+async function secureGet(key: string): Promise<string | null> {
   try {
     if (web) return globalThis.localStorage?.getItem(key) ?? null;
     return await SecureStore.getItemAsync(key, OPTS);
@@ -16,7 +21,7 @@ export async function getItem(key: string): Promise<string | null> {
   }
 }
 
-export async function setItem(key: string, value: string): Promise<void> {
+async function secureSet(key: string, value: string): Promise<void> {
   if (web) {
     try {
       globalThis.localStorage?.setItem(key, value);
@@ -26,15 +31,38 @@ export async function setItem(key: string, value: string): Promise<void> {
   await SecureStore.setItemAsync(key, value, OPTS);
 }
 
-export async function removeItem(key: string): Promise<void> {
+async function secureRemove(key: string): Promise<void> {
   try {
     if (web) globalThis.localStorage?.removeItem(key);
     else await SecureStore.deleteItemAsync(key, OPTS);
   } catch {}
 }
 
+// --- Non-secret state: JSON files (web: localStorage) ---
+
+/** keys whose old Keychain item is known to be gone this run (moved, or never there) */
+const moved = new Set<string>();
+
+/** The old Keychain item of a key, moved into its file: written first, deleted only once the file is there. */
+async function migrate(key: string): Promise<string | null> {
+  if (moved.has(key)) return null;
+  const old = await secureGet(key);
+  if (old !== null) {
+    writeState(key, old);
+    await secureRemove(key);
+  }
+  moved.add(key);
+  return old;
+}
+
 export async function getJson<T>(key: string, fallback: T): Promise<T> {
-  const raw = await getItem(key);
+  let raw: string | null;
+  try {
+    if (web) raw = globalThis.localStorage?.getItem(key) ?? null;
+    else raw = readState(key) ?? (await migrate(key));
+  } catch {
+    return fallback;
+  }
   if (!raw) return fallback;
   try {
     return JSON.parse(raw) as T;
@@ -43,7 +71,35 @@ export async function getJson<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
-export const setJson = (key: string, value: unknown) => setItem(key, JSON.stringify(value));
+export async function setJson(key: string, value: unknown): Promise<void> {
+  const text = JSON.stringify(value);
+  if (web) {
+    try {
+      globalThis.localStorage?.setItem(key, text);
+    } catch {}
+    return;
+  }
+  writeState(key, text);
+  // the file wins from now on: an old Keychain copy (never read yet this run) would only linger
+  if (!moved.has(key)) {
+    moved.add(key);
+    await secureRemove(key);
+  }
+}
+
+export async function removeItem(key: string): Promise<void> {
+  if (web) {
+    try {
+      globalThis.localStorage?.removeItem(key);
+    } catch {}
+    return;
+  }
+  try {
+    removeState(key);
+  } catch {}
+  moved.add(key);
+  await secureRemove(key);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Protected items: a profile's secrets (SSH key, Cloudflare token). Every read asks who is holding the phone.
@@ -85,17 +141,17 @@ export async function bestProtection(): Promise<Protection> {
 export async function setProtected(key: string, value: string, prompt: string): Promise<Protection> {
   const mode = await bestProtection();
   // a fresh item, so replacing one never asks for the old one first, and never keeps the old guard
-  await removeItem(key);
+  await secureRemove(key);
   if (!web) await SecureStore.deleteItemAsync(key, bio(prompt)).catch(() => {});
   if (mode === "biometric") await SecureStore.setItemAsync(key, value, bio(prompt));
-  else await setItem(key, value);
+  else await secureSet(key, value);
   return mode;
 }
 
 /** Reads a protected item, asking first. Throws ProtectedReadError when it cannot be had. */
 export async function getProtected(key: string, mode: Protection, prompt: string): Promise<string> {
   if (web || mode === "none") {
-    const v = await getItem(key);
+    const v = await secureGet(key);
     if (v === null) throw new ProtectedReadError("invalidated", "The saved key is gone from this phone.");
     return v;
   }
@@ -106,7 +162,7 @@ export async function getProtected(key: string, mode: Protection, prompt: string
       const gone = r && !r.success && (r.error === "not_enrolled" || r.error === "passcode_not_set" || r.error === "not_available");
       if (!gone) throw new ProtectedReadError("cancelled", "The key stays locked until you confirm it is you.");
     }
-    const v = await getItem(key);
+    const v = await secureGet(key);
     if (v === null) throw new ProtectedReadError("invalidated", "The saved key is gone from this phone.");
     return v;
   }
@@ -125,6 +181,6 @@ export async function getProtected(key: string, mode: Protection, prompt: string
 }
 
 export async function removeProtected(key: string): Promise<void> {
-  await removeItem(key);
+  await secureRemove(key);
   if (!web) await SecureStore.deleteItemAsync(key, { ...OPTS, requireAuthentication: true }).catch(() => {});
 }

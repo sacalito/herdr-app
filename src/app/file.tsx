@@ -1,24 +1,26 @@
 // One file from a machine: text, image, PDF, video or audio shown here; anything else offers Download.
-// The file is read once into the app's cache; Download hands that copy to the share sheet.
+// The file is read once, piece by piece, straight into the app's cache; the viewers, Download and Save to folder
+// all use that copy (no bytes held in memory). Leaving the screen stops a download in progress.
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { Download, Eye, File as FileIcon, FolderInput, MessageSquareText, Pause, Play, Share2 } from "lucide-react-native";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { Spinner } from "../ui/bits";
 import { CodeBlock, Markdown } from "../ui/chat/Markdown";
+import { chatKey } from "../ui/chat/key";
 import { insertIntoDraft } from "../ui/drafts";
-import { asText, fetchFile, kindOf, saveToFolder, savedFolderName, shareFile, toCache, type FileKind } from "../ui/files/io";
+import { DownloadStopped, fetchFile, kindOf, readText, saveToFolder, savedFolderName, shareFile, type FileKind } from "../ui/files/io";
 import { baseName, fileSize, quote } from "../ui/format";
 import * as haptics from "../ui/haptics";
 import { Button, Header, IconButton, Screen, Tap } from "../ui/kit";
 import { sheet, toast } from "../ui/overlay";
-import { useSession, useWorld } from "../ui/session-context";
+import { useSessionControl, useWorld } from "../ui/session-context";
 import { font, themed, useTheme } from "../ui/theme";
 
 const useStyles = themed((t) => ({
@@ -67,7 +69,8 @@ export default function FileScreen() {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const session = useSession();
+  const { session, profile } = useSessionControl();
+  const profileId = profile?.id ?? "none";
   const world = useWorld();
   const params = useLocalSearchParams<{ machine?: string; path: string; size?: string; address?: string }>();
   const machine = params.machine || null;
@@ -79,51 +82,64 @@ export default function FileScreen() {
   const [uri, setUri] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [getting, setGetting] = useState(false);
   const isAgent = world.agents.some((a) => a.address === params.address);
+  // set when the screen is left: stops a Download still running
+  const left = useRef({ aborted: false });
+  // the cached copy Download got (a file shown here has it in uri)
+  const got = useRef<string | null>(null);
+  useEffect(() => {
+    const flag = { aborted: false };
+    left.current = flag;
+    return () => {
+      flag.aborted = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!session) return;
-    let stop = false;
+    const stop = { aborted: false };
     // nothing to show for "other": it is fetched only when Download is pressed
     if (kindOf(name, size) === "other") return;
-    fetchFile(session, machine, path, (p) => !stop && setProgress(p), size || undefined)
-      .then((bytes) => {
-        if (stop) return;
-        setBytes(bytes);
+    fetchFile(session, { profile: profileId, machine, path, size: size || undefined, stop, onProgress: (p) => !stop.aborted && setProgress(p) })
+      .then(async (cached) => {
+        if (stop.aborted) return;
         if (kindOf(name, size) === "text") {
-          const body = asText(bytes);
+          const body = await readText(cached);
+          if (stop.aborted) return;
           if (body === null) setKind("other");
           else setText(body);
         }
-        setUri(toCache(name, bytes));
+        setUri(cached);
       })
-      .catch((e) => !stop && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => !stop.aborted && setError(e instanceof Error ? e.message : String(e)));
     return () => {
-      stop = true;
+      stop.aborted = true;
     };
-  }, [session, machine, path, name, size]);
+  }, [session, profileId, machine, path, name, size]);
 
   if (!session) return null;
 
   const deliver = async (how: "save" | "choose" | "share") => {
     try {
       haptics.bump();
-      let data = bytes;
-      if (!data) {
+      let cached = uri ?? got.current;
+      if (!cached) {
+        const stop = left.current;
         setGetting(true);
-        data = await fetchFile(session, machine, path, setProgress, size || undefined);
-        setBytes(data);
+        cached = await fetchFile(session, { profile: profileId, machine, path, size: size || undefined, stop, onProgress: (p) => !stop.aborted && setProgress(p) });
+        if (stop.aborted) return;
+        got.current = cached;
         setGetting(false);
       }
-      if (how === "share") return await shareFile(name, uri ?? toCache(name, data));
-      const done = await saveToFolder(name, data, how === "choose");
+      if (how === "share") return await shareFile(name, cached);
+      const done = await saveToFolder(name, cached, how === "choose");
       if (done) {
         haptics.success();
         toast(done, "ok");
       }
     } catch (e) {
+      if (e instanceof DownloadStopped) return;
       setGetting(false);
       toast(`Download: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -205,7 +221,7 @@ export default function FileScreen() {
                 size={20}
                 label="Put its path in the message"
                 onPress={() => {
-                  insertIntoDraft(params.address!, quote(path));
+                  insertIntoDraft(chatKey(profileId, params.address!), quote(path));
                   haptics.success();
                   router.dismissTo({ pathname: "/pane", params: { address: params.address!, view: "chat" } });
                 }}
