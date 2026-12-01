@@ -8,7 +8,8 @@ Apple Silicon Macs (M1 and newer) as an iPad app, from TestFlight or the Mac App
 
 Website: [sacherd.sacal.dev](https://sacherd.sacal.dev) · [Privacy policy](https://sacherd.sacal.dev/privacy) · [Support](https://sacherd.sacal.dev/support) · [Terms](https://sacherd.sacal.dev/terms)
 
-Status: planning, nothing built yet.
+Status: in daily use. TestFlight (iPhone, iPad, Apple Silicon Mac), APK and Google Play internal testing, with
+over-the-air updates; App Store release pending review.
 
 ## Works with herdr-web
 

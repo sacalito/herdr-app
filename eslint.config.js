@@ -7,4 +7,10 @@ module.exports = defineConfig([
   {
     ignores: ['dist/*'],
   },
+  {
+    // release and build scripts run under Node / Bun, not in the app: Node globals, any env var
+    files: ['tools/**/*.{js,mjs,cjs,ts}'],
+    languageOptions: { globals: { Buffer: 'readonly', process: 'readonly', __dirname: 'readonly', __filename: 'readonly' } },
+    rules: { 'expo/no-dynamic-env-var': 'off' },
+  },
 ]);

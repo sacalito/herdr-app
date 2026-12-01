@@ -61,7 +61,7 @@ jobs:
         name: Typecheck, lint, tests
         run: |
           npx tsc --noEmit
-          npx expo lint
+          npx expo lint src tools
           bun test tools/core
 
       - id: terminal

@@ -196,7 +196,7 @@ function namedKey(k: KeyName): string {
 
 let gl: WebglAddon | null = null;
 let glTries = 0;
-function useWebgl() {
+function enableWebgl() {
   if (gl || init.renderer === "dom" || glTries >= 3 || !t.element) return;
   glTries++;
   try {
@@ -667,7 +667,7 @@ function recv(m: ToPage) {
       return t.blur();
     case "fit":
       // sent when the view is shown: a lost WebGL context gets another try
-      useWebgl();
+      enableWebgl();
       return refit();
     case "font":
       return setFont(m.size);
@@ -698,7 +698,7 @@ let fontReady = false;
 function start() {
   if (t.element || !fontReady || !el.clientWidth || !el.clientHeight) return;
   t.open(el);
-  useWebgl();
+  enableWebgl();
   fit.fit();
   t.textarea?.addEventListener("focus", () => post({ t: "focus", on: true }));
   t.textarea?.addEventListener("blur", () => post({ t: "focus", on: false }));

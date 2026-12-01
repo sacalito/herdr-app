@@ -108,7 +108,6 @@ const time = (ts: unknown) => {
 };
 
 const tag = (s: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim() ?? "";
-// eslint-disable-next-line no-control-regex
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 /** What a typed user string is: a prompt, a slash command, system news, or noise (null). */
