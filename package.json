@@ -1,6 +1,6 @@
 {
   "name": "sacherd",
-  "version": "0.2.3",
+  "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo-google-fonts/geist": "^0.4.2",
