@@ -18,7 +18,7 @@ import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
-import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, takePhoto, type Picked } from "./attach";
+import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { machineOf } from "./context";
 import { PickSheet } from "./PickSheet";
@@ -49,6 +49,7 @@ const useStyles = themed((t) => ({
   chipFile: { width: 148, flexDirection: "row", gap: 8, paddingHorizontal: 10, justifyContent: "flex-start" },
   chipName: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 12.5 },
   chipBusy: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", backgroundColor: alpha(t.colors.chrome, 0.6) },
+  chipPct: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 13, fontVariant: ["tabular-nums"] },
   chipX: { position: "absolute", top: 3, right: 3, width: 20, height: 20, borderRadius: 10, backgroundColor: alpha("#000000", 0.6), alignItems: "center", justifyContent: "center" },
   suggest: { maxHeight: 222, marginBottom: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
   suggestRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 13, paddingVertical: 7 },
@@ -102,8 +103,8 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
         const id = nextChipId();
         setChips(address, (c) => [...c, { id, name: p.name, preview: p.preview }]);
         try {
-          const path = await session.put(address, p.name, p.bytes);
-          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path) } : x)));
+          const path = await sendBeside(session, address, p, (done) => setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, progress: done } : x))));
+          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path), progress: undefined } : x)));
           haptics.success();
         } catch (e) {
           setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
@@ -300,7 +301,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
                 )}
                 {!c.path && !c.failed && (
                   <View style={s.chipBusy}>
-                    <Spinner size={18} color={t.colors.foreground} />
+                    {c.progress === undefined ? <Spinner size={18} color={t.colors.foreground} /> : <Text style={s.chipPct}>{Math.round(c.progress * 100)}%</Text>}
                   </View>
                 )}
                 <Tap style={s.chipX} onPress={() => removeChip(c)} hitSlop={8} accessibilityLabel={`Remove ${c.name}`}>

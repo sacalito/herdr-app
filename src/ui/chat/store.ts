@@ -15,7 +15,7 @@ const EMPTY: never[] = [];
 // ---------------------------------------------------------------------------------------------
 // Attachment chips
 
-export type Chip = { id: number; name: string; preview?: string; /** quoted path on the agent's machine, once sent */ path?: string; failed?: boolean };
+export type Chip = { id: number; name: string; preview?: string; /** 0..1 while a large file goes up in pieces */ progress?: number; /** quoted path on the agent's machine, once sent */ path?: string; failed?: boolean };
 const chips = new Map<string, Chip[]>();
 let chipId = 0;
 export const nextChipId = () => ++chipId;

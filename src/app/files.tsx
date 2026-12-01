@@ -131,7 +131,8 @@ export default function Files() {
       for (const [i, p] of picked.entries()) {
         const label = `Sending ${p.name}${picked.length > 1 ? ` (${i + 1} of ${picked.length})` : ""}`;
         setJob({ label, pct: 0 });
-        await session.upload(machine, dir, p.name, p.bytes, (sent) => setJob({ label, pct: p.bytes.length ? sent / p.bytes.length : 1 }));
+        const bytes = await p.read();
+        await session.upload(machine, dir, p.name, bytes, (sent) => setJob({ label, pct: bytes.length ? sent / bytes.length : 1 }));
       }
       if (picked.length) haptics.success();
       setJob(null);

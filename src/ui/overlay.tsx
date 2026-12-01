@@ -72,6 +72,26 @@ function close() {
   emit();
 }
 
+// A sheet action runs only when the sheet's Modal is really gone. iOS will not present anything (the photo
+// library, the file picker, the camera, another Modal) over a view controller that is still being dismissed:
+// it refuses without an error, so the action looked dead. iOS tells when the Modal is gone (onDismiss); a
+// timer covers the other platforms and a missed event.
+let afterDismiss: (() => void) | null = null;
+let afterTimer: ReturnType<typeof setTimeout> | null = null;
+function runAfterDismiss() {
+  if (afterTimer) clearTimeout(afterTimer);
+  afterTimer = null;
+  const fn = afterDismiss;
+  afterDismiss = null;
+  fn?.();
+}
+function closeThen(fn: () => void) {
+  afterDismiss = fn;
+  close();
+  if (afterTimer) clearTimeout(afterTimer);
+  afterTimer = setTimeout(runAfterDismiss, Platform.OS === "ios" ? 700 : 80);
+}
+
 const useStyles = themed((t) => ({
   scrim: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.5)" },
   sheetWrap: { flex: 1, justifyContent: "flex-end" },
@@ -103,7 +123,7 @@ export function OverlayHost() {
 
   return (
     <>
-      <Modal visible={!!spec} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => dismiss(spec)}>
+      <Modal visible={!!spec} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => dismiss(spec)} onDismiss={runAfterDismiss}>
         {spec && (
           <View style={{ flex: 1 }}>
             <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(140)} style={s.scrim}>
@@ -125,10 +145,7 @@ export function OverlayHost() {
                         style={s.action}
                         disabled={a.disabled}
                         scale={0.98}
-                        onPress={() => {
-                          close();
-                          a.onPress();
-                        }}
+                        onPress={() => closeThen(a.onPress)}
                       >
                         {Icon && <Icon size={20} color={a.danger ? t.colors.blocked : t.colors.muted} strokeWidth={2} />}
                         <Text style={[s.actionText, { color }]} numberOfLines={1}>{a.label}</Text>
