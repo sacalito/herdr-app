@@ -305,7 +305,8 @@ describe("AgentChat (Claude Code)", () => {
     await until(() => feed.messages.length === 0, 3000);
     expect(Date.now() - t0).toBeLessThan(1500);
     expect([feed.loading, feed.available]).toEqual([false, true]);
-    // the new file appears with the first prompt
+    // the new file appears with the first prompt (sending it stirs the feed, as a hub event does)
+    feed.stir();
     m.append(toLines(turn(3)));
     await until(() => feed.messages.length === 3, 4000);
     expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 3");
@@ -314,9 +315,10 @@ describe("AgentChat (Claude Code)", () => {
     feed.expectSwitch();
     await until(() => feed.messages.length === 6, 3000);
     expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 1");
-    // without expectSwitch, a watched idle feed still notices within ~2 s
+    // without expectSwitch (typed in the terminal): noticed at the hub's next event for this terminal
     m.switchSession("new-0001");
     const t1 = Date.now();
+    feed.stir();
     await until(() => feed.messages.length === 3, 4000);
     expect(Date.now() - t1).toBeLessThan(3000);
     off();
@@ -363,14 +365,23 @@ describe("AgentChat (Claude Code)", () => {
     feed.close();
   }, 40000);
 
-  test("a watched feed long-polls: one waiting read instead of one per second (item 5)", async () => {
+  test("a watched feed reads nothing while quiet; stirred by a hub event it long-polls (item 5)", async () => {
     const m = fakeMachine();
     m.append(toLines(turn(1)));
     const term: HcTerminal = { address: "srv/t12", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
     const limiter = new Limiter(3);
     const feed = new AgentChat("srv/t12", { hc: () => m.hc as any, terminal: () => term, limiter });
     const off = feed.subscribe(() => {});
-    await until(() => !feed.loading && m.calls.includes("poll"));
+    await until(() => !feed.loading);
+    // quiet (idle, no event): nothing is read at all
+    await new Promise((r) => setTimeout(r, 300));
+    const quiet = m.calls.length;
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(m.calls.length).toBe(quiet);
+    expect(m.calls.includes("poll")).toBe(false);
+    // the hub says this terminal changed: the feed is on the transcript again, waiting on the machine
+    feed.stir();
+    await until(() => m.calls.includes("poll"));
     const before = m.calls.length;
     await new Promise((r) => setTimeout(r, 2500));
     expect(m.calls.length - before).toBeLessThanOrEqual(1); // still waiting on the machine
@@ -423,6 +434,53 @@ describe("AgentChat (Claude Code)", () => {
     expect((feed.messages[0]!.blocks[0] as any).text).toBe("question 1");
     feed.close();
   });
+
+  test("local first: the copy on the phone is shown at once, then only the new bytes are read", async () => {
+    const m = fakeMachine();
+    m.append(toLines(Array.from({ length: 40 }, (_, i) => turn(i + 1)).flat()));
+    const term: HcTerminal = { address: "srv/t20", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
+    const saved = new Map<string, string>();
+    const store = {
+      load: (a: string) => (saved.has(a) ? JSON.parse(saved.get(a)!) : null),
+      save: (a: string, c: unknown) => void saved.set(a, JSON.stringify(c)),
+      remove: (a: string) => void saved.delete(a),
+    };
+    const first = new AgentChat("srv/t20", { hc: () => m.hc as any, terminal: () => term, store });
+    await until(() => !first.loading && !first.backfilling && first.messages.length === 120);
+    first.close(); // writes the copy
+    const copy = JSON.parse(saved.get("srv/t20")!);
+    expect([copy.path, copy.end, copy.low, copy.transcript.messages.length]).toEqual([DIR + "abc-123.jsonl", m.size(), 0, 120]);
+
+    // the agent wrote more while the app was closed
+    m.append(toLines(turn(41)));
+    m.calls.length = 0;
+    // offline: the conversation is there, with no error and no loader
+    const offline = new AgentChat("srv/t20", { hc: () => null, terminal: () => term, store });
+    expect([offline.loading, offline.available, offline.messages.length, offline.readError]).toEqual([false, true, 120, null]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(offline.readError).toBe(null);
+    offline.close();
+
+    const feed = new AgentChat("srv/t20", { hc: () => m.hc as any, terminal: () => term, store });
+    expect([feed.loading, feed.available, feed.messages.length]).toEqual([false, true, 120]);
+    const shown = feed.messages.slice();
+    await until(() => feed.messages.length === 123);
+    // one look for the transcript, then the new bytes from the saved offset: nothing is read again
+    expect(m.calls).toEqual(["find", "new"]);
+    expect(feed.messages.slice(0, 120).every((x, i) => x === shown[i])).toBe(true); // the rows on screen stay
+    expect((feed.messages[122]!.blocks[0] as any).text).toBe("answer 41");
+    feed.close();
+    expect(JSON.parse(saved.get("srv/t20")!).transcript.messages.length).toBe(123);
+
+    // another conversation in this terminal (/clear): the copy is not it, the transcript is read
+    m.switchSession("new-1");
+    m.append(toLines(turn(1)));
+    const other = new AgentChat("srv/t20", { hc: () => m.hc as any, terminal: () => term, store });
+    expect(other.messages.length).toBe(123);
+    await until(() => other.messages.length === 3);
+    other.close();
+    expect(JSON.parse(saved.get("srv/t20")!).path).toBe(DIR + "new-1.jsonl");
+  }, 20000);
 
   test("no transcript: not available", async () => {
     const m = fakeMachine();

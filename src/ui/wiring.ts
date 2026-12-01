@@ -8,7 +8,9 @@ import { Platform } from "react-native";
 import { connect as sshConnect } from "../../modules/sacherd-ssh";
 import { createSession } from "../core";
 import type { Connect, HerdrSession, Profile, ProfileSecrets, SessionSnapshot } from "../core/contract";
+import type { SessionOptions } from "../core";
 import { createMockSession } from "../core/mock";
+import { chatCopies } from "./chat-copies";
 import { DEMO_PROFILE } from "./profiles";
 
 let connect: Connect | null = Platform.OS === "web" ? null : sshConnect;
@@ -22,10 +24,13 @@ export function setConnect(fn: Connect | null) {
 export const realSessionsWired = () => connect !== null;
 
 /** createSession with the options the core takes since the instant start (a 3-argument core ignores them). */
-type Create = (profile: Profile, secrets: ProfileSecrets, connect: Connect, opts?: { snapshot?: SessionSnapshot }) => HerdrSession;
+type Create = (profile: Profile, secrets: ProfileSecrets, connect: Connect, opts?: SessionOptions) => HerdrSession;
 
-/** `snapshot` = what this profile looked like last time (snapshots.ts): the session paints it while it connects. */
+/**
+ * `snapshot` = what this profile looked like last time (snapshots.ts): the session paints it while it connects.
+ * Its chats open from their copies on the phone (chat-copies.ts) and only read what is new.
+ */
 export function openSession(profile: Profile, secrets: ProfileSecrets, snapshot?: SessionSnapshot | null): HerdrSession {
   if (profile.id === DEMO_PROFILE.id || !connect) return createMockSession();
-  return (createSession as Create)(profile, secrets, connect, snapshot ? { snapshot } : undefined);
+  return (createSession as Create)(profile, secrets, connect, { snapshot: snapshot ?? null, chatStore: chatCopies(profile.id) });
 }

@@ -3,7 +3,7 @@ export { createSession, isFatal, BACKOFF_MS, DIAL_TIMEOUT_MS, type SessionExtras
 export { HcClient, HcError, FRAME, FrameReader, frame } from "./hc";
 export { WorldBuilder, programOf, statusOf, spaceColor, machineOf, PALETTE } from "./world-builder";
 export { runLayout, split as splitId } from "./layout";
-export { AgentChat, Limiter, applySubagents } from "./chat";
+export { AgentChat, Limiter, applySubagents, CHAT_COPY_VERSION, type ChatCopy, type ChatStore } from "./chat";
 export { startAgent, registerPushDoc, unregisterPushDoc, PUSH_DOC, builtinCommands, parseSearch, parseCommands } from "./extras";
 export { Transcript, toolSummary, parseLines, claudeProjectDir } from "./transcript";
 export { parsePrompt } from "./prompt";

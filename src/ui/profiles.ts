@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
 import { publicKeyOf } from "./keygen";
 import { prefs, setPrefs } from "./prefs";
+import { deleteChatCopies } from "./chat-copies";
 import { deleteSnapshot } from "./snapshots";
 import { keyRead } from "./unlock";
 import { ProtectedReadError, getJson, getProtected, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
@@ -80,6 +81,7 @@ export async function deleteProfile(id: string): Promise<void> {
   await removeProtected(secretKey(id));
   await removeItem(metaKey(id));
   deleteSnapshot(id);
+  deleteChatCopies(id);
   if (prefs().keepConnected.includes(id)) setPrefs({ keepConnected: prefs().keepConnected.filter((x) => x !== id) });
   changed();
 }

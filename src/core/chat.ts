@@ -9,18 +9,23 @@
 //   started (ps etimes, GNU find), the newest one with a user message whose session_meta cwd is the
 //   terminal's folder, else the newest with a user message, else the newest. Two codex processes on
 //   one machine can be mixed up, and an empty /new session shows the previous one.
-// Reading: the file's last 48 KB first (published at once), older messages backfilled in the
-// background. Then only the new bytes (`tail -c +N`): a watched feed long-polls (one exec waits up to
-// 15 s on the machine for the file to grow or the sessionId to change), unwatched ones read every 8 s
-// while the agent works, else only when its terminal changed (status, turn, title) or every 3 min,
-// keeping the newest 300 messages. loadEarlier() goes back a page at a time. A new session in the same
+// Local first: a copy of the conversation is kept on the phone (ChatStore: the parsed messages and the
+// byte offset they go up to). A feed shows that copy at once; when the transcript on the machine is
+// still the same file it goes on from the saved offset: only the new bytes are read.
+// Reading without a copy: the file's last 48 KB first (published at once), older messages backfilled
+// in the background. Then only the new bytes (`tail -c +N`), when something happens: the hub's events
+// (status, turn, title of this terminal) and what is sent from here wake the feed. A watched feed
+// long-polls while its agent is lively (working, blocked, or stirred in the last 10 s: one exec waits
+// up to 15 s on the machine for the file to grow or the sessionId to change) and reads nothing while it
+// is quiet (a check every 15 s). Unwatched ones read every 20 s while the agent works, else only when
+// their terminal changed (status, turn, title) or every 3 min, keeping the newest 300 messages. loadEarlier() goes back a page at a time. A new session in the same
 // terminal (/clear, /resume) starts the feed over. A failed read keeps the chat and retries (readError).
 // The screen (terminal.read) is read for a blocked agent's question, and about every second for a
 // watched agent that works (activity line + the answer being written) or waits; never otherwise.
 import type { ChatActivity, ChatFeed, ChatMessage, ChatMeta, ChatPrompt, TodoItem } from "./contract";
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
-import { Transcript, parseLines } from "./transcript";
+import { Transcript, parseLines, type TranscriptState } from "./transcript";
 import { enrichPrompt, keysOnScreen, parseActivity, parsePartial, parsePrompt, parseResumePicker, squash } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 
@@ -44,8 +49,12 @@ const MAX_PAGE_READ = 24 * 1024 * 1024;
 /** watched (the UI subscribed): working / blocked agents, others */
 const WATCHED_FAST_MS = 1_000;
 const WATCHED_MS = 2_000;
+/** watched and quiet (no event, nothing sent, not working): nothing to read; looked at this often anyway */
+const WATCHED_QUIET_MS = 15_000;
+/** a hub event or a send keeps a feed lively this long */
+const STIR_MS = 10_000;
 /** unwatched: working agents; blocked; idle / done ones are read only when their terminal changed */
-const BG_WORKING_MS = 8_000;
+const BG_WORKING_MS = 20_000;
 const BG_BLOCKED_MS = 10_000;
 const BG_IDLE_MS = 20_000;
 /** an unwatched idle agent whose terminal did not change is still read this often */
@@ -91,6 +100,34 @@ export class Limiter {
   }
 }
 
+/** Bump when what the parser makes of a transcript changes: older copies are then read again from the machine. */
+export const CHAT_COPY_VERSION = 1;
+/** messages kept in the copy on the phone */
+export const COPY_MESSAGES = 300;
+/** the copy is written this long after a change (and on flush()) */
+const SAVE_AFTER_MS = 4_000;
+
+/** A conversation as kept on the phone: the parsed transcript and where in its file it stands. */
+export type ChatCopy = {
+  v: number;
+  savedAt: number;
+  /** the transcript file on the agent's machine: another path = another conversation */
+  path: string;
+  /** bytes [low, end) of that file are in `transcript`; both are line starts */
+  low: number;
+  end: number;
+  skipHead?: boolean;
+  skipTail?: boolean;
+  transcript: TranscriptState;
+};
+
+/** Where copies live (the phone's storage; src/ui/chat-copies.ts). All of it synchronous and never throws. */
+export type ChatStore = {
+  load(address: string): ChatCopy | null;
+  save(address: string, copy: ChatCopy): void;
+  remove(address: string): void;
+};
+
 export type ChatDeps = {
   /** the live connection, null while reconnecting */
   hc: () => HcClient | null;
@@ -98,6 +135,8 @@ export type ChatDeps = {
   terminal: (address: string) => HcTerminal | undefined;
   /** shared by every feed of a session (default: no limit) */
   limiter?: Limiter;
+  /** the copies kept on the phone (none: every start reads the transcript again) */
+  store?: ChatStore;
 };
 
 type Found = { format: "claude" | "codex"; path: string; size: number };
@@ -184,8 +223,12 @@ function snapshot(m: ChatMessage): ChatMessage {
   return { ...m, blocks: m.blocks.map((b) => (b.kind === "tool" ? { ...b, result: b.result && { ...b.result }, subagent: b.subagent && { ...b.subagent } } : b)) };
 }
 
+/** A title without the spinner agents animate in front of it (it changes several times a second). */
+const steadyTitle = (title: string | null | undefined) => (title ?? "").replace(/^[^\p{L}\p{N}]+/u, "");
 /** What changes in a terminal when its agent writes to its transcript. */
-const signature = (t: HcTerminal | undefined) => (t ? [t.status?.state, t.status_ms, t.turn, t.foreground?.pid, t.title].join("|") : "");
+const signature = (t: HcTerminal | undefined) => (t ? [t.status?.state, t.status_ms, t.turn, t.foreground?.pid, steadyTitle(t.title)].join("|") : "");
+/** The part of it that changes what the screen is read for. */
+const statusSig = (t: HcTerminal | undefined) => (t ? [t.status?.state, t.turn, t.foreground?.pid].join("|") : "");
 
 /** A failed exec: hc answered but the command did not run as asked (machine trouble). Retried. */
 class ReadFailed extends Error {}
@@ -215,6 +258,13 @@ export class AgentChat implements ChatFeed {
   private metaVersion = -1;
   /** showing messages saved on the phone until the transcript is read */
   private seeded = false;
+  /** the copy from the phone, until the first look at the machine says whether it is still this conversation */
+  private copy: { state: ChatCopy; transcript: Transcript } | null = null;
+  private dirty = false;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** when something last happened here (a hub event of this terminal, a message sent) */
+  private stirredAt = 0;
+  private screenSig = "";
   private found: Found | null = null;
   private pids = "";
   /** bytes [low, end) of the file are parsed; both are line starts */
@@ -273,7 +323,19 @@ export class AgentChat implements ChatFeed {
     /** messages saved on the phone (snapshot): shown at once, replaced by the transcript's */
     seed?: ChatMessage[],
   ) {
-    if (seed?.length) {
+    const state = deps.store?.load(address) ?? null;
+    const transcript = state && state.v === CHAT_COPY_VERSION && typeof state.path === "string" && state.end >= state.low && state.low >= 0 ? Transcript.restore(state.transcript) : null;
+    if (state && transcript) {
+      // the copy on the phone: on screen now, continued from its offset once the machine answers
+      this.copy = { state, transcript };
+      this.seeded = true;
+      this.messages = transcript.messages.map(snapshot);
+      for (const m of this.messages) this.cache.set(m.id, m);
+      this.meta = transcript.meta && { ...transcript.meta };
+      this.todos = transcript.todos && transcript.todos.map((x) => ({ ...x }));
+      this.available = true;
+      this.loading = false;
+    } else if (seed?.length) {
       this.seeded = true;
       this.messages = seed;
       this.available = true;
@@ -318,7 +380,10 @@ export class AgentChat implements ChatFeed {
 
   /** Stops reading for good (the session calls it when the terminal is gone). */
   close() {
+    this.flush();
     this.closed = true;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     if (this.timer) clearTimeout(this.timer);
     if (this.screenTimer) clearTimeout(this.screenTimer);
     this.timer = this.screenTimer = null;
@@ -328,6 +393,58 @@ export class AgentChat implements ChatFeed {
   /** Look now instead of at the next tick. */
   poke() {
     if (!this.closed && !this.busy) this.schedule(0);
+  }
+
+  /**
+   * Something happened in this terminal: the hub sent an event for it (status, turn, title), or a
+   * message / keys just went to it. A watched feed reads now and stays on the transcript for a while.
+   */
+  stir() {
+    if (this.closed) return;
+    const was = this.lively();
+    this.stirredAt = Date.now();
+    // already lively: its reads are running (a long-poll returns the moment the file grows)
+    if (this.watched && !was) this.poke();
+  }
+
+  /** Something is going on here: the agent works or waits, or the terminal stirred a moment ago. */
+  private lively(st = this.status()): boolean {
+    return st === "working" || st === "blocked" || this.bursting || Date.now() - this.stirredAt < STIR_MS;
+  }
+
+  private status() {
+    const t = this.deps.terminal(this.address);
+    return t ? statusOf(t) : undefined;
+  }
+
+  /** Writes the copy on the phone now if it changed (the app goes to the background, the feed closes). */
+  flush() {
+    const store = this.deps.store;
+    if (!this.dirty || !store || !this.transcript || !this.found || this.loading || this.closed) return;
+    this.dirty = false;
+    const tr = this.transcript;
+    try {
+      store.save(this.address, {
+        v: CHAT_COPY_VERSION,
+        savedAt: Date.now(),
+        path: this.found.path,
+        low: tr.startOf(COPY_MESSAGES) ?? this.low,
+        end: this.end,
+        skipHead: tr.startOf(COPY_MESSAGES) === null && this.skipHead,
+        skipTail: this.skipTail,
+        transcript: tr.dump(COPY_MESSAGES),
+      });
+    } catch {}
+  }
+
+  private saveSoon() {
+    if (!this.deps.store) return;
+    this.dirty = true;
+    if (this.saveTimer || this.closed) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.flush();
+    }, SAVE_AFTER_MS);
   }
 
   /**
@@ -353,16 +470,23 @@ export class AgentChat implements ChatFeed {
   /** A world update: read soon when this agent's terminal changed (cheap when it did not). */
   onWorld() {
     if (this.closed) return;
-    if (this.watched) this.screenSoon(0);
+    const t = this.deps.terminal(this.address);
+    // the screen is read again when the agent's state changed, not on every refresh
+    const now = statusSig(t);
+    if (now !== this.screenSig) {
+      this.screenSig = now;
+      if (this.watched) this.screenSoon(0);
+    }
     if (this.busy) return;
-    if (signature(this.deps.terminal(this.address)) !== this.readSig) this.schedule(this.watched ? 0 : 300);
+    if (signature(t) !== this.readSig) this.schedule(this.watched ? 0 : 300);
   }
 
   async loadEarlier(): Promise<boolean> {
     if (this.earlier) return this.earlier;
     this.earlier = this.back(async () => {
       const hc = this.deps.hc();
-      if (!hc || !this.found || !this.transcript) return this.low > 0;
+      // not read from the machine yet (offline, showing the copy): there may be more once it is
+      if (!hc || !this.found || !this.transcript) return this.seeded || this.low > 0;
       const gen = this.gen;
       try {
         await this.readBack(hc, this.transcript.messages.length + PAGE_MESSAGES, MAX_PAGE_READ, gen, { urgent: this.watched, publish: true });
@@ -399,6 +523,7 @@ export class AgentChat implements ChatFeed {
     }
     this.prompt = null;
     this.emit();
+    this.stirredAt = Date.now();
     this.poke();
     this.screenSoon(300);
   }
@@ -429,6 +554,7 @@ export class AgentChat implements ChatFeed {
   private emit() {
     if (this.transcript) {
       const changed = this.transcript.takeChanged();
+      if (changed.size || this.transcript.messages.length !== this.messages.length || this.transcript.metaVersion !== this.metaVersion) this.saveSoon();
       const live = new Set<string>();
       const next = this.transcript.messages.map((m) => {
         live.add(m.id);
@@ -468,15 +594,18 @@ export class AgentChat implements ChatFeed {
     this.timer = setTimeout(() => this.tick(), ms);
   }
 
-  private interval(st: string | undefined): number {
+  private interval(st: ReturnType<typeof statusOf> | undefined): number {
     if (this.bursting) return BURST_MS;
-    if (this.watched) return st === "working" || st === "blocked" ? WATCHED_FAST_MS : WATCHED_MS;
+    if (this.watched) return st === "working" || st === "blocked" ? WATCHED_FAST_MS : this.lively(st) || this.loading ? WATCHED_MS : WATCHED_QUIET_MS;
     return st === "working" ? BG_WORKING_MS : st === "blocked" ? BG_BLOCKED_MS : BG_IDLE_MS;
   }
 
-  /** A watched feed long-polls its transcript (one exec waits for new bytes), others read on a timer. */
+  /**
+   * A watched feed whose agent is lively long-polls its transcript (one exec waits for new bytes).
+   * A quiet one reads once and then waits for an event; unwatched ones read on a timer.
+   */
   private longPoll(): number {
-    if (!this.watched || this.loading || !this.found || this.bursting) return 0;
+    if (!this.watched || this.loading || !this.found || this.bursting || !this.lively()) return 0;
     return this.found.format === "claude" ? LONG_POLL_S : LONG_POLL_CODEX_S;
   }
 
@@ -492,10 +621,12 @@ export class AgentChat implements ChatFeed {
     this.busy = true;
     let done = false;
     let waited = false;
+    const began = Date.now();
     try {
       const hc = this.deps.hc();
       if (!hc?.alive) {
-        if (!this.loading) this.setReadError("Not connected, retrying");
+        // showing the copy from the phone while the host connects is no error
+        if (!this.loading && !this.seeded) this.setReadError("Not connected, retrying");
       } else if (t) {
         waited = this.longPoll() > 0;
         await this.serial(async () => {
@@ -523,7 +654,9 @@ export class AgentChat implements ChatFeed {
         this.emit();
       }
       if (!this.watched) this.trim();
-      const again = this.failures ? Math.min(30_000, 1_000 * 2 ** Math.min(this.failures, 5)) : waited ? 0 : this.interval(st);
+      // stirred while this read was on its way: look again at once
+      const stirred = this.watched && this.stirredAt >= began;
+      const again = this.failures ? Math.min(30_000, 1_000 * 2 ** Math.min(this.failures, 5)) : waited || stirred ? 0 : this.interval(st);
       this.schedule(again);
     }
   }
@@ -536,6 +669,8 @@ export class AgentChat implements ChatFeed {
       const found = await this.locate(hc, t, pids);
       if (!found) {
         // gone for sure (exit 3: no session / no transcript): only then the chat goes
+        this.copy = null;
+        this.deps.store?.remove(this.address);
         if (this.available || this.transcript) {
           this.reset(null);
           this.emit();
@@ -547,9 +682,16 @@ export class AgentChat implements ChatFeed {
         return;
       }
       if (!this.found || found.path !== this.found.path || found.size < this.next) {
-        const gen = this.reset(found);
-        await this.loadTail(hc, gen);
-        return;
+        const copy = this.copy;
+        this.copy = null;
+        if (!copy || copy.state.path !== found.path || found.size < copy.state.end) {
+          const gen = this.reset(found);
+          await this.loadTail(hc, gen);
+          return;
+        }
+        // the same conversation as the copy on the phone: go on from where it stopped
+        this.resume(found, copy);
+        this.backfill(hc, this.gen);
       }
     }
     if (this.found?.format === "codex" && this.bursting) {
@@ -578,6 +720,20 @@ export class AgentChat implements ChatFeed {
     const gen = this.reset(found);
     this.emit();
     await this.loadTail(hc, gen);
+  }
+
+  /** Takes the copy from the phone as the transcript read so far: what is on screen stays as it is. */
+  private resume(found: Found, copy: { state: ChatCopy; transcript: Transcript }) {
+    const shown = this.messages;
+    this.reset(found);
+    this.transcript = copy.transcript;
+    this.metaVersion = copy.transcript.metaVersion;
+    for (const m of shown) this.cache.set(m.id, m);
+    this.low = copy.state.low;
+    this.end = this.next = copy.state.end;
+    this.skipHead = !!copy.state.skipHead;
+    this.skipTail = !!copy.state.skipTail;
+    this.loading = false;
   }
 
   private reset(found: Found | null): number {
@@ -793,6 +949,8 @@ export class AgentChat implements ChatFeed {
         this.tail = new Uint8Array(0);
         this.skipTail = true;
       }
+      // that was all of it: no second call to find nothing
+      if (Number.isFinite(size) && this.next >= size) break;
     }
     return any;
   }

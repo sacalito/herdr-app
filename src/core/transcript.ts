@@ -151,6 +151,19 @@ function imageBlock(b: any): ChatBlock | null {
 /** An entry with the byte offset of its line in the file (for stable ids where the entry has none). */
 export type Entry = { at: number; value: any };
 
+/** A Transcript as data (dump / restore). */
+export type TranscriptState = {
+  format: "claude" | "codex";
+  messages: ChatMessage[];
+  /** byte offset of each message's first line, same order */
+  at: number[];
+  meta: ChatMeta | null;
+  metaAt: Record<keyof ChatMeta, number>;
+  maxContext: number;
+  todos: TodoItem[] | null;
+  todosAt: number;
+};
+
 /**
  * The parsed conversation. append() takes newer entries, prepend() older ones (loadEarlier); tool
  * results find their tool call either way. Messages are mutable inside; `changed` lists the ids
@@ -177,6 +190,50 @@ export class Transcript {
   metaVersion = 0;
 
   constructor(readonly format: "claude" | "codex") {}
+
+  /**
+   * Everything needed to go on from here later (the copy kept on the phone): the newest `keep`
+   * messages as they are (not copied: serialize at once) and where each one's first line is.
+   */
+  dump(keep = Infinity): TranscriptState {
+    const messages = this.messages.length > keep ? this.messages.slice(-keep) : this.messages;
+    return {
+      format: this.format,
+      messages,
+      at: messages.map((m) => this.firstAt.get(m.id) ?? 0),
+      meta: this.meta,
+      metaAt: this.metaAt,
+      maxContext: this.maxContext,
+      todos: this.todos,
+      todosAt: this.todosAt,
+    };
+  }
+
+  /** A transcript as dump() left it (it takes the messages as its own); null when the state is not one. */
+  static restore(s: TranscriptState | null | undefined): Transcript | null {
+    if (!s || (s.format !== "claude" && s.format !== "codex") || !Array.isArray(s.messages) || !Array.isArray(s.at) || s.at.length !== s.messages.length) return null;
+    const t = new Transcript(s.format);
+    for (let i = 0; i < s.messages.length; i++) {
+      const m = s.messages[i]!;
+      if (!m || typeof m.id !== "string" || !Array.isArray(m.blocks)) return null;
+      t.messages.push(m);
+      t.byId.set(m.id, m);
+      t.firstAt.set(m.id, Number(s.at[i]) || 0);
+      for (const b of m.blocks) if (b?.kind === "tool" && typeof b.id === "string") t.tools.set(b.id, b);
+    }
+    t.meta = s.meta ?? null;
+    t.metaAt = { model: s.metaAt?.model ?? -1, contextPct: s.metaAt?.contextPct ?? -1, mode: s.metaAt?.mode ?? -1 };
+    t.maxContext = Number(s.maxContext) || 0;
+    t.todos = Array.isArray(s.todos) ? s.todos : null;
+    t.todosAt = typeof s.todosAt === "number" ? s.todosAt : -1;
+    return t;
+  }
+
+  /** Byte offset of the first line of the oldest message kept by dump(keep); null when it keeps them all. */
+  startOf(keep: number): number | null {
+    if (this.messages.length <= keep) return null;
+    return this.firstAt.get(this.messages[this.messages.length - keep]!.id) ?? null;
+  }
 
   private setMeta<K extends keyof ChatMeta>(key: K, value: ChatMeta[K]) {
     if (value === undefined || this.curAt < this.metaAt[key]) return;

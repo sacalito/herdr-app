@@ -143,6 +143,8 @@ export class WorldBuilder {
   private lastJson = "";
   /** ms epoch of the last events.subscribe bytes (heartbeats every 15 s): the session's watchdog */
   lastEventAt = 0;
+  /** a fact of this terminal changed on the hub (status, turn, title...): its chat reads now */
+  onTerminalEvent?: (address: string, type: string) => void;
 
   /**
    * onWorld: the world changed (UI). onRefresh: after every refresh, changed or not (feeds look at
@@ -195,7 +197,14 @@ export class WorldBuilder {
         onData: (bytes) => {
           this.lastEventAt = Date.now();
           // any fact change (heartbeats aside) means the world may have changed: one refresh per burst
-          if (lines.push(bytes).some((e) => !isHeartbeat(e))) this.soon();
+          let any = false;
+          for (const e of lines.push(bytes)) {
+            if (isHeartbeat(e)) continue;
+            any = true;
+            const a = e?.params?.terminal;
+            if (typeof a === "string") this.onTerminalEvent?.(a, String(e.params.type ?? ""));
+          }
+          if (any) this.soon();
         },
         onClose: () => {},
       });

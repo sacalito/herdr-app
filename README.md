@@ -39,6 +39,8 @@ phone ──ssh (your key)──> host ── hc connect ──> herdr-core ─�
     `cloudflared access ssh --service-token-id ... --service-token-secret ...`.
 - **Chat view** reads the agent's own transcript on its machine (Claude Code: `~/.claude/sessions/<pid>.json`
   -> `~/.claude/projects/<dir>/<session>.jsonl`) and sends with `terminal.send`, `terminal.keys`, `terminal.interrupt`.
+  It is local first: each conversation is kept on the phone, a chat opens from that copy at once, and only what
+  the agent wrote since is read, when herdr-core says its terminal changed.
 - **Terminal view**: xterm.js over `terminal.attach`.
 
 ## Updates
@@ -53,6 +55,8 @@ code ship as a new App Store / APK build. The update check sends only what every
 The app asks for everything at setup and keeps it only on the device (iOS Keychain / Android Keystore,
 behind Face ID / fingerprint): host, port, user, the command to run, your SSH private key (imported or
 generated in the app), and the Cloudflare service token. Nothing is built into the app or sent anywhere else.
+The copies of your conversations (for the instant chat) are files in the app's own storage; removing a host
+removes them.
 
 Lock the key to the API on the host (`~/.ssh/authorized_keys`):
 

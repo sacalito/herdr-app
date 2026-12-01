@@ -28,7 +28,7 @@ import type {
 import { HcClient, HcError, type Channel } from "./hc";
 import { WorldBuilder, EMPTY_WORLD } from "./world-builder";
 import { runLayout } from "./layout";
-import { AgentChat, Limiter } from "./chat";
+import { AgentChat, Limiter, type ChatStore } from "./chat";
 import { b64text, base64Encode, utf8Encode } from "./bytes";
 import { LIST_SESSIONS, MAX_SESSIONS, isSessionId, parseSessions } from "./sessions";
 import * as files from "./files";
@@ -59,6 +59,8 @@ export type SessionExtras = {
 export type SessionOptions = {
   /** what the last session saved (snapshot()): its world and chats are shown at once, marked not connected */
   snapshot?: SessionSnapshot | null;
+  /** each conversation's copy on the phone: chats open from it and only read what is new */
+  chatStore?: ChatStore;
 };
 
 export function createSession(profile: Profile, secrets: ProfileSecrets, connect: Connect, opts: SessionOptions = {}): HerdrSession & SessionExtras {
@@ -85,6 +87,10 @@ class Session implements HerdrSession, SessionExtras {
   private watchdog: ReturnType<typeof setInterval>;
   /** chats saved on the phone, used once when a feed is made */
   private seeds = new Map<string, ChatMessage[]>();
+  private chatStore?: ChatStore;
+  /** agents whose feed is still to be made (one per turn of the event loop: each reads its copy from the phone) */
+  private preload: string[] = [];
+  private preloading = false;
 
   constructor(
     private profile: Profile,
@@ -98,6 +104,9 @@ class Session implements HerdrSession, SessionExtras {
         if (w.connected) this.syncFeeds(w);
       },
     );
+    this.chatStore = opts.chatStore;
+    // a hub event names its terminal: that agent's chat reads now
+    this.builder.onTerminalEvent = (address) => this.feeds.get(address)?.stir();
     if (opts.snapshot) {
       this.builder.seed(opts.snapshot.world);
       for (const [a, msgs] of Object.entries(opts.snapshot.chats ?? {})) if (msgs?.length) this.seeds.set(a, msgs);
@@ -288,6 +297,7 @@ class Session implements HerdrSession, SessionExtras {
           hc: () => (this.hc?.alive ? this.hc : null),
           terminal: (a) => this.builder.terminal(a),
           limiter: this.limiter,
+          store: this.chatStore,
         },
         seed,
       );
@@ -309,8 +319,22 @@ class Session implements HerdrSession, SessionExtras {
       }
     const rank = { blocked: 0, working: 1, done: 2, idle: 3 } as const;
     const agents = [...w.agents].sort((x, y) => rank[x.status] - rank[y.status] || y.since - x.since);
-    for (const a of agents) if (a.program.key === "claude" || a.program.key === "codex") this.feed(a.address);
+    this.preload = agents.filter((a) => (a.program.key === "claude" || a.program.key === "codex") && !this.feeds.has(a.address)).map((a) => a.address);
+    this.preloadNext();
     for (const f of this.feeds.values()) f.onWorld();
+  }
+
+  /** Makes the missing feeds one at a time, so reading their copies never holds the screen. */
+  private preloadNext() {
+    if (this.preloading || !this.preload.length) return;
+    this.preloading = true;
+    setTimeout(() => {
+      this.preloading = false;
+      if (this.ended) return;
+      const a = this.preload.shift();
+      if (a && this.builder.terminal(a)) this.feed(a).onWorld();
+      this.preloadNext();
+    }, 0);
   }
 
   async send(address: string, text: string): Promise<void> {
@@ -321,6 +345,7 @@ class Session implements HerdrSession, SessionExtras {
     // hc waits for the person's draft (up to 60 s) and ~3 s of quiet before it types
     await this.need().call("terminal.send", { terminal: address, text }, { timeoutMs: 120_000 });
     if (slash) this.feeds.get(address)?.expectSwitch();
+    this.feeds.get(address)?.stir();
     this.builder.soon();
   }
 
@@ -398,6 +423,11 @@ class Session implements HerdrSession, SessionExtras {
     return listCommands(hc, m, t ? programOf(t)?.key : undefined, t?.foreground?.cwd ?? t?.cwd);
   }
 
+  /** Writes every conversation's copy that changed, now (the app goes to the background). */
+  flush(): void {
+    for (const f of this.feeds.values()) f.flush();
+  }
+
   /** What to save on the phone for an instant next start (item 7). */
   snapshot(): SessionSnapshot {
     const chats: Record<string, ChatMessage[]> = {};
@@ -408,7 +438,9 @@ class Session implements HerdrSession, SessionExtras {
         b.kind === "image" ? { kind: "image", mediaType: b.mediaType } : b.kind === "tool" && b.result && b.result.text.length > 2048 ? { ...b, result: { ...b.result, text: b.result.text.slice(0, 2048) + "\n…" } } : b,
       ),
     });
-    for (const [a, f] of this.feeds) if (f.messages.length) chats[a] = f.messages.slice(-SNAPSHOT_MESSAGES).map(lean);
+    this.flush();
+    // with a chat store every conversation has its own file: the snapshot only carries the world
+    if (!this.chatStore) for (const [a, f] of this.feeds) if (f.messages.length) chats[a] = f.messages.slice(-SNAPSHOT_MESSAGES).map(lean);
     return { savedAt: Date.now(), world: this.world, chats };
   }
 
@@ -425,11 +457,13 @@ class Session implements HerdrSession, SessionExtras {
   async keys(address: string, keys: string[]): Promise<void> {
     await this.need().call("terminal.keys", { terminal: address, keys }, { timeoutMs: 30_000 });
     this.builder.soon();
+    this.feeds.get(address)?.stir();
   }
 
   async interrupt(address: string): Promise<void> {
     await this.need().call("terminal.interrupt", { terminal: address }, { timeoutMs: 30_000 });
     this.builder.soon();
+    this.feeds.get(address)?.stir();
   }
 
   async put(address: string, name: string, bytes: Uint8Array): Promise<string> {

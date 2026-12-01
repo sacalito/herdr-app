@@ -54,6 +54,10 @@ function firstProfile(): Profile | undefined {
 
 function saveSnapshot({ profile, session }: HostEntry) {
   if (profile.id === DEMO_PROFILE.id || !realSessionsWired()) return;
+  // the chats' copies: whatever the link is doing
+  try {
+    session.flush?.();
+  } catch {}
   // only what a live connection showed: a half-built or lost world must not replace a good one
   if (session.state.kind !== "connected" || !session.world.connected) return;
   if (typeof (session as Partial<HerdrSession>).snapshot !== "function") return;

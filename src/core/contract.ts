@@ -261,6 +261,8 @@ export interface HerdrSession {
   commands(address: string): Promise<SlashCommand[]>;
   /** what to save on the phone for an instant next start */
   snapshot(): SessionSnapshot;
+  /** write what changed in the chats' copies on the phone, now (optional: the mock keeps none) */
+  flush?(): void;
   /** register this phone for push (Needs you / Done) on the hub: platform token stored in a herdr-core document */
   registerPush(device: { platform: "ios" | "android"; token: string; name: string }): Promise<void>;
   /** remove this phone from the hub's push list */

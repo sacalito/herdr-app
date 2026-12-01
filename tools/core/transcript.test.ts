@@ -61,6 +61,29 @@ describe("claude transcript", () => {
     expect(b.kind === "tool" && [b.summary, b.result]).toEqual(["/a/b.ts", { text: "r", isError: true }]);
   });
 
+  test("dump / restore: the copy goes on where it stopped (a late tool result, a split message, the newest N)", () => {
+    const t = new Transcript("claude");
+    const [q, think, call, result, answer] = turn(7);
+    t.append(entries([...turn(1), ...turn(2), q, think, call]));
+    const state = JSON.parse(JSON.stringify(t.dump()));
+    const r = Transcript.restore(state)!;
+    expect(r.messages).toEqual(t.messages);
+    expect(r.takeChanged().size).toBe(0);
+    expect(r.pendingTool()?.id).toBe("tool-7");
+    r.append(entries([result, answer]));
+    t.append(entries([result, answer]));
+    expect(r.messages).toEqual(t.messages);
+    expect((r.messages[7]!.blocks[1] as any).result.text).toBe("out 7");
+    expect(r.meta).toEqual(t.meta);
+    // the newest 2 only, and where reading back starts again
+    const cut = t.dump(2);
+    expect(cut.messages.map((m) => m.id)).toEqual(t.messages.slice(-2).map((m) => m.id));
+    expect(t.startOf(2)).toBe(cut.at[0]!);
+    expect(t.startOf(100)).toBe(null);
+    expect(Transcript.restore({ ...state, at: [] })).toBe(null);
+    expect(Transcript.restore(null)).toBe(null);
+  });
+
   test("takeChanged reports touched messages", () => {
     const t = new Transcript("claude");
     t.append(entries(turn(1).slice(0, 3)));
