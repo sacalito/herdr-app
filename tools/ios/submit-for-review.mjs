@@ -83,9 +83,12 @@ if (VID) {
   }
 }
 
-// --- 4. What's New ---
-const locs = VID ? (await get(`/v1/appStoreVersions/${VID}/appStoreVersionLocalizations`)).data : [];
-if (!VID) would(`set What's New = ${JSON.stringify(WHATS_NEW)} on every localization`);
+// --- 4. What's New --- (Apple refuses it on the app's first version: nothing released before)
+const released = (await get(`/v1/apps/${APP_ID}/appStoreVersions?filter[platform]=IOS&filter[appStoreState]=READY_FOR_SALE,REPLACED_WITH_NEW_VERSION,REMOVED_FROM_SALE,DEVELOPER_REMOVED_FROM_SALE&limit=1`)).data;
+const firstVersion = !released.length;
+const locs = VID && !firstVersion ? (await get(`/v1/appStoreVersions/${VID}/appStoreVersionLocalizations`)).data : [];
+if (firstVersion) console.log("▶ What's New: skipped (first version)");
+else if (!VID) would(`set What's New = ${JSON.stringify(WHATS_NEW)} on every localization`);
 for (const l of locs) {
   if (l.attributes.whatsNew === WHATS_NEW) {
     console.log(`▶ What's New [${l.attributes.locale}]: ${JSON.stringify(WHATS_NEW)}`);
