@@ -2,10 +2,11 @@
 //
 // The phone asks the system for its own push token (APNs on iOS, FCM on Android; no Expo push service) and
 // hands it to every connected host with session.registerPush(); the host's sender (herdr-web) pushes when an
-// agent turns Needs you / Done. A push carries the agent's terminal address in its data:
+// agent turns Needs you / Done. A push carries the agent's terminal address, its hub (core id), turn and status time:
 //   tap            -> that agent's pane opens
-//   Approve / Deny -> the prompt's option is picked (feed.choose)
+//   Approve / Deny -> the prompt's option is picked (feed.choose), only on that hub and that same question
 //   Reply          -> the typed text is sent (as the prompt's "tell it what to do instead", else a message)
+// The rules for the buttons (src/core/push-answer.ts): no hub / turn, wrong hub, moved on = nothing is sent.
 // The categories and action ids are the native side's (targets/notifications.ts). Everything here also works
 // with a local notification: Settings > Notifications > "Send a test notification".
 import * as Device from "expo-device";
@@ -14,7 +15,8 @@ import { router } from "expo-router";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
 import { ACTION, CATEGORY_DONE, CATEGORY_PROMPT, registerNotificationCategories } from "../../targets/notifications";
-import type { ChatFeed, HerdrSession } from "../core/contract";
+import type { HerdrSession } from "../core/contract";
+import { answer, canAct, findHub, hostToOpen, OpenInstead, readAnswer, type Answer } from "../core/push-answer";
 import { lookingAt } from "./looking";
 import { useNav } from "./nav";
 import { toast } from "./overlay";
@@ -26,10 +28,6 @@ export const pushSupported = Platform.OS === "ios" || Platform.OS === "android";
 const CHANNEL = "agents";
 /** Notifications.AndroidImportance.HIGH (heads-up, with sound) */
 const IMPORTANCE_HIGH = 6 as Notifications.AndroidImportance;
-/** an Approve / Deny / Reply waits this long for the host to be connected and the prompt to be read */
-const ACT_WAIT_MS = 20_000;
-/** an answer older than this is dropped instead of sent late (the agent may be asking something else by then) */
-const ACT_MAX_AGE_MS = 120_000;
 
 // ---------------------------------------------------------------------------------------------
 // What Settings shows.
@@ -115,6 +113,20 @@ export async function setPush(on: boolean): Promise<boolean> {
   return true;
 }
 
+/** The test's data: like herdr-web's push (hub, turn, since), so its buttons answer for real. */
+function testData(host: HostView, agent: HostView["world"]["agents"][number], blocked: boolean): Record<string, unknown> {
+  const hub = host.session.coreId;
+  const turn = host.session.turnOf?.(agent.address);
+  return {
+    address: agent.address,
+    profile: host.profile.id,
+    test: true,
+    kind: blocked ? "blocked" : "done",
+    ...(hub ? { hub } : {}),
+    ...(typeof turn === "number" ? { turn, since: agent.since } : {}),
+  };
+}
+
 /** A local notification shaped like the real push, with its buttons, a few seconds from now. */
 export async function sendTestNotification(hosts: HostView[]): Promise<void> {
   if (!pushSupported) return toast("Notifications need the phone app.", "info");
@@ -127,7 +139,7 @@ export async function sendTestNotification(hosts: HostView[]): Promise<void> {
       content: {
         title: pick ? `${pick.agent.spaceName} ${blocked ? "needs you" : "is done"}` : "An agent needs you",
         body: blocked ? "Test: it is asking before it runs a command." : "Test: it finished its turn.",
-        data: pick ? { address: pick.agent.address, profile: pick.host.profile.id, test: true } : { test: true },
+        data: pick ? testData(pick.host, pick.agent, blocked) : { test: true },
         categoryIdentifier: blocked ? CATEGORY_PROMPT : CATEGORY_DONE,
         sound: true,
       },
@@ -140,75 +152,24 @@ export async function sendTestNotification(hosts: HostView[]): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Answering from the notification.
-
-type Answer = { action: "open" | "approve" | "deny" | "reply"; address: string; profile?: string; text?: string; at: number };
-
-const YES = /^\W*(\d+[.)]\s*)?(yes|allow|approve|accept|proceed|continue|ok)\b/i;
-const NO = /^\W*(\d+[.)]\s*)?(no|deny|reject|cancel|stop)\b/i;
-
-function until(ok: () => boolean, sub: (fn: () => void) => () => void, ms: number): Promise<boolean> {
-  if (ok()) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const done = (v: boolean) => {
-      clearTimeout(timer);
-      off();
-      resolve(v);
-    };
-    const off = sub(() => ok() && done(true));
-    const timer = setTimeout(() => done(ok()), ms);
-  });
-}
-
-/** Does what the button said on that agent. Throws with a sentence for the user when it cannot. */
-export async function answer(session: HerdrSession, a: Answer): Promise<void> {
-  if (Date.now() - a.at > ACT_MAX_AGE_MS) throw new Error("That was too long ago. Open the agent to answer.");
-  if (typeof (session as Partial<HerdrSession>).wake === "function") session.wake();
-  if (!(await until(() => session.state.kind === "connected", (fn) => session.subscribe(fn), ACT_WAIT_MS))) throw new Error("Not connected to the host.");
-  const feed: ChatFeed = session.chat(a.address);
-  const sub = (fn: () => void) => feed.subscribe(fn);
-  if (a.action === "reply") {
-    const text = a.text?.trim();
-    if (!text) return;
-    // a prompt may still be open: then the text goes in as "no, do this instead"
-    await until(() => !feed.loading, sub, 6_000);
-    if (feed.prompt) await feed.choose(null, text);
-    else await session.send(a.address, text);
-    return;
-  }
-  if (!(await until(() => !!feed.prompt, sub, 10_000)) || !feed.prompt) throw new Error("It is not waiting for an answer any more.");
-  const options = feed.prompt.options;
-  const tell = feed.prompt.tellInsteadKeys?.join(" ");
-  if (a.action === "approve") {
-    const at = options.findIndex((o) => YES.test(o.label));
-    await feed.choose(at < 0 ? 0 : at);
-    return;
-  }
-  const at = options.findIndex((o) => NO.test(o.label) && o.keys.join(" ") !== tell);
-  if (at >= 0) await feed.choose(at);
-  else await session.keys(a.address, ["esc"]);
-}
+// Answering from the notification: what a button may do is src/core/push-answer.ts.
 
 /** A failed answer has to be seen with the app closed too: it comes back as a notification. */
-function report(what: string, e: unknown, address: string, profile?: string) {
+function report(what: string, e: unknown, address: string, profile?: string, hub?: string) {
   const text = `${what}: ${message(e)}`;
   if (AppState.currentState === "active") return toast(text);
-  Notifications.scheduleNotificationAsync({ content: { title: "Sac Herd", body: text, data: { address, ...(profile ? { profile } : {}) } }, trigger: null }).catch(() => {});
-}
-
-/** The host a notification is about: the one it names, else the one that has this agent, else the active one. */
-function hostFor(hosts: HostView[], a: Answer): HostView | undefined {
-  return hosts.find((h) => h.profile.id === a.profile) ?? hosts.find((h) => h.world.agents.some((x) => x.address === a.address) || h.world.panes.some((p) => p.id === a.address)) ?? hosts.find((h) => h.active) ?? hosts[0];
+  // no category: a tap only opens the agent
+  Notifications.scheduleNotificationAsync({ content: { title: "Sac Herd", body: text, data: { address, ...(profile ? { profile } : {}), ...(hub ? { hub } : {}) } }, trigger: null }).catch(() => {});
 }
 
 function toAnswer(r: Notifications.NotificationResponse): Answer | null {
-  const data = (r.notification.request.content.data ?? {}) as { address?: unknown; profile?: unknown };
-  if (typeof data.address !== "string" || !data.address) return null;
   const id = r.actionIdentifier;
   const action = id === ACTION.approve ? "approve" : id === ACTION.deny ? "deny" : id === ACTION.reply ? "reply" : id === Notifications.DEFAULT_ACTION_IDENTIFIER ? "open" : null;
-  if (!action) return null;
-  return { action, address: data.address, profile: typeof data.profile === "string" ? data.profile : undefined, text: r.userText, at: Date.now() };
+  // `at` = when it was delivered: an old notification is seen as old
+  return readAnswer(r.notification.request.content.data, action, r.userText, r.notification.date);
 }
+
+const VERB = { open: "Open", approve: "Approve", deny: "Deny", reply: "Reply" } as const;
 
 /** Once at the root, inside the session provider: listeners, token registration, answers. Draws nothing. */
 export function PushBridge() {
@@ -224,19 +185,36 @@ export function PushBridge() {
     latest.current = { hosts, nav };
   }, [hosts, nav]);
 
+  const open = (host: HostView, address: string) => {
+    if (router.canDismiss()) router.dismissAll();
+    setTimeout(() => latest.current.nav.pane(host.profile.id, address), 0);
+  };
   const run = (a: Answer) => {
-    const host = hostFor(latest.current.hosts, a);
-    if (!host) {
-      waiting.current = a;
+    // a plain tap, or a push not tied to a hub and turn (older herdr-web): only opens the agent
+    if (a.action === "open" || !canAct(a)) {
+      const host = hostToOpen(latest.current.hosts, a);
+      if (!host) {
+        waiting.current = a;
+        return;
+      }
+      waiting.current = null;
+      open(host, a.address);
+      if (a.action !== "open") toast("This notification cannot answer. Answer it here.", "info");
       return;
     }
     waiting.current = null;
-    if (a.action === "open") {
-      if (router.canDismiss()) router.dismissAll();
-      setTimeout(() => latest.current.nav.pane(host.profile.id, a.address), 0);
-      return;
-    }
-    answer(host.session, a).catch((e) => report(a.action === "approve" ? "Approve" : a.action === "deny" ? "Deny" : "Reply", e, a.address, host.profile.id));
+    // a button acts only on the host the push came from: its core id is the push's hub
+    void findHub(() => latest.current.hosts, a.hub!).then((host) => {
+      if (!host) {
+        if (router.canDismiss()) router.dismissAll();
+        report(VERB[a.action], new Error("It came from a host that is not open in Sac Herd."), a.address);
+        return;
+      }
+      answer(host.session, a).catch((e) => {
+        if (e instanceof OpenInstead) open(host, a.address);
+        report(VERB[a.action], e, a.address, host.profile.id, a.hub);
+      });
+    });
   };
   const runRef = useRef(run);
   useEffect(() => {
