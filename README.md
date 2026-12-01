@@ -9,6 +9,18 @@ Website: [sacherd.sacal.dev](https://sacherd.sacal.dev) · [Privacy policy](http
 
 Status: planning, nothing built yet.
 
+## Works with herdr-web
+
+Sac Herd and [herdr-web](https://github.com/sacalito/herdr-web) (the web UI) are built to work together on one hub:
+
+- herdr-web runs on the hub (Docker, herdr-core inside). Sac Herd connects to that same core
+  (`docker exec -i herdr-web herdr-core connect`) and shows the same machines, spaces, tabs and live terminals.
+- **Push notifications** come from herdr-web: the app writes its device token to the hub's `sacherd-push`
+  document and herdr-web sends Needs you / Done (APNs, FCM), also when the app is closed.
+- Same look: the app reuses herdr-web's themes, icons and code.
+
+Each one also works alone; without herdr-web the app has no push.
+
 ## How it works
 
 The app talks to herdr-core directly. No server of its own:

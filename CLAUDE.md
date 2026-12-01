@@ -9,6 +9,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
 - No bloat. The app talks to herdr-core only (SSH -> `hc connect`); no server of its own. Only exception: it asks
   `sacherd.sacal.dev/updates` for JS updates (below).
+- Built to work with herdr-web (`~/github/sacalito/herdr-web`) on one hub: same core, same spaces/tabs, push sent by
+  herdr-web (below). A change to either side of that = check the other repo.
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
   TypeScript (`server/hc/connection.ts`, `server/herdr.ts`, `server/layout.ts`) instead of rewriting them.
 
