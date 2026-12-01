@@ -1,7 +1,8 @@
 # Sac Herd
 
 Native iOS and Android app, a client for [herdr-core](https://herdr.dev/core): your machines, spaces and coding
-agents, with a live terminal view and a chat view of each agent (Claude Code, Codex).
+agents, with a live terminal view and a chat view of each agent (Claude Code, Codex). The iOS build also runs on
+Apple Silicon Macs (M1 and newer) as an iPad app, from TestFlight or the Mac App Store.
 
 > Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.
 

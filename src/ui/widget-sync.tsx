@@ -2,6 +2,7 @@
 import { useEffect } from "react";
 import { Platform } from "react-native";
 import { updateAgentSummary } from "../../targets/widgets";
+import { isMac } from "./platform";
 import { useHosts } from "./session-context";
 
 export function WidgetSync() {
@@ -18,7 +19,8 @@ export function WidgetSync() {
         else if (a.status === "done") done++;
       }
     }
-    updateAgentSummary({ needs, working, done }).catch(() => {});
+    // no Live Activity on a Mac
+    updateAgentSummary({ needs, working, done }, { liveActivity: !isMac }).catch(() => {});
   }, [hosts]);
   return null;
 }

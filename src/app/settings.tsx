@@ -10,6 +10,7 @@ import { playSound } from "../ui/alerts";
 import { clearCrash, lastCrash } from "../ui/crash-log";
 import * as haptics from "../ui/haptics";
 import { Card, Center, Header, IconButton, Row, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
+import { isMac } from "../ui/platform";
 import { PRIVACY_URL, SUPPORT_URL, WEBSITE_URL, openLink } from "../ui/links";
 import { authenticate, canLock } from "../ui/lock";
 import { Logo } from "../ui/logo";
@@ -201,8 +202,12 @@ export default function Settings() {
                 </Tap>
               ))}
             </View>
-            <Separator inset={45} />
-            <Row icon={Vibrate} title="Haptics" toggle={p.haptics} onToggle={(v) => setPrefs({ haptics: v })} />
+            {isMac ? null : (
+              <>
+                <Separator inset={45} />
+                <Row icon={Vibrate} title="Haptics" toggle={p.haptics} onToggle={(v) => setPrefs({ haptics: v })} />
+              </>
+            )}
           </Card>
 
           <SectionTitle>Notifications</SectionTitle>

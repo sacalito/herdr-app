@@ -4,6 +4,9 @@ Native iOS + Android app for herdr-core, named **Sac Herd** (store and home scre
 scheme, file names). Never "Herdr" or its logo in the app name or icon: they belong to the Herdr team. What it is and how it works: `README.md`.
 
 ## Rules for this repo
+- **Apple Silicon Macs** run the iOS build as an iPad app ("iPhone and iPad Apps on Apple Silicon Macs" is on in App
+  Store Connect; no Mac target, same TestFlight / OTA / push). Mac-only behaviour goes through `isMac`
+  (`src/ui/platform.ts`, from `expo-device`): JS only, ships by OTA.
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.

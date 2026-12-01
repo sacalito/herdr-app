@@ -17,6 +17,7 @@ import { quote } from "../format";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
+import { isMac } from "../platform";
 import { alpha, font, themed, useTheme } from "../theme";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
@@ -146,7 +147,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
       actions: [
         { label: "Paste image", icon: ClipboardPaste, onPress: paste },
         { label: "Photos", icon: ImageIcon, onPress: () => run("Photos", pickPhotos) },
-        ...(Platform.OS !== "web" ? [{ label: "Take a photo", icon: Camera, onPress: () => run("Camera", takePhoto) }] : []),
+        ...(Platform.OS !== "web" && !isMac ? [{ label: "Take a photo", icon: Camera, onPress: () => run("Camera", takePhoto) }] : []),
         { label: "Files", icon: Paperclip, onPress: () => run("Files", pickFiles) },
         { label: "Prompt history", icon: History, hint: history.length ? String(history.length) : undefined, onPress: () => setPicker("history") },
         { label: "Snippets", icon: BookMarked, hint: snippets.length ? String(snippets.length) : undefined, onPress: () => setPicker("snippets") },
