@@ -159,6 +159,19 @@ jobs:
           OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
         run: node tools/ota/ota.mjs register android --runtime "$RUNTIME_VERSION" --version "$VERSION"
 
+      - id: aab
+        name: Build the Play bundle
+        env:
+          SACHERD_KEYSTORE_PASSWORD: ${{ secrets.SACHERD_KEYSTORE_PASSWORD }}
+          SACHERD_FORMAT: aab
+        run: tools/android/release.sh
+
+      - id: play
+        name: Upload to Google Play (internal testing)
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: node tools/android/play-upload.mjs "dist/sacherd-$VERSION.aab" "$VERSION" internal
+
       - name: Clean up
         if: always()
         continue-on-error: true
@@ -180,6 +193,8 @@ jobs:
             if [ -z "$FAILED" ] && { [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; }; then FAILED="$name"; fi
           done <<EOF
           Checkout=${{ steps.checkout.outcome }}
+          Play bundle=${{ steps.aab.outcome }}
+          Google Play upload=${{ steps.play.outcome }}
           Decide tag and version=${{ steps.tag.outcome }}
           Set up JDK 21=${{ steps.java.outcome }}
           Set up Android SDK=${{ steps.android.outcome }}
