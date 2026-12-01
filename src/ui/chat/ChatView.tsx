@@ -15,14 +15,15 @@ import { Button, IconButton, Tap } from "../kit";
 import { MAX_WIDTH, alpha, font, themed, useTheme } from "../theme";
 import { clearRunning, closeResume, useResumeRequest, useRunning } from "./commands";
 import { Composer } from "./Composer";
-import { ChatContext, machineOf, useChat, type ChatCtx } from "./context";
+import { ChatContext, machineOf, useChat, useChatKey, type ChatCtx } from "./context";
 import { ImageViewer } from "./ImageViewer";
 import { Markdown } from "./Markdown";
 import { Message, OutBubble } from "./Message";
 import { MetaBar } from "./MetaBar";
 import { PromptCard } from "./PromptCard";
 import { ResumeSheet } from "./ResumeSheet";
-import { dropOut, reconcile, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
+import { splitKey } from "./key";
+import { dropOut, reconcile, resumeOutbox, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
 import { TodoStrip } from "./TodoStrip";
 
 const useStyles = themed((t) => ({
@@ -120,13 +121,13 @@ type Row = { key: string; kind: "msg"; message: ChatMessage; divider: string | n
 const dividerOf = (time: number) => new Date(time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 const searchable = (m: ChatMessage) => m.blocks.map((b) => (b.kind === "text" ? b.text : b.kind === "tool" ? `${b.name} ${b.summary}` : "")).join("\n").toLowerCase();
 
-const RowView = memo(function RowView({ row, now, busy }: { row: Row; now: number; busy: boolean }) {
+const RowView = memo(function RowView({ row, now }: { row: Row; now: number }) {
   const s = useStyles();
   const chat = useChat();
   if (row.kind === "out")
     return (
       <View style={[s.item, { marginTop: 14 }]}>
-        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.feed, chat.address, row.out.id, busy)} onDrop={() => chat && dropOut(chat.address, row.out.id)} />
+        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.key, row.out.id)} onDrop={() => chat && dropOut(chat.key, row.out.id)} />
       </View>
     );
   return (
@@ -137,13 +138,22 @@ const RowView = memo(function RowView({ row, now, busy }: { row: Row; now: numbe
   );
 });
 
-export function ChatView({ session, address, agent, folder, onOpenTerminal }: { session: HerdrSession; address: string; agent?: Agent; /** the pane's folder, absolute (for @file and "Open file") */ folder?: string; onOpenTerminal: () => void }) {
+export function ChatView({ session, address, agent, folder, onOpenTerminal, active = true }: { session: HerdrSession; address: string; agent?: Agent; /** the pane's folder, absolute (for @file and "Open file") */ folder?: string; onOpenTerminal: () => void; /** on screen now (chat view picked, screen focused, app in the foreground): the feed reads fast only then */ active?: boolean }) {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const feed = useMemo(() => session.chat(address), [session, address]);
+  // watched only while on screen: hidden behind the terminal, another screen or the app in the background = slow reads
+  useEffect(() => {
+    feed.watch(active);
+    return () => feed.watch(false);
+  }, [feed, active]);
   const { messages, prompt, available, loading, activity, meta, todos, partial, readError } = useFeed(feed);
-  const outbox = useOutbox(address);
+  // this host's agent: chips, drafts, the outbox and the rest are kept under host + address
+  const key = useChatKey(session, address);
+  const outbox = useOutbox(key);
+  // what was waiting for the connection (or cut off when the app stopped) is read back and sent
+  useEffect(() => resumeOutbox(splitKey(key).profileId, session), [key, session]);
   const now = useNow();
   const list = useRef<FlatList<Row>>(null);
   const [away, setAway] = useState(false);
@@ -155,7 +165,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal }: { 
   const working = agent?.status === "working";
 
   // -- search in this chat (opened from the pane's menu): the messages loaded so far, with next / previous
-  const searching = useSearching(address);
+  const searching = useSearching(key);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const matches = useMemo(() => {
@@ -180,7 +190,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal }: { 
   }, [messages, outbox, foundId]);
 
   // the transcript now has a message that was in the outbox: the bubble hands over to the real one
-  useEffect(() => reconcile(address, messages), [address, messages]);
+  useEffect(() => reconcile(key, messages), [key, messages]);
 
   // a new message at the bottom while scrolled up (older ones loading at the top do not count)
   const newestId = messages[messages.length - 1]?.id;
@@ -242,8 +252,8 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal }: { 
   // with the keyboard up there is no home indicator to clear: the box sits 8 px above the keys
   const dockInset = useAnimatedStyle(() => ({ paddingBottom: interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
 
-  const ctx = useMemo<ChatCtx>(() => ({ session, feed, address, machine: machineOf(address), folder }), [session, feed, address, folder]);
-  const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} busy={working} />, [now, working]);
+  const ctx = useMemo<ChatCtx>(() => ({ session, feed, address, key, machine: machineOf(address), folder }), [session, feed, address, key, folder]);
+  const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} />, [now]);
 
   // no transcript at all (and not because it cannot be read right now): this pane has no chat
   if (!available && !loading && !readError) {
@@ -286,7 +296,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal }: { 
             <Text style={s.searchCount} numberOfLines={1}>{query.trim().length < 2 ? "" : matches.length ? `${Math.min(cursor, matches.length - 1) + 1} of ${matches.length}` : "None"}</Text>
             <IconButton icon={ChevronUp} size={19} label="Older match" disabled={matches.length < 2} onPress={() => setCursor((c) => (c + 1) % matches.length)} style={s.searchBtn} />
             <IconButton icon={ChevronDown} size={19} label="Newer match" disabled={matches.length < 2} onPress={() => setCursor((c) => (c - 1 + matches.length) % matches.length)} style={s.searchBtn} />
-            <IconButton icon={X} size={19} label="Close the search" onPress={() => (setSearching(address, false), setQuery(""))} style={s.searchBtn} />
+            <IconButton icon={X} size={19} label="Close the search" onPress={() => (setSearching(key, false), setQuery(""))} style={s.searchBtn} />
           </Animated.View>
         )}
         {searching && more && query.trim().length >= 2 && (
@@ -374,7 +384,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal }: { 
           <View style={[s.item, { gap: 8 }]}>
             {todos && !prompt && <TodoStrip todos={todos} working={working} />}
             {prompt && <PromptCard key={prompt.question} prompt={prompt} feed={feed} session={session} address={address} />}
-            <Composer session={session} feed={feed} address={address} working={working} promptOpen={!!prompt} feedKey={feedKey} folder={folder} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={toBottom} />
+            <Composer session={session} feed={feed} address={address} chatKey={key} working={working} promptOpen={!!prompt} feedKey={feedKey} folder={folder} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={toBottom} />
           </View>
         </Animated.View>
         {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}

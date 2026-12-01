@@ -33,6 +33,7 @@ import {
   type TerminalHandle,
 } from "../terminal";
 import { clipboardImage } from "./chat/attach";
+import { useChatKey } from "./chat/context";
 import { takeTerminalInserts, useTerminalInserts } from "./drafts";
 import { attempt, sheet, toast } from "./overlay";
 import { setPrefs, usePrefs } from "./prefs";
@@ -213,14 +214,15 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
   }, [session, address]);
 
   // paths queued by other screens (Files > "Insert path into the terminal")
-  const queued = useTerminalInserts(address);
+  const insertKey = useChatKey(session, address);
+  const queued = useTerminalInserts(insertKey);
   useEffect(() => {
     if (!active || !queued) return;
     const id = setTimeout(() => {
-      for (const path of takeTerminalInserts(address)) term.current?.insertPath(path);
+      for (const path of takeTerminalInserts(insertKey)) term.current?.insertPath(path);
     }, 400);
     return () => clearTimeout(id);
-  }, [active, queued, address]);
+  }, [active, queued, insertKey]);
 
   return (
     <TerminalView

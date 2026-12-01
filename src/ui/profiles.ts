@@ -1,16 +1,23 @@
-// The host profiles on this phone. The list (nothing secret) and each profile's secrets are separate
-// Keychain / Keystore items; the secrets are only read when a session opens.
+// The host profiles on this phone. The list and each key's meta (nothing secret) are state files (storage.ts);
+// each profile's secrets are a Keychain / Keystore item, only read when a session opens.
+// Secrets sit in numbered slots (sacherd.secrets.<id>.<n>; slot 0 = plain sacherd.secrets.<id>, from older builds)
+// and the meta names the slot in use: replacing a key writes a new slot, then the meta, then deletes the old slot,
+// so a failed or interrupted replace leaves the old key working.
 import { useSyncExternalStore } from "react";
 import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
 import { publicKeyOf } from "./keygen";
 import { prefs, setPrefs } from "./prefs";
+import { deleteOutbox } from "./chat/outbox-file";
 import { deleteChatCopies } from "./chat-copies";
+import { deleteFileCache } from "./files/io";
 import { deleteSnapshot } from "./snapshots";
 import { keyRead } from "./unlock";
 import { ProtectedReadError, getJson, getProtected, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
 
 const LIST_KEY = "sacherd.profiles";
 const secretKey = (id: string) => `sacherd.secrets.${id}`;
+/** the Keychain item of one slot; slot 0 (or none) = the plain name older builds used */
+export const slotKey = (id: string, slot: number | undefined) => (slot ? `${secretKey(id)}.${slot}` : secretKey(id));
 
 /** The built-in demo: no host, no key. Opens the mock session (also what app reviewers use). */
 export const DEMO_PROFILE: Profile = {
@@ -57,31 +64,54 @@ export function blankProfile(): Profile {
 }
 
 /** What is known about a profile's saved key without unlocking it. */
-export type KeyMeta = { protection: Protection; /** "ssh-ed25519 AAAA... sacherd", when it could be worked out */ publicKey: string | null };
+export type KeyMeta = {
+  protection: Protection;
+  /** "ssh-ed25519 AAAA... sacherd", when it could be worked out */
+  publicKey: string | null;
+  /** the secrets' slot (slotKey); missing = 0, saved by an older build */
+  slot?: number;
+};
 const metaKey = (id: string) => `sacherd.keymeta.${id}`;
 export const keyMeta = (id: string) => getJson<KeyMeta | null>(metaKey(id), null);
 
 const unlockPrompt = (profile: Profile | undefined) => `Unlock your key for ${profile?.name || profile?.host || "this host"}`;
 
-/** Adds or replaces a profile; secrets are replaced only when given. */
+/**
+ * Adds or replaces a profile; secrets are replaced only when given. Order: the secrets (a new slot), the meta
+ * pointing to it, the old slot deleted, then the list. A failed secrets or meta write throws and changes nothing.
+ */
 export async function saveProfile(profile: Profile, secrets?: ProfileSecrets): Promise<void> {
+  if (secrets) {
+    const old = await keyMeta(profile.id);
+    const slot = (old?.slot ?? 0) + 1;
+    const key = slotKey(profile.id, slot);
+    const protection = await setProtected(key, JSON.stringify(secrets), unlockPrompt(profile));
+    try {
+      await setJson(metaKey(profile.id), { protection, publicKey: publicKeyOf(secrets.privateKey, "sacherd"), slot } satisfies KeyMeta);
+    } catch (e) {
+      await removeProtected(key).catch(() => {});
+      throw e;
+    }
+    // the old key is no longer pointed to; a delete that fails only leaves an unused item
+    if (old) await removeProtected(slotKey(profile.id, old.slot)).catch(() => {});
+  }
   const at = list.findIndex((p) => p.id === profile.id);
   list = at < 0 ? [...list, profile] : list.map((p) => (p.id === profile.id ? profile : p));
   await setJson(LIST_KEY, list);
-  if (secrets) {
-    const protection = await setProtected(secretKey(profile.id), JSON.stringify(secrets), unlockPrompt(profile));
-    await setJson(metaKey(profile.id), { protection, publicKey: publicKeyOf(secrets.privateKey, "sacherd") } satisfies KeyMeta);
-  }
   changed();
 }
 
 export async function deleteProfile(id: string): Promise<void> {
   list = list.filter((p) => p.id !== id);
   await setJson(LIST_KEY, list);
+  const meta = await keyMeta(id);
+  if (meta?.slot) await removeProtected(slotKey(id, meta.slot));
   await removeProtected(secretKey(id));
   await removeItem(metaKey(id));
+  deleteFileCache(id);
   deleteSnapshot(id);
   deleteChatCopies(id);
+  deleteOutbox(id);
   if (prefs().keepConnected.includes(id)) setPrefs({ keepConnected: prefs().keepConnected.filter((x) => x !== id) });
   changed();
 }
@@ -99,7 +129,7 @@ export async function loadSecrets(id: string): Promise<ProfileSecrets> {
   if (asks) keyRead("start");
   let raw: string;
   try {
-    raw = await getProtected(secretKey(id), meta.protection, unlockPrompt(profileById(id)));
+    raw = await getProtected(slotKey(id, meta.slot), meta.protection, unlockPrompt(profileById(id)));
   } catch (e) {
     if (asks) keyRead("fail");
     throw e;

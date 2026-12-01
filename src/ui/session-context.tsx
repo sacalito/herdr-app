@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from "react-native";
 import type { HerdrSession, Profile, SessionState, World } from "../core/contract";
 import { prefs, setPrefs } from "./prefs";
+import { resumeOutbox } from "./chat/store";
 import { DEMO_PROFILE, loadSecrets, profileById, saveProfile } from "./profiles";
 import { readSnapshot, writeSnapshot } from "./snapshots";
 import { ProtectedReadError } from "./storage";
@@ -99,6 +100,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const old = before.find((e) => e.profile.id === profile.id);
       old?.session.close();
       commit({ entries: old ? before.map((e) => (e === old ? entry : e)) : [...before, entry] });
+      // messages written while offline (saved on the phone) go out once this host is connected
+      if (profile.id !== DEMO_PROFILE.id) resumeOutbox(profile.id, entry.session);
       return entry;
     },
     [commit],

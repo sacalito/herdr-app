@@ -22,11 +22,12 @@ import { alpha, font, themed, useTheme } from "../theme";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { machineOf } from "./context";
+import type { ChatKey } from "./key";
 import { PickSheet } from "./PickSheet";
 import { loadHistory, loadSnippets, nextChipId, removeSnippet, saveSnippet, sendMessage, setChips, useChips, useHistory, useSnippets, type Chip } from "./store";
 
-// the agent's commands and its folders' listings, fetched once per chat visit
-const commandCache = new Map<string, SlashCommand[]>();
+// the agent's commands and its folders' listings, fetched once per chat visit (per host + address)
+const commandCache = new Map<ChatKey, SlashCommand[]>();
 const lsCache = new Map<string, FileEntry[]>();
 
 /** "@src/ro" at the end of the text -> { dir: "src/", prefix: "ro" }; null when no @ is being typed. */
@@ -63,12 +64,12 @@ const useStyles = themed((t) => ({
   pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
 }));
 
-export function Composer({ session, feed, address, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { session: HerdrSession; feed: ChatFeed; address: string; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
+export function Composer({ session, feed, address, chatKey, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { session: HerdrSession; feed: ChatFeed; address: string; /** this host's agent (key.ts) */ chatKey: ChatKey; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
   const s = useStyles();
   const t = useTheme();
-  const text = useDraft(address);
-  const chips = useChips(address);
-  const history = useHistory(address);
+  const text = useDraft(chatKey);
+  const chips = useChips(chatKey);
+  const history = useHistory(chatKey);
   const snippets = useSnippets();
   const [canPaste, setCanPaste] = useState(false);
   const [picker, setPicker] = useState<"history" | "snippets" | null>(null);
@@ -77,9 +78,9 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
   const machine = machineOf(address);
 
   useEffect(() => {
-    loadHistory(address);
+    loadHistory(chatKey);
     loadSnippets();
-  }, [address]);
+  }, [chatKey]);
 
   // an image on the clipboard: offer it (looked at when the app comes forward and when the box gets focus)
   const pasted = useRef(false);
@@ -102,18 +103,18 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
     async (picked: Picked[]) => {
       for (const p of picked) {
         const id = nextChipId();
-        setChips(address, (c) => [...c, { id, name: p.name, preview: p.preview }]);
+        setChips(chatKey, (c) => [...c, { id, name: p.name, preview: p.preview }]);
         try {
-          const path = await sendBeside(session, address, p, (done) => setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, progress: done } : x))));
-          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path), progress: undefined } : x)));
+          const path = await sendBeside(session, address, p, (done) => setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, progress: done } : x))));
+          setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path), progress: undefined } : x)));
           haptics.success();
         } catch (e) {
-          setChips(address, (c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
+          setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
           toast(`Send ${p.name}: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     },
-    [session, address],
+    [session, address, chatKey],
   );
 
   const run = async (what: string, pick: () => Promise<Picked[]>) => {
@@ -155,7 +156,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
       ],
     });
 
-  const removeChip = (chip: Chip) => setChips(address, (c) => c.filter((x) => x.id !== chip.id));
+  const removeChip = (chip: Chip) => setChips(chatKey, (c) => c.filter((x) => x.id !== chip.id));
 
   const uploading = chips.some((c) => !c.path && !c.failed);
   const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
@@ -164,8 +165,8 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
   /** The message as it goes out: the words first, then the attachments' paths (already quoted) on their own line. */
   const compose = () => [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
   const clear = () => {
-    setDraft(address, "");
-    setChips(address, () => []);
+    setDraft(chatKey, "");
+    setChips(chatKey, () => []);
   };
 
   const send = () => {
@@ -174,10 +175,12 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
     const resume = resumeQuery(text);
     if (resume !== null && !paths.length) {
       haptics.tap();
-      setDraft(address, "");
+      setDraft(chatKey, "");
       return openResume(address, resume);
     }
     const body = compose();
+    // the typed words alone, when attachment paths follow them: the transcript may show the paths as images
+    const words = paths.length ? text.trim() : undefined;
     haptics.bump();
     clear();
     const command = paths.length || promptOpen ? null : slashCommand(body);
@@ -188,7 +191,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
         clearRunning(address);
         toast(`${command}: ${e instanceof Error ? e.message : String(e)}`);
       });
-    } else void sendMessage(session, feed, address, body, { busy: working, viaPrompt: promptOpen });
+    } else void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
     onSent?.();
   };
 
@@ -201,6 +204,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
   const instead = async () => {
     if (!canSend) return;
     const body = compose();
+    const words = paths.length ? text.trim() : undefined;
     haptics.warn();
     clear();
     onSent?.();
@@ -210,7 +214,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
     } catch (e) {
       toast(`Stop: ${e instanceof Error ? e.message : String(e)}`);
     }
-    void sendMessage(session, feed, address, body, { busy: false });
+    void sendMessage(session, feed, chatKey, body, { busy: false, words });
   };
 
   // -- suggestions: "/" = the agent's commands and skills; "@" = files in its folder
@@ -218,14 +222,14 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
   const at = useMemo(() => (slash === null ? atToken(text) : null), [text, slash]);
   const [, bump] = useState(0);
   useEffect(() => {
-    if (slash === null || commandCache.has(address)) return;
-    commandCache.set(address, []);
+    if (slash === null || commandCache.has(chatKey)) return;
+    commandCache.set(chatKey, []);
     session.commands(address).then(
-      (list) => (commandCache.set(address, list), bump((n) => n + 1)),
-      () => commandCache.delete(address),
+      (list) => (commandCache.set(chatKey, list), bump((n) => n + 1)),
+      () => commandCache.delete(chatKey),
     );
-  }, [slash, session, address]);
-  const lsKey = at && folder ? `${address}\n${at.dir}` : null;
+  }, [slash, session, address, chatKey]);
+  const lsKey = at && folder ? `${chatKey}\n${at.dir}` : null;
   useEffect(() => {
     if (!lsKey || !at || !folder || lsCache.has(lsKey)) return;
     lsCache.set(lsKey, []);
@@ -237,7 +241,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
 
   let suggestions: Suggestion[] = [];
   if (slash !== null) {
-    const known = commandCache.get(address);
+    const known = commandCache.get(chatKey);
     const all: SlashCommand[] = known?.length ? known : SLASH_COMMANDS.map((c) => ({ name: c.name, description: c.hint, source: "builtin" }));
     suggestions = all
       .filter((c) => c.name.toLowerCase().startsWith(slash) && c.name.toLowerCase() !== slash)
@@ -276,7 +280,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
             {suggestions.map((c, i) => (
               <View key={c.key}>
                 {i > 0 && <View style={s.suggestSep} />}
-                <Tap style={s.suggestRow} scale={0.99} onPress={() => setDraft(address, c.fill)} accessibilityLabel={`${c.name}${c.hint ? `: ${c.hint}` : ""}`}>
+                <Tap style={s.suggestRow} scale={0.99} onPress={() => setDraft(chatKey, c.fill)} accessibilityLabel={`${c.name}${c.hint ? `: ${c.hint}` : ""}`}>
                   {c.dir !== undefined && (c.dir ? <Folder size={15} color={t.colors.accent} /> : <FileIcon size={15} color={t.colors.muted} />)}
                   <Text style={s.suggestName} numberOfLines={1}>{c.name}</Text>
                   <Text style={s.suggestHint} numberOfLines={1}>{c.hint ?? ""}</Text>
@@ -326,7 +330,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
             style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
             onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
-            onChangeText={(v) => setDraft(address, v)}
+            onChangeText={(v) => setDraft(chatKey, v)}
             onFocus={lookAtClipboard}
             placeholder={working ? "Message to queue…" : placeholder}
             placeholderTextColor={t.colors.dim}
@@ -365,7 +369,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
           rows={history.map((h, i) => ({ key: `${i}:${h}`, title: h, action: { icon: BookmarkPlus, label: "Save as a snippet", onPress: () => (saveSnippet(h), haptics.success(), toast("Saved as a snippet", "ok")) } }))}
           onClose={() => setPicker(null)}
           onPick={(row) => {
-            setDraft(address, row.title);
+            setDraft(chatKey, row.title);
             setPicker(null);
           }}
         />
@@ -378,7 +382,7 @@ export function Composer({ session, feed, address, working, promptOpen, placehol
           rows={snippets.map((sn) => ({ key: sn, title: sn, action: { icon: Trash2, label: "Delete this snippet", danger: true, onPress: () => removeSnippet(sn) } }))}
           onClose={() => setPicker(null)}
           onPick={(row) => {
-            setDraft(address, text.trim() ? `${text.trimEnd()} ${row.title}` : row.title);
+            setDraft(chatKey, text.trim() ? `${text.trimEnd()} ${row.title}` : row.title);
             setPicker(null);
           }}
           footer={

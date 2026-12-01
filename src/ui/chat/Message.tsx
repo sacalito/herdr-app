@@ -16,6 +16,7 @@ import { sheet, toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
 import { useChat } from "./context";
 import { Markdown } from "./Markdown";
+import { stale } from "./outbox-logic";
 import { openImage, sendMessage, type Out } from "./store";
 import { ToolGroup, type ToolBlock } from "./Tools";
 
@@ -101,11 +102,11 @@ function useActions(m: ChatMessage) {
                 icon: Quote,
                 onPress: () => {
                   const quoted = body.split("\n").map((l) => `> ${l}`).join("\n");
-                  const now = getDraft(chat.address);
-                  setDraft(chat.address, `${now ? `${now.trimEnd()}\n\n` : ""}${quoted}\n\n`);
+                  const now = getDraft(chat.key);
+                  setDraft(chat.key, `${now ? `${now.trimEnd()}\n\n` : ""}${quoted}\n\n`);
                 },
               },
-              ...(m.role === "user" ? [{ label: "Send this prompt again", icon: RotateCcw, onPress: () => void sendMessage(chat.session, chat.feed, chat.address, body, { busy: false }) }] : []),
+              ...(m.role === "user" ? [{ label: "Send this prompt again", icon: RotateCcw, onPress: () => void sendMessage(chat.session, chat.feed, chat.key, body) }] : []),
             ]
           : []),
       ],
@@ -113,30 +114,51 @@ function useActions(m: ChatMessage) {
   };
 }
 
-const OUT_LABEL: Record<Out["state"], string> = { sending: "Sending…", queued: "Queued: it reads this when the turn ends", sent: "Sent", failed: "Not sent" };
+/** What a message on its way says under it, and what can be done with it. */
+function outStatus(out: Out, now: number): { label: string; busy?: boolean; alert?: "bad" | "warn"; action?: string; canDrop?: boolean } {
+  if (out.checking) return { label: "Checking the chat…", busy: true };
+  switch (out.state) {
+    case "sending":
+      return { label: now - (out.sentAt ?? out.time) > 5000 ? "Still sending…" : "Sending…", busy: true };
+    case "queued":
+      return { label: "Queued: it reads this when the turn ends" };
+    case "sent":
+      return { label: "Sent" };
+    case "waiting":
+      // never sent by itself after 10 minutes: the agent may have moved on
+      return stale(out, now) ? { label: "Not sent yet", alert: "warn", action: "Send now", canDrop: true } : { label: "Waiting for the connection", canDrop: true };
+    case "unsure":
+      return { label: out.error ? `May not have arrived. ${out.error}` : "May not have arrived", alert: "warn", action: "Send again", canDrop: true };
+    case "failed":
+      return { label: `Not sent${out.error ? `: ${out.error}` : ""}`, alert: "bad", action: "Retry", canDrop: true };
+  }
+}
 
 /** A message that was just sent and is not in the transcript yet, with where it is. */
 export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop }: { out: Out; now: number; onRetry: () => void; onDrop: () => void }) {
   const s = useStyles();
   const t = useTheme();
-  const slow = out.state === "sending" && now - out.time > 5000;
+  const st = outStatus(out, now);
+  const color = st.alert === "bad" ? t.colors.blocked : st.alert === "warn" ? t.colors.working : undefined;
   return (
     <View style={s.user}>
-      <View style={[s.bubble, out.state !== "sent" && { opacity: out.state === "failed" ? 1 : 0.72 }, out.state === "failed" && { borderWidth: 1, borderColor: t.colors.blocked }]}>
+      <View style={[s.bubble, { opacity: color ? 1 : 0.72 }, !!color && { borderWidth: 1, borderColor: color }]}>
         <Text style={s.userText} selectable>{out.text}</Text>
       </View>
-      {out.state === "failed" ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginRight: 4 }}>
-          <Text style={[s.time, { color: t.colors.blocked }]} numberOfLines={1}>Not sent{out.error ? `: ${out.error}` : ""}</Text>
-          <Tap onPress={onRetry} hitSlop={10} accessibilityLabel="Try sending again"><Text style={[s.outAction, { color: t.colors.accent }]}>Retry</Text></Tap>
-          <Tap onPress={onDrop} hitSlop={10} accessibilityLabel="Remove this message"><Text style={s.outAction}>Remove</Text></Tap>
-        </View>
-      ) : (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginRight: 4 }}>
-          {out.state === "sending" && <Spinner size={11} color={t.colors.dim} />}
-          <Text style={s.time}>{slow ? "Still sending…" : OUT_LABEL[out.state]}</Text>
-        </View>
-      )}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: st.action || st.canDrop ? 12 : 6, marginRight: 4 }}>
+        {st.busy && <Spinner size={11} color={t.colors.dim} />}
+        <Text style={[s.time, color && { color }, { flexShrink: 1 }]} numberOfLines={3}>{st.label}</Text>
+        {!!st.action && (
+          <Tap onPress={onRetry} hitSlop={10} accessibilityLabel={st.action === "Send now" ? "Send this message now" : "Check the chat, then send it if it is not there"}>
+            <Text style={[s.outAction, { color: t.colors.accent }]}>{st.action}</Text>
+          </Tap>
+        )}
+        {st.canDrop && !st.busy && (
+          <Tap onPress={onDrop} hitSlop={10} accessibilityLabel="Delete this message">
+            <Text style={s.outAction}>Delete</Text>
+          </Tap>
+        )}
+      </View>
     </View>
   );
 });
