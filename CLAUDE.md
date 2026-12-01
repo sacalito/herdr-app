@@ -27,8 +27,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Android native build**: bump `app.json` + `package.json` version, tag `v<version>` -> `android-release.yml`:
   signed APK on GitHub Releases + signed AAB released on Google Play internal testing (`tools/android/play-upload.mjs`).
   `versionCode` comes from the version (1.2.3 -> 1002003). A version bump does not change the OTA runtime.
-- **Checks**: `ci.yml` on every push / PR: typecheck, lint, core tests; native Android build (hosted) and native iOS
-  build (Mac mini runner, pushes only).
+  Runs on our own Linux runner (label `sacherd-android`, 32 cores, since 2026-12-01: ~10 min vs 35+ min hosted). It
+  has no preinstalled tools like a hosted runner: every tool comes from a setup step BEFORE its first use (node too).
+- **Checks**: `ci.yml` on every push / PR: typecheck, lint, core tests; native Android build (`sacherd-android`
+  runner on pushes, hosted on pull requests) and native iOS build (Mac mini runner, pushes only). Public repo: a
+  self-hosted runner never takes a `pull_request` job. One runner = one job at a time (CI waits for a release).
 - **Push notifications** are sent by herdr-web on the hub (APNs + FCM), not by this repo; the app only registers its
   device token in the hub's `sacherd-push` document.
 - **Actions secrets** (values in the owner's private secrets repo): App Store Connect key/ids, Apple team id, Mac login
