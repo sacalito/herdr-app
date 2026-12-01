@@ -57,6 +57,14 @@ jobs:
       - id: checkout
         uses: actions/checkout@v5
 
+      # before the tag step: it reads app.json with node (our own runner has no node preinstalled)
+      - id: node
+        name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
       - id: tag
         name: Decide tag and version
         env:
@@ -84,13 +92,6 @@ jobs:
         with:
           # the default list asks for 'tools', which Google removed; gradle fetches platforms/build-tools itself
           packages: platform-tools
-
-      - id: node
-        name: Set up Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
 
       - id: bun
         name: Set up Bun
