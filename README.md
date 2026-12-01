@@ -42,7 +42,9 @@ phone ──ssh (your key)──> host ── hc connect ──> herdr-core ─�
 - **Chat view** reads the agent's own transcript on its machine (Claude Code: `~/.claude/sessions/<pid>.json`
   -> `~/.claude/projects/<dir>/<session>.jsonl`) and sends with `terminal.send`, `terminal.keys`, `terminal.interrupt`.
   It is local first: each conversation is kept on the phone, a chat opens from that copy at once, and only what
-  the agent wrote since is read, when herdr-core says its terminal changed.
+  the agent wrote since is read, when herdr-core says its terminal changed. Messages written offline wait on the
+  phone and go out on reconnect. The live answer comes from a watch-only `terminal.attach` (never types or
+  resizes), only while the chat is on screen.
 - **Terminal view**: xterm.js over `terminal.attach`.
 
 ## Updates
@@ -54,11 +56,11 @@ code ship as a new App Store / APK build. The update check sends only what every
 
 ## Your settings stay on your phone
 
-The app asks for everything at setup and keeps it only on the device (iOS Keychain / Android Keystore,
-behind Face ID / fingerprint): host, port, user, the command to run, your SSH private key (imported or
-generated in the app), and the Cloudflare service token. Nothing is built into the app or sent anywhere else.
-The copies of your conversations (for the instant chat) are files in the app's own storage; removing a host
-removes them.
+The app asks for everything at setup and keeps it only on the device. Your SSH private key (imported or
+generated in the app) and the Cloudflare service token are in the iOS Keychain / Android Keystore, behind
+Face ID / fingerprint, for this device only. Host, port, user, the command to run and your preferences are files
+in the app's own storage, like the copies of your conversations (for the instant chat), messages waiting to be
+sent and downloaded files. Nothing is built into the app or sent anywhere else; removing a host removes all of it.
 
 Lock the key to the API on the host (`~/.ssh/authorized_keys`):
 

@@ -61,3 +61,23 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   node tools/ota/ota.mjs rollback ios <update-id>     # back to an older update (re-served as a new one)
   ```
   The next `ota.yml` run on `main` publishes again: roll back, then fix or revert on `main`.
+
+## How the app keeps things (2026-12-01)
+- **Keychain / Keystore = secrets only** (SSH key, Cloudflare token), in slots `sacherd.secrets.<id>[.<n>]` pointed to
+  by `KeyMeta.slot`: a key replace writes the new slot, then the meta, then deletes the old one (`src/ui/profiles.ts`).
+- Everything else is files (`src/ui/state-files.ts`, `getJson`/`setJson` API): `Documents/state/` (prefs, host list,
+  key meta, history, snippets, macros; moved out of the Keychain on first read), `Documents/chats/<profile>/`
+  (conversation copies, `src/ui/chat-copies.ts`), `Documents/outbox/<profile>.json` (unsent messages),
+  `cache/files/<profile>/` (downloads, written piece by piece). Deleting a host deletes all of its.
+- Per-agent UI state is keyed `chatKey(profile, address)` (`src/ui/chat/key.ts`): two hosts can have the same `t4`.
+- **Outbox** (`src/ui/chat/store.ts`, rules in `outbox-logic.ts`): waiting (offline, sent on reconnect if < 10 min,
+  older = "Send now"), unsure (killed / timed out mid-send), failed. Retry re-reads the transcript first: there is no
+  message id in `terminal.send`, that check is the only dedupe.
+- **Feeds read fast only while watched**: `ChatFeed.watch(on)` from a visible chat (`ChatView active`), not from a
+  subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
+  (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s
+  `terminal.read`.
+- **Notification buttons** act only when the push's `hub` (core id), `turn` and `since` (sent by herdr-web
+  `server/apns.ts`) still match, and Approve only picks a yes-like option (`src/core/push-answer.ts`). Pushes
+  without them only open the agent.
+- Lint: `npx expo lint src tools` (CI). Never change `package.json` `scripts` for it: scripts are in the OTA fingerprint.
