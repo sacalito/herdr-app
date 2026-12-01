@@ -1,4 +1,5 @@
-# Build the signed Sac Herd APK and attach it to a GitHub Release, on a GitHub-hosted runner.
+# Build the signed Sac Herd APK and attach it to a GitHub Release, on our own Linux runner (label sacherd-android:
+# 32 cores, Gradle cache kept between runs; hosted runners took 30+ min). Tags are only pushed by us.
 # Runs on every pushed tag v<version> (must match app.json expo.version) and by hand (default tag
 # v<app.json version>; created at the dispatched commit if it doesn't exist yet).
 # Signing: tools/android/release.sh with the release keystore from secrets (SACHERD_KEYSTORE_BASE64,
@@ -34,7 +35,7 @@ defaults:
 jobs:
   apk:
     if: github.repository == 'sacalito/herdr-app'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sacherd-android]
     timeout-minutes: 60
     env:
       CI: '1'
