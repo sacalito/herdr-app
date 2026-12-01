@@ -2,7 +2,7 @@
   "expo": {
     "name": "Sac Herd",
     "slug": "sacherd",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -73,7 +73,12 @@
         }
       ],
       "expo-sharing",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": false
+        }
+      ],
       "expo-video",
       [
         "expo-local-authentication",
