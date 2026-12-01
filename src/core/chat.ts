@@ -20,14 +20,19 @@
 // is quiet (a check every 15 s). Unwatched ones read every 20 s while the agent works, else only when
 // their terminal changed (status, turn, title) or every 3 min, keeping the newest 300 messages. loadEarlier() goes back a page at a time. A new session in the same
 // terminal (/clear, /resume) starts the feed over. A failed read keeps the chat and retries (readError).
-// The screen (terminal.read) is read for a blocked agent's question, and about every second for a
-// watched agent that works (activity line + the answer being written) or waits; never otherwise.
+// The screen is read (terminal.read) for a blocked agent's question. A watched agent that works or
+// waits is followed live instead (src/core/screen.ts: terminal.attach as an observer into a headless
+// xterm, its text at most every 150 ms: activity line, the answer being written, the question); when
+// that cannot run, its screen is read about every second. Never otherwise.
+// Watched = a view that is on screen said so (watch(true): the chat shown, the app in the foreground);
+// a view that only subscribes (a Home row, a notification's answer) reads at the unwatched pace.
 import type { ChatActivity, ChatFeed, ChatMessage, ChatMeta, ChatPrompt, TodoItem } from "./contract";
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines, type TranscriptState } from "./transcript";
 import { enrichPrompt, keysOnScreen, parseActivity, parsePartial, parsePrompt, parseResumePicker, squash } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
+import { ScreenStream } from "./screen";
 
 /** first paint: this much of the file's end, extended (backwards) until it holds 2 messages */
 const FIRST_TAIL = 48 * 1024;
@@ -46,7 +51,7 @@ const CHUNK = 1024 * 1024;
 const MAX_LINE = 16 * 1024 * 1024;
 const MAX_FIRST_READ = 8 * 1024 * 1024;
 const MAX_PAGE_READ = 24 * 1024 * 1024;
-/** watched (the UI subscribed): working / blocked agents, others */
+/** watched (a view on screen): working / blocked agents, others */
 const WATCHED_FAST_MS = 1_000;
 const WATCHED_MS = 2_000;
 /** watched and quiet (no event, nothing sent, not working): nothing to read; looked at this often anyway */
@@ -67,10 +72,12 @@ const BURST_FOR_MS = 10_000;
 /** a watched feed's long-poll: one exec waits this long on the machine for the transcript to grow */
 const LONG_POLL_S = 15;
 const LONG_POLL_CODEX_S = 5;
-/** a watched feed's screen reads while the agent works / waits */
+/** a watched feed's screen reads while the agent works / waits (when the live screen cannot run) */
 const SCREEN_MS = 1_000;
 /** subagent progress, while watched and a Task / Agent call is open */
 const SUBAGENTS_MS = 4_000;
+/** a live screen that failed or ended on its own: screen reads, then another try after this long */
+const STREAM_RETRY_MS = 30_000;
 
 /** Runs hc calls at most `max` at a time; urgent ones (a watched feed) jump the queue. */
 export class Limiter {
@@ -253,6 +260,13 @@ export class AgentChat implements ChatFeed {
   backfilling = false;
 
   private listeners = new Set<() => void>();
+  /** views on screen now (watch(true)); render subscribers do not count */
+  private watchers = 0;
+  /** the live screen while watched and working / blocked (null: none, or screen reads instead) */
+  private stream: ScreenStream | null = null;
+  private streamOpening = false;
+  /** no live screen before this time (a failed attach); Infinity = it cannot run here */
+  private streamRetryAt = 0;
   private cache = new Map<string, ChatMessage>();
   private transcript: Transcript | null = null;
   private metaVersion = -1;
@@ -344,9 +358,19 @@ export class AgentChat implements ChatFeed {
     this.schedule(0);
   }
 
-  /** someone (the UI) is looking: read fast, keep paged-back history */
+  /** someone is looking at this chat right now: read fast, keep paged-back history */
   get watched() {
-    return this.listeners.size > 0;
+    return this.watchers > 0 && !this.closed;
+  }
+
+  /** true while the screen is followed live (terminal.attach) instead of read */
+  get streaming() {
+    return !!this.stream && !this.stream.ended;
+  }
+
+  /** the transcript file shown now (followed, or the copy's until the machine answers); null = none known */
+  get file(): string | null {
+    return this.found?.path ?? this.copy?.state.path ?? null;
   }
 
   /** the Claude Code transcript followed now (its folder holds the agent's other sessions) */
@@ -358,24 +382,46 @@ export class AgentChat implements ChatFeed {
     return this.closed;
   }
 
+  /** Change notifications only: subscribing does not make the feed read faster (watch() does). */
   subscribe(cb: () => void) {
-    const first = !this.listeners.size;
     this.listeners.add(cb);
-    if (first) {
+    // one exception: a blocked agent whose question is not read yet (a notification's answer waits for it)
+    if (!this.prompt && this.status() === "blocked") this.poke();
+    return () => {
+      this.listeners.delete(cb);
+    };
+  }
+
+  /**
+   * A view is on screen (the chat shown, its screen focused, the app in the foreground): read fast until
+   * the returned function is called. Catches up at once (a long-poll, the screen).
+   */
+  watch(): () => void {
+    if (this.closed) return () => {};
+    this.watchers++;
+    if (this.watchers === 1) {
       this.poke();
       this.screenSoon(0);
     }
+    let done = false;
     return () => {
-      this.listeners.delete(cb);
-      if (!this.listeners.size) {
-        // unwatched: no screen reads
-        const was = this.activity || this.partial;
-        this.activity = null;
-        this.partial = null;
-        if (was) this.emit();
-        this.trim();
-      }
+      if (done) return;
+      done = true;
+      this.watchers--;
+      if (!this.watchers) this.unwatched();
     };
+  }
+
+  /** Nobody looks any more: no screen reads, no live screen, back to the newest messages. */
+  private unwatched() {
+    if (this.screenTimer) clearTimeout(this.screenTimer);
+    this.screenTimer = null;
+    this.closeStream();
+    const was = this.activity || this.partial;
+    this.activity = null;
+    this.partial = null;
+    if (was) this.emit();
+    this.trim();
   }
 
   /** Stops reading for good (the session calls it when the terminal is gone). */
@@ -387,6 +433,8 @@ export class AgentChat implements ChatFeed {
     if (this.timer) clearTimeout(this.timer);
     if (this.screenTimer) clearTimeout(this.screenTimer);
     this.timer = this.screenTimer = null;
+    this.closeStream();
+    this.watchers = 0;
     this.listeners.clear();
   }
 
@@ -477,6 +525,8 @@ export class AgentChat implements ChatFeed {
       this.screenSig = now;
       if (this.watched) this.screenSoon(0);
     }
+    // hc that does not send RESIZE itself: the size the world sees
+    if (this.stream && !this.stream.notifies && t?.cols && t.rows) this.stream.resize(t.cols, t.rows);
     if (this.busy) return;
     if (signature(t) !== this.readSig) this.schedule(this.watched ? 0 : 300);
   }
@@ -955,7 +1005,10 @@ export class AgentChat implements ChatFeed {
     return any;
   }
 
-  /** The watched feed's screen loop: about every second while the agent works or waits (or a picker is open). */
+  /**
+   * The watched feed's screen loop: while the agent works or waits, the live screen (opened here, closed
+   * when it stops), else (or until it is open) a read about every second; also while a picker is open.
+   */
   private screenSoon(ms: number) {
     if (this.closed || !this.watched) return;
     if (this.screenTimer) clearTimeout(this.screenTimer);
@@ -969,6 +1022,11 @@ export class AgentChat implements ChatFeed {
     const st = t ? statusOf(t) : undefined;
     const hc = this.deps.hc();
     const active = st === "working" || st === "blocked" || this.bursting || !!this.prompt;
+    if (hc?.alive && t && (st === "working" || st === "blocked")) {
+      // live: the stream hands on every change, nothing to read (a status change wakes this loop again)
+      if (this.streaming) return;
+      this.openStream(hc, t);
+    } else this.closeStream();
     if (hc?.alive && t) {
       this.screenBusy = true;
       try {
@@ -982,6 +1040,62 @@ export class AgentChat implements ChatFeed {
     if (active) this.screenSoon(SCREEN_MS);
   }
 
+  /** Starts the live screen (once at a time); until it is open, and when it cannot be, the screen is read. */
+  private openStream(hc: HcClient, t: HcTerminal) {
+    if (this.stream || this.streamOpening || Date.now() < this.streamRetryAt) return;
+    this.streamOpening = true;
+    const wanted = () => {
+      const now = this.deps.terminal(this.address);
+      const st = now ? statusOf(now) : undefined;
+      return !this.closed && this.watched && this.deps.hc() === hc && (st === "working" || st === "blocked");
+    };
+    let s: ScreenStream | null = null;
+    ScreenStream.open(hc, this.address, { cols: t.cols, rows: t.rows }, (text) => {
+      if (s && this.stream === s) this.onStreamScreen(text);
+    })
+      .then((opened) => {
+        s = opened;
+        if (!opened) {
+          this.streamRetryAt = Infinity; // the module will not run here: screen reads for good
+          return;
+        }
+        if (opened.ended || !wanted()) {
+          opened.close();
+          return;
+        }
+        this.stream = opened;
+        opened.onEnd((why) => {
+          if (this.stream !== opened) return;
+          this.stream = null;
+          // it ended on its own (terminal gone, link lost): screen reads, another try later
+          if (why !== "closed") this.streamRetryAt = Date.now() + STREAM_RETRY_MS;
+          this.screenSoon(0);
+        });
+        if (opened.text) this.onStreamScreen(opened.text);
+      })
+      .catch(() => {
+        // refused (an older core, the terminal finished): screen reads, another try later
+        this.streamRetryAt = Date.now() + STREAM_RETRY_MS;
+      })
+      .finally(() => {
+        this.streamOpening = false;
+      });
+  }
+
+  private closeStream() {
+    const s = this.stream;
+    this.stream = null;
+    s?.close();
+  }
+
+  /** The live screen changed (at most every 150 ms). */
+  private onStreamScreen(text: string) {
+    const t = this.deps.terminal(this.address);
+    const st = t ? statusOf(t) : undefined;
+    if (this.closed || !this.watched || !t || (st !== "working" && st !== "blocked")) return;
+    this.applyScreen(text, t, st);
+  }
+
   /**
    * One screen read serves all: the question of a blocked agent (watched or not), and for a watched
    * working agent its live status line and the answer being written. No read otherwise (item 5).
@@ -992,13 +1106,25 @@ export class AgentChat implements ChatFeed {
     // Claude Code's own /resume picker leaves the agent idle: look while watched after a slash
     // command, and for as long as a picker is shown
     const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt);
-    let prompt: ChatPrompt | null = null;
-    let activity: ChatActivity | null = null;
-    let partial: string | null = null;
+    let text: string | null = null;
     if (blocked || working || picker) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
       const r = this.deps.limiter ? await this.deps.limiter.run(read, this.watched) : await read();
-      const text = r.text ?? "";
+      text = r.text ?? "";
+      // the live screen took over while this read was on its way
+      if (this.streaming) return;
+    }
+    this.applyScreen(text, t, st);
+  }
+
+  /** What the screen says (null: not looked at): the question, the activity line, the answer being written. */
+  private applyScreen(text: string | null, t: HcTerminal, st: string | undefined) {
+    const blocked = st === "blocked";
+    const working = st === "working" && this.watched;
+    let prompt: ChatPrompt | null = null;
+    let activity: ChatActivity | null = null;
+    let partial: string | null = null;
+    if (text !== null) {
       if (blocked) {
         const p = parsePrompt(text, t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
         prompt = enrichPrompt(p, this.transcript?.pendingTool() ?? null);

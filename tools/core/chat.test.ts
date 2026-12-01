@@ -101,6 +101,7 @@ describe("AgentChat (Claude Code)", () => {
     expect([feed.loading, feed.available]).toEqual([true, false]);
     let fired = 0;
     let sawNoChatWhileLoaded = false;
+    feed.watch(); // on screen: paged-back history is kept
     feed.subscribe(() => {
       fired++;
       if (!feed.loading && !feed.available) sawNoChatWhileLoaded = true;
@@ -238,12 +239,15 @@ describe("AgentChat (Claude Code)", () => {
     expect(feed.messages.length).toBe(300);
     expect((feed.messages.at(-1)!.blocks[0] as any).text).toBe("answer 1000");
     const off = feed.subscribe(() => {});
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     while (await feed.loadEarlier());
     expect(feed.messages.length).toBe(3000);
     expect(new Set(feed.messages.map((x) => x.id)).size).toBe(3000);
     expect((feed.messages[0]!.blocks[0] as any).text.startsWith("question 1 ")).toBe(true);
     expect(feed.messages.flatMap((x) => x.blocks).filter((b) => b.kind === "tool" && !b.result).length).toBeLessThanOrEqual(1);
-    off(); // the last watcher leaves: back to 300
+    off(); // a render subscriber leaving changes nothing
+    expect(feed.messages.length).toBe(3000);
+    unwatch(); // the last watcher leaves: back to 300
     expect(feed.messages.length).toBe(300);
     feed.close();
   }, 20000);
@@ -276,6 +280,7 @@ describe("AgentChat (Claude Code)", () => {
     expect(feed.activity).toBeNull();
     let fired = 0;
     const off = feed.subscribe(() => fired++);
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     await until(() => feed.activity !== null);
     expect(feed.activity).toEqual({ line: "Herding…", elapsed: "3s", detail: "↓ 20 tokens", tool: "Bash(make)" });
     const after = fired;
@@ -288,6 +293,7 @@ describe("AgentChat (Claude Code)", () => {
     feed.poke();
     await until(() => feed.activity === null);
     off();
+    unwatch();
     feed.close();
   }, 10000);
 
@@ -297,6 +303,7 @@ describe("AgentChat (Claude Code)", () => {
     const term: HcTerminal = { address: "srv/t7", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
     const feed = new AgentChat("srv/t7", { hc: () => m.hc as any, terminal: () => term });
     const off = feed.subscribe(() => {});
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     await until(() => feed.messages.length === 6);
     // /clear: same pid, new id, no file yet -> empty chat at once, still available, not loading
     m.switchSession("new-0001");
@@ -322,6 +329,7 @@ describe("AgentChat (Claude Code)", () => {
     await until(() => feed.messages.length === 3, 4000);
     expect(Date.now() - t1).toBeLessThan(3000);
     off();
+    unwatch();
     feed.close();
   }, 20000);
 
@@ -332,6 +340,7 @@ describe("AgentChat (Claude Code)", () => {
     const term: HcTerminal = { address: "srv/t8", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "idle" } };
     const feed = new AgentChat("srv/t8", { hc: () => m.hc as any, terminal: () => term });
     const off = feed.subscribe(() => {});
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     await until(() => !feed.loading);
     feed.expectSwitch(); // the app sent "/resume"
     await until(() => feed.prompt !== null, 3000);
@@ -343,6 +352,7 @@ describe("AgentChat (Claude Code)", () => {
     m.setScreen("> ");
     await until(() => feed.prompt === null, 4000);
     off();
+    unwatch();
     feed.close();
   }, 10000);
 
@@ -372,6 +382,7 @@ describe("AgentChat (Claude Code)", () => {
     const limiter = new Limiter(3);
     const feed = new AgentChat("srv/t12", { hc: () => m.hc as any, terminal: () => term, limiter });
     const off = feed.subscribe(() => {});
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     await until(() => !feed.loading);
     // quiet (idle, no event): nothing is read at all
     await new Promise((r) => setTimeout(r, 300));
@@ -391,6 +402,7 @@ describe("AgentChat (Claude Code)", () => {
     await until(() => feed.messages.length === 6, 3000);
     expect(Date.now() - t0).toBeLessThan(500); // answered as soon as the file grew
     off();
+    unwatch();
     feed.close();
   }, 20000);
 
@@ -404,6 +416,7 @@ describe("AgentChat (Claude Code)", () => {
     const term: HcTerminal = { address: "srv/t13", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "blocked" } };
     const feed = new AgentChat("srv/t13", { hc: () => m.hc as any, terminal: () => term });
     const off = feed.subscribe(() => {});
+    const unwatch = feed.watch(); // on screen (subscribing alone does not watch)
     await until(() => feed.prompt !== null);
     expect(feed.prompt!.tool?.name).toBe("Bash");
     expect((feed.prompt!.tool?.input as any).command).toBe("rm -rf build");
@@ -420,6 +433,7 @@ describe("AgentChat (Claude Code)", () => {
       ["terminal.send", "use git clean instead"],
     ]);
     off();
+    unwatch();
     feed.close();
   }, 20000);
 
@@ -481,6 +495,71 @@ describe("AgentChat (Claude Code)", () => {
     other.close();
     expect(JSON.parse(saved.get("srv/t20")!).path).toBe(DIR + "new-1.jsonl");
   }, 20000);
+
+  test("live screen (hardening item 6): a watched working agent is followed by an observer attach, not read every second", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    m.setScreen("✻ Herding… (1s · esc to interrupt)\n> ");
+    let term: HcTerminal = { address: "srv/t21", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "working" }, cols: 60, rows: 6 };
+    const opened: { params: any; push: (s: string) => void; resize: (c: number, r: number) => void; closed: boolean }[] = [];
+    (m.hc as any).open = async (method: string, params: any, h: any) => {
+      expect(method).toBe("terminal.attach");
+      const o = { params, push: (x: string) => h.onData(utf8Encode(x)), resize: (c: number, r: number) => h.onResize?.(c, r), closed: false };
+      opened.push(o);
+      // the first paint comes before the answer (held by the client until then)
+      h.onData(utf8Encode("\x1b[H\x1b[2J✻ Herding… (2s · ↓ 10 tokens · esc to interrupt)\r\n> "));
+      return { result: { channel: 9, terminal: { cols: 60, rows: 6 }, resize_notifications: true }, channel: { id: 9, close: () => (o.closed = true), write() {}, resize() {}, focus() {} } };
+    };
+    const feed = new AgentChat("srv/t21", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading);
+    expect(opened.length).toBe(0); // unwatched: no stream
+    const unwatch = feed.watch();
+    await until(() => feed.activity?.elapsed === "2s", 3000);
+    // watch only, the terminal's own size, no history, RESIZE asked for
+    expect(opened[0]!.params).toEqual({ terminal: "srv/t21", cols: 60, rows: 6, history: 0, observe: true, resize_notifications: true });
+    const reads = m.calls.filter((c) => c === "read").length;
+    expect(reads).toBeLessThanOrEqual(1); // at most the one read while the stream opened
+    opened[0]!.push("\x1b[H\x1b[2J✻ Herding… (9s · ↓ 90 tokens · esc to interrupt)\r\n> ");
+    await until(() => feed.activity?.elapsed === "9s", 2000);
+    opened[0]!.resize(44, 4); // RESIZE from hc: the next paint is at the new size
+    opened[0]!.push("\x1b[H\x1b[2J✻ Spinning… (10s · esc to interrupt)\r\n> ");
+    await until(() => feed.activity?.line === "Spinning…", 2000);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(m.calls.filter((c) => c === "read").length).toBe(reads); // no screen reads while live
+    // idle: the stream closes; unwatched: nothing opens again
+    term = { ...term, status: { app: "claude-code", state: "idle" } };
+    feed.onWorld();
+    await until(() => opened[0]!.closed && feed.activity === null, 2000);
+    term = { ...term, status: { app: "claude-code", state: "working" } };
+    feed.onWorld();
+    await until(() => opened.length === 2, 2000);
+    unwatch();
+    expect(opened[1]!.closed).toBe(true);
+    expect(feed.streaming).toBe(false);
+    feed.close();
+  }, 15000);
+
+  test("live screen refused (an older core): the screen is read every second as before", async () => {
+    const m = fakeMachine();
+    m.append(toLines(turn(1)));
+    m.setScreen("✻ Herding… (3s · esc to interrupt)\n> ");
+    const term: HcTerminal = { address: "srv/t22", cwd: "/", state: "running", pid: 1, foreground: { name: "claude", pid: 4242, cwd: "/" }, status: { app: "claude-code", state: "working" } };
+    let tries = 0;
+    (m.hc as any).open = async () => {
+      tries++;
+      throw new Error("unknown param observe");
+    };
+    const feed = new AgentChat("srv/t22", { hc: () => m.hc as any, terminal: () => term });
+    await until(() => !feed.loading);
+    const unwatch = feed.watch();
+    await until(() => feed.activity?.elapsed === "3s", 3000);
+    const before = m.calls.filter((c) => c === "read").length;
+    await new Promise((r) => setTimeout(r, 2200));
+    expect(m.calls.filter((c) => c === "read").length - before).toBeGreaterThanOrEqual(2);
+    expect(tries).toBe(1); // not tried again at once
+    unwatch();
+    feed.close();
+  }, 10000);
 
   test("no transcript: not available", async () => {
     const m = fakeMachine();

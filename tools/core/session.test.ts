@@ -72,15 +72,23 @@ describe("session", () => {
     // the hub's own core has no spaces: hidden; the remote machine is listed
     expect(s.world.machines).toEqual([{ name: "server-1", connected: true }]);
 
-    // chat(): one shared feed per address; a view's close() drops only its own subscriptions
+    // chat(): one shared feed per address; a view's close() drops only its own subscriptions and watch
     const v1 = s.chat("t1");
     const v2 = s.chat("t1");
     const feeds = (s as any).feeds as Map<string, { watched: boolean; loading: boolean }>;
     expect(feeds.size).toBe(1);
     v1.subscribe(() => {});
     v2.subscribe(() => {});
+    // subscribing alone (a Home row) does not watch: only a view on screen does (hardening item 4)
+    expect(feeds.get("t1")!.watched).toBe(false);
+    v1.watch(true);
+    v1.watch(true); // twice from one view counts once
+    v2.watch(true);
     v1.close();
     expect(feeds.get("t1")!.watched).toBe(true);
+    v2.watch(false);
+    expect(feeds.get("t1")!.watched).toBe(false);
+    v2.watch(true);
     v2.close();
     expect(feeds.get("t1")!.watched).toBe(false);
 

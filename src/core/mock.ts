@@ -32,6 +32,7 @@ import type {
   World,
 } from "./contract";
 import { demoAttach } from "../terminal/demo-stream";
+import { mergeHits, searchMessages } from "./extras";
 
 const CLAUDE: Program = { key: "claude", name: "Claude Code", icon: "claude.svg", agent: true };
 const CODEX: Program = { key: "codex", name: "Codex", icon: "codex.svg", agent: true };
@@ -128,6 +129,9 @@ class MockFeed implements ChatFeed {
     for (const cb of this.subs) cb();
     return this.earlier.length > 0;
   }
+
+  /** a view on screen (nothing to read faster here) */
+  watch(_on: boolean) {}
 
   close() {}
 }
@@ -957,10 +961,19 @@ export class MockSession implements HerdrSession {
     return address;
   }
 
-  async search(query: string, opts?: { address?: string; limit?: number }): Promise<SearchHit[]> {
-    await wait(500);
+  async search(query: string, opts?: { address?: string; limit?: number; onLocal?: (hits: SearchHit[]) => void }): Promise<SearchHit[]> {
     const q = query.trim().toLowerCase();
     if (!q) return [];
+    // the copies on the phone first (here: the feeds), then "the machines" a moment later
+    const local: SearchHit[] = [];
+    for (const [address, f] of this.feeds) {
+      if (opts?.address && opts.address !== address) continue;
+      const pane = this.panes.get(address);
+      local.push(...searchMessages(f.messages, query, { address, sessionId: this.resumed.get(address) ?? "s-current", machine: pane?.machine ?? null }, opts?.limit ?? 50));
+    }
+    local.sort((a, b) => b.time - a.time).splice(opts?.limit ?? 50);
+    opts?.onLocal?.(local);
+    await wait(500);
     const hits: SearchHit[] = [];
     for (const [address, f] of this.feeds) {
       if (opts?.address && opts.address !== address) continue;
@@ -973,7 +986,7 @@ export class MockSession implements HerdrSession {
           hits.push({ address, sessionId: this.resumed.get(address) ?? "s-current", title: pane?.detail ?? pane?.title, machine: pane?.machine ?? null, text: body.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " ").trim(), time: m.time });
         }
     }
-    return hits.sort((a, b) => b.time - a.time).slice(0, opts?.limit ?? 50);
+    return mergeHits(local, hits.sort((a, b) => b.time - a.time).slice(0, opts?.limit ?? 50), query);
   }
 
   async commands(address: string): Promise<SlashCommand[]> {

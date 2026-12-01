@@ -1,11 +1,12 @@
 // One pane: an agent (or any terminal). Chat | Terminal, switched with the control under the header.
-import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Ellipsis, FolderOpen, History, Search, TextSearch, MailWarning, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
-import { useCallback, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { AppState, StyleSheet, Text, View } from "react-native";
 import { ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
 import { ChatView } from "../ui/chat/ChatView";
 import { openResume } from "../ui/chat/commands";
+import { useChatKey } from "../ui/chat/context";
 import { setSearching } from "../ui/chat/store";
 import { useTerminalInserts } from "../ui/drafts";
 import { Button, Center, Header, IconButton, Screen, Segmented } from "../ui/kit";
@@ -16,6 +17,16 @@ import { TerminalSlot } from "../ui/terminal-slot";
 import { font, themed, useTheme } from "../ui/theme";
 
 type ViewKind = "chat" | "terminal";
+
+/** The app is in the foreground (not in the background; iOS "inactive" = still on screen, e.g. Control Center). */
+function useForeground(): boolean {
+  const [on, setOn] = useState(AppState.currentState !== "background");
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => setOn(state !== "background"));
+    return () => sub.remove();
+  }, []);
+  return on;
+}
 
 const useStyles = themed((t) => ({
   title: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16.5, flexShrink: 1 },
@@ -39,6 +50,10 @@ export default function PaneScreen() {
   const space = world.spaces.find((sp) => sp.tabs.some((tb) => tb.id === (agent?.tab ?? pane?.tab)));
   const tab = space?.tabs.find((tb) => tb.id === (agent?.tab ?? pane?.tab));
   const program = agent?.program ?? pane?.program;
+  const focused = useIsFocused();
+  const foreground = useForeground();
+  // drafts and in-chat search are kept per host + address
+  const key = useChatKey(session, address);
 
   const [view, setViewState] = useState<ViewKind>(params.view ?? (agent || !pane ? "chat" : "terminal"));
   // the terminal is mounted on its first visit and kept, so coming back to it is instant
@@ -48,7 +63,7 @@ export default function PaneScreen() {
     if (v === "terminal") setTerminalMounted(true);
   };
   // another screen sent us back here asking for a view (Files: a path for the message or the terminal)
-  const queued = useTerminalInserts(address);
+  const queued = useTerminalInserts(key);
   const [asked, setAsked] = useState({ view: params.view, queued });
   if (asked.view !== params.view || asked.queued !== queued) {
     setAsked({ view: params.view, queued });
@@ -80,7 +95,7 @@ export default function PaneScreen() {
       actions: [
         ...(agent
           ? [
-              { label: "Search in this chat", icon: Search, onPress: () => (setView("chat"), setSearching(address, true)) },
+              { label: "Search in this chat", icon: Search, onPress: () => (setView("chat"), setSearching(key, true)) },
               { label: "Search all agents", icon: TextSearch, onPress: () => router.push("/search") },
             ]
           : []),
@@ -155,7 +170,7 @@ export default function PaneScreen() {
       ) : (
         <>
           <View style={{ flex: 1, display: view === "chat" ? "flex" : "none" }}>
-            <ChatView session={session} address={address} agent={agent} folder={pane?.path} onOpenTerminal={() => setView("terminal")} />
+            <ChatView session={session} address={address} agent={agent} folder={pane?.path} onOpenTerminal={() => setView("terminal")} active={view === "chat" && focused && foreground} />
           </View>
           {terminalMounted && (
             <View style={{ flex: 1, display: view === "terminal" ? "flex" : "none" }}>

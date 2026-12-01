@@ -100,8 +100,8 @@ export type TodoItem = { text: string; status: "pending" | "in_progress" | "comp
 /** A slash command or skill available to an agent (from ~/.claude and the project's .claude on its machine). */
 export type SlashCommand = { name: string; description?: string; source: "builtin" | "user" | "project" | "skill" };
 
-/** One match of a search across agents' transcripts. */
-export type SearchHit = { address?: string; sessionId: string; title?: string; machine: string | null; text: string; time: number };
+/** One match of a search across agents' transcripts. local = found in the copy on this phone (no machine asked). */
+export type SearchHit = { address?: string; sessionId: string; title?: string; machine: string | null; text: string; time: number; local?: boolean };
 
 /** What a session saved on the phone to paint instantly next time (World + each agent's last messages). */
 export type SessionSnapshot = { savedAt: number; world: World; chats: Record<string, ChatMessage[]> };
@@ -166,8 +166,11 @@ export interface ChatFeed {
   readonly todos: TodoItem[] | null;
   /** while working: the answer being written right now, read from the screen (not yet in the transcript) */
   readonly partial: string | null;
-  /** fires on any change of messages / prompt / available */
+  /** fires on any change of messages / prompt / available. Subscribing alone does not make the feed read faster */
   subscribe(cb: () => void): () => void;
+  /** this view is on screen now (chat shown, screen focused, app in the foreground): the feed reads fast and
+   *  follows the screen live while on; false (and close()) stops this view's watch */
+  watch(on: boolean): void;
   /** why the transcript can't be read right now (machine offline, reconnecting); it keeps retrying. null = fine */
   readonly readError?: string | null;
   /** pick prompt option `index` (re-reads the screen first so the keys are right). With `text`: picks the
@@ -234,6 +237,10 @@ export interface HerdrSession {
   readonly world: World;
   /** SHA256:... host key seen by the current connection; the UI saves it to Profile.hostKey on first connect */
   readonly hostKey?: string | null;
+  /** the hub's herdr-core id (hello `core.id`), null before the first hello: a push names its hub with it */
+  readonly coreId?: string | null;
+  /** the terminal's `turn` (terminal.list) at the last refresh; undefined = not known */
+  turnOf?(address: string): number | undefined;
   /** fires on any change of state or world */
   subscribe(cb: () => void): () => void;
 
@@ -255,8 +262,10 @@ export interface HerdrSession {
   markSeen(address: string): Promise<void>;
   /** a new tab running a program in a folder, optionally sending a first prompt; resolves the new terminal address */
   startAgent(opts: { space?: string; machine?: string | null; folder: string; program: "claude" | "claude-resume" | "codex" | "shell"; prompt?: string }): Promise<string>;
-  /** search agents' transcripts on their machines (all agents when address is omitted) */
-  search(query: string, opts?: { address?: string; limit?: number }): Promise<SearchHit[]>;
+  /** search agents' conversations (all agents when address is omitted): first the copies on this phone
+   *  (instant, offline too: handed to onLocal at once, `local: true`), then the transcripts on their machines
+   *  (skipped when not connected). Resolves both, phone hits first, machine hits already found on the phone dropped */
+  search(query: string, opts?: { address?: string; limit?: number; onLocal?: (hits: SearchHit[]) => void }): Promise<SearchHit[]>;
   /** slash commands and skills the agent can use */
   commands(address: string): Promise<SlashCommand[]>;
   /** what to save on the phone for an instant next start */

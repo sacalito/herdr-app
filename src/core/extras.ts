@@ -1,6 +1,6 @@
 // Session features beyond the herdr-web port: start an agent (item 9), search transcripts (31),
 // slash commands and skills (33), push registration (1). Each runs through hc on the right machine.
-import type { SearchHit, SlashCommand } from "./contract";
+import type { ChatMessage, SearchHit, SlashCommand } from "./contract";
 import type { Caller } from "./layout";
 import { spaceNew, tabNew } from "./layout";
 import { b64text } from "./bytes";
@@ -136,6 +136,42 @@ export function parseSearch(out: string, query: string, machine: string | null, 
     });
   }
   return hits;
+}
+
+/**
+ * Search in the copy on the phone (item 10 of the hardening plan): the same text the machine search looks
+ * at (what the person typed, the assistant's text; no tool output, thinking or system lines), one hit per
+ * text block, newest first. Pure and synchronous: works offline.
+ */
+export function searchMessages(messages: readonly ChatMessage[], query: string, base: Omit<SearchHit, "text" | "time">, limit: number): SearchHit[] {
+  const q = query.trim().toLowerCase();
+  const hits: SearchHit[] = [];
+  if (!q) return hits;
+  for (let i = messages.length - 1; i >= 0 && hits.length < limit; i--) {
+    const m = messages[i]!;
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    for (const b of m.blocks) {
+      if (b.kind !== "text" || !b.text.toLowerCase().includes(q)) continue;
+      hits.push({ ...base, text: snippet(b.text, query), time: m.time, local: true });
+      if (hits.length >= limit) break;
+    }
+  }
+  return hits;
+}
+
+/** The same hit found on the phone and on the machine: same session, same words around the match. */
+export function hitKey(h: SearchHit, query: string): string {
+  const flat = h.text.replace(/…/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const q = query.trim().toLowerCase();
+  const i = flat.indexOf(q);
+  const around = i < 0 ? flat.slice(0, 60) : flat.slice(Math.max(0, i - 30), i + q.length + 30);
+  return `${h.sessionId}\u0000${around}`;
+}
+
+/** Phone hits first, then the machines' hits that are not among them (each list keeps its order). */
+export function mergeHits(local: SearchHit[], remote: SearchHit[], query: string): SearchHit[] {
+  const seen = new Set(local.map((h) => hitKey(h, query)));
+  return [...local, ...remote.filter((h) => !seen.has(hitKey(h, query)))];
 }
 
 export async function searchMachine(hc: Caller, machine: string | null, query: string, limit: number, dirs: string[], sessions: Map<string, string>): Promise<SearchHit[]> {

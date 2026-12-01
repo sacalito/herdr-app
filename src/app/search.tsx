@@ -1,9 +1,10 @@
-// Search across every agent's conversations (session.search greps their transcripts on their machines).
-// A result opens that agent's chat.
+// Search across every agent's conversations: first the copies kept on this phone ("On this phone", at once,
+// offline too), then session.search greps the transcripts on their machines ("On the machines": only what
+// the phone did not already find). A result opens that agent's chat.
 import { router } from "expo-router";
-import { Search as SearchIcon, TextSearch } from "lucide-react-native";
+import { Search as SearchIcon, Server, Smartphone, TextSearch } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { FlatList, Platform, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { SearchHit } from "../core/contract";
 import { ProgramTile, Spinner } from "../ui/bits";
@@ -25,7 +26,12 @@ const useStyles = themed((t) => ({
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: GUTTER + 2 + 38 + 12 },
   note: { alignItems: "center", gap: 10, paddingHorizontal: 40, paddingTop: 70 },
   noteText: { color: t.colors.dim, fontFamily: font.regular, fontSize: 14.5, lineHeight: 21, textAlign: "center" },
+  section: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: GUTTER + 2, paddingTop: 16, paddingBottom: 6, backgroundColor: t.colors.background },
+  sectionText: { color: t.colors.dim, fontFamily: font.semibold, fontSize: 12.5, letterSpacing: 0.3, textTransform: "uppercase" },
+  sectionNote: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13.5, paddingHorizontal: GUTTER + 2, paddingVertical: 8 },
 }));
+
+type Group = { key: "phone" | "machines"; title: string; data: SearchHit[] };
 
 /** The text with the searched words set off. */
 function Marked({ text, query }: { text: string; query: string }) {
@@ -50,23 +56,34 @@ export default function SearchScreen() {
   const world = useWorld();
   const now = useNow();
   const [query, setQuery] = useState("");
-  const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null);
+  // local = the phone's hits (null: not searched yet); all = with the machines' (null: still asking them)
+  const [result, setResult] = useState<{ query: string; local: SearchHit[] | null; all: SearchHit[] | null } | null>(null);
   const q = query.trim();
-  const waiting = q.length >= 2 && result?.query !== q;
+  const mine = q.length >= 2 && result?.query === q ? result : null;
+  const waiting = q.length >= 2 && !mine?.all;
 
   // searches a moment after the typing stops
   useEffect(() => {
     if (!session || q.length < 2) return;
     let stop = false;
     const id = setTimeout(() => {
-      session.search(q, { limit: 60 }).then(
-        (hits) => !stop && setResult({ query: q, hits }),
-        (e) => {
-          if (stop) return;
-          setResult({ query: q, hits: [] });
-          toast(`Search: ${e instanceof Error ? e.message : String(e)}`);
-        },
-      );
+      let local: SearchHit[] = [];
+      session
+        .search(q, {
+          limit: 60,
+          onLocal: (hits) => {
+            local = hits;
+            if (!stop) setResult({ query: q, local: hits, all: null });
+          },
+        })
+        .then(
+          (hits) => !stop && setResult({ query: q, local, all: hits }),
+          (e) => {
+            if (stop) return;
+            setResult({ query: q, local, all: local });
+            toast(`Search: ${e instanceof Error ? e.message : String(e)}`);
+          },
+        );
     }, 350);
     return () => {
       stop = true;
@@ -74,7 +91,15 @@ export default function SearchScreen() {
     };
   }, [session, q]);
 
-  const hits = q.length >= 2 && result?.query === q ? result.hits : [];
+  const phone = mine?.local ?? [];
+  const machines = mine?.all?.filter((h) => !h.local) ?? [];
+  const groups: Group[] =
+    !mine || (!phone.length && !machines.length && !waiting)
+      ? []
+      : [
+          { key: "phone", title: "On this phone", data: phone },
+          { key: "machines", title: "On the machines", data: machines },
+        ];
 
   return (
     <Screen>
@@ -86,9 +111,28 @@ export default function SearchScreen() {
           {waiting && <Spinner size={15} color={t.colors.dim} />}
         </View>
       </Center>
-      <FlatList
-        data={hits}
-        keyExtractor={(h, i) => `${h.address ?? h.sessionId}:${h.time}:${i}`}
+      <SectionList<SearchHit, Group>
+        sections={groups}
+        stickySectionHeadersEnabled={false}
+        keyExtractor={(h, i) => `${h.local ? "p" : "m"}:${h.address ?? h.sessionId}:${h.time}:${i}`}
+        renderSectionHeader={({ section }) => (
+          <Center>
+            <View style={s.section}>
+              {section.key === "phone" ? <Smartphone size={14} color={t.colors.dim} /> : <Server size={14} color={t.colors.dim} />}
+              <Text style={s.sectionText}>{section.title}</Text>
+              {section.key === "machines" && waiting && <Spinner size={12} color={t.colors.dim} />}
+            </View>
+          </Center>
+        )}
+        renderSectionFooter={({ section }) =>
+          section.data.length ? null : (
+            <Center>
+              <Text style={s.sectionNote}>
+                {section.key === "phone" ? "Nothing in the conversations kept here." : !world.connected ? "Not connected: only what is on this phone." : waiting ? "Searching…" : "Nothing more on the machines."}
+              </Text>
+            </Center>
+          )
+        }
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentContainerStyle={{ paddingBottom: insets.bottom + 30 }}
@@ -96,7 +140,7 @@ export default function SearchScreen() {
         ListEmptyComponent={
           <View style={s.note}>
             <TextSearch size={30} color={t.colors.dim} />
-            <Text style={s.noteText}>{q.length < 2 ? "Type a word or two. Every agent's conversation is searched on its own machine." : waiting ? "Searching…" : `Nothing found for “${q}”.`}</Text>
+            <Text style={s.noteText}>{q.length < 2 ? "Type a word or two. The conversations kept on this phone are searched first, then every agent's on its own machine." : waiting ? "Searching…" : `Nothing found for “${q}”.`}</Text>
           </View>
         }
         renderItem={({ item: h }) => {

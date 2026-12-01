@@ -26,14 +26,13 @@ import type {
   World,
 } from "./contract";
 import { HcClient, HcError, type Channel } from "./hc";
-import { WorldBuilder, EMPTY_WORLD } from "./world-builder";
+import { WorldBuilder, EMPTY_WORLD, machineOf, programOf } from "./world-builder";
 import { runLayout } from "./layout";
 import { AgentChat, Limiter, type ChatStore } from "./chat";
 import { b64text, base64Encode, utf8Encode } from "./bytes";
 import { LIST_SESSIONS, MAX_SESSIONS, isSessionId, parseSessions } from "./sessions";
 import * as files from "./files";
-import { listCommands, registerPushDoc, searchMachine, startAgent, unregisterPushDoc, type Program } from "./extras";
-import { programOf } from "./world-builder";
+import { listCommands, mergeHits, registerPushDoc, searchMachine, searchMessages, startAgent, unregisterPushDoc, type Program } from "./extras";
 
 /** Waits between reconnect attempts, in ms (the last one repeats). */
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
@@ -70,6 +69,7 @@ export function createSession(profile: Profile, secrets: ProfileSecrets, connect
 class Session implements HerdrSession, SessionExtras {
   state: SessionState = { kind: "connecting" };
   hostKey: string | null = null;
+  coreId: string | null = null;
   private hc: HcClient | null = null;
   private builder: WorldBuilder;
   private listeners = new Set<() => void>();
@@ -116,6 +116,10 @@ class Session implements HerdrSession, SessionExtras {
       if (this.state.kind === "connected" && this.hc?.alive && Date.now() - this.builder.lastEventAt > EVENTS_SILENT_MS) this.checkLink("events silent");
     }, WATCHDOG_MS);
     this.dial();
+  }
+
+  turnOf(address: string): number | undefined {
+    return this.builder.terminal(address)?.turn;
   }
 
   get world(): World {
@@ -242,6 +246,7 @@ class Session implements HerdrSession, SessionExtras {
       if (this.dialing === no) this.dialing = 0;
       if (this.ended || this.hc !== hc) return;
       this.attempt = 0;
+      this.coreId = hello.core?.id || null;
       this.setState({ kind: "connected", version: hello.version });
       await this.builder.attach(hc);
     } catch {
@@ -390,12 +395,19 @@ class Session implements HerdrSession, SessionExtras {
     return address;
   }
 
-  /** Transcripts searched on their machines (item 31): one exec per machine, newest first. */
-  async search(query: string, opts: { address?: string; limit?: number } = {}): Promise<SearchHit[]> {
-    const hc = this.need();
+  /**
+   * Search (item 31, phone first since hardening item 10): the copies on the phone at once (onLocal, offline
+   * too), then the transcripts on their machines, one exec per machine, newest first; merged, phone hits first.
+   */
+  async search(query: string, opts: { address?: string; limit?: number; onLocal?: (hits: SearchHit[]) => void } = {}): Promise<SearchHit[]> {
     const q = query.trim();
     if (!q) return [];
     const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
+    const local = this.searchLocal(q, opts.address, limit);
+    opts.onLocal?.(local);
+    // not connected: what is on the phone is all there is
+    const hc = this.hc?.alive && this.state.kind === "connected" ? this.hc : null;
+    if (!hc) return local;
     // which agent follows which session (a hit there opens that agent)
     const sessions = new Map<string, string>();
     for (const f of this.feeds.values()) {
@@ -412,7 +424,40 @@ class Session implements HerdrSession, SessionExtras {
       jobs = machines.map((machine) => ({ machine, dirs: [] }));
     }
     const all = (await Promise.all(jobs.map((j) => searchMachine(hc, j.machine, q, limit, j.dirs, sessions).catch(() => [] as SearchHit[])))).flat();
-    return all.sort((a, b) => b.time - a.time).slice(0, limit);
+    return mergeHits(local, all.sort((a, b) => b.time - a.time).slice(0, limit), q);
+  }
+
+  /** copies read from the phone for a search, for agents with no feed yet (offline, before the preload) */
+  private searchCopies = new Map<string, { path: string; messages: ChatMessage[] } | null>();
+
+  /** The conversations kept on the phone: each feed's messages, else its saved copy (or snapshot). Synchronous. */
+  private searchLocal(q: string, address: string | undefined, limit: number): SearchHit[] {
+    const addresses = address
+      ? [address]
+      : [...new Set([...this.world.agents.filter((a) => a.program.key === "claude" || a.program.key === "codex").map((a) => a.address), ...this.feeds.keys()])];
+    const hits: SearchHit[] = [];
+    for (const a of addresses) {
+      let messages: readonly ChatMessage[] | undefined;
+      let path: string | null = null;
+      const f = this.feeds.get(a);
+      if (f && !f.disposed && f.messages.length) {
+        messages = f.messages;
+        path = f.file;
+        this.searchCopies.delete(a);
+      } else if (this.seeds.get(a)?.length) messages = this.seeds.get(a);
+      else if (this.chatStore) {
+        if (!this.searchCopies.has(a)) {
+          const c = this.chatStore.load(a);
+          this.searchCopies.set(a, c && Array.isArray(c.transcript?.messages) ? { path: c.path, messages: c.transcript.messages } : null);
+        }
+        const c = this.searchCopies.get(a);
+        if (c) ({ messages, path } = c);
+      }
+      if (!messages?.length) continue;
+      const sessionId = path ? path.replace(/^.*\//, "").replace(/\.jsonl$/, "") : "";
+      hits.push(...searchMessages(messages, q, { address: a, sessionId, machine: machineOf(a) }, limit));
+    }
+    return hits.sort((x, y) => y.time - x.time).slice(0, limit);
   }
 
   /** Slash commands and skills the agent can use (item 33). */
@@ -589,6 +634,8 @@ class Session implements HerdrSession, SessionExtras {
 /** What chat() hands out: the shared feed, with this view's own subscriptions (close() drops only those). */
 class FeedView implements ChatFeed {
   private subs = new Set<() => void>();
+  /** this view's watch on the feed (null: not watching) */
+  private unwatch: (() => void) | null = null;
   constructor(private feed: AgentChat) {}
   get messages() {
     return this.feed.messages;
@@ -635,7 +682,15 @@ class FeedView implements ChatFeed {
   loadEarlier() {
     return this.feed.loadEarlier();
   }
+  watch(on: boolean) {
+    if (on && !this.unwatch) this.unwatch = this.feed.watch();
+    else if (!on && this.unwatch) {
+      this.unwatch();
+      this.unwatch = null;
+    }
+  }
   close() {
+    this.watch(false);
     for (const off of this.subs) off();
     this.subs.clear();
   }

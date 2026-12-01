@@ -31,6 +31,8 @@ export class HcError extends Error {
 export type ChannelHandlers = {
   onData: (payload: Uint8Array) => void;
   onClose: (reason: Record<string, unknown> | null) => void;
+  /** hc's RESIZE before a repaint at another size (asked for with `resize_notifications`) */
+  onResize?: (cols: number, rows: number) => void;
 };
 
 export type Channel = {
@@ -324,8 +326,11 @@ export class HcClient {
         reason = payload.length ? JSON.parse(utf8Decode(payload)) : null;
       } catch {}
       h.onClose(reason);
+    } else if (kind === FRAME.RESIZE && h.onResize && payload.length >= 4) {
+      const v = new DataView(payload.buffer, payload.byteOffset, payload.length);
+      h.onResize(v.getUint16(0, true), v.getUint16(2, true));
     }
-    // RESIZE / FACTS from hc: not asked for (resize_notifications off), ignored
+    // FACTS from hc, and RESIZE on a stream that did not ask for it: ignored
   }
 
   private onMessage(payload: Uint8Array) {
