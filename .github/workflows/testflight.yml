@@ -172,6 +172,21 @@ jobs:
           done
           exit "$rc"
 
+      - id: external
+        name: External testers (Beta App Review)
+        # Like the MB Smart app: link the build to the external group and submit it for Beta App Review.
+        # Exit 3 = another build of this version is still in beta review: a warning, not a failure.
+        run: |
+          set +e
+          for try in 1 2 3 4 5 6; do
+            node tools/ios/add-to-external-testing.mjs "$VERSION" "$BUILD"
+            rc=$?
+            if [ "$rc" -eq 0 ]; then exit 0; fi
+            if [ "$rc" -eq 3 ]; then echo "::warning::another build of $VERSION is in beta review: this one is in the group, submit it later"; exit 0; fi
+            if [ "$try" -lt 6 ]; then echo "attempt $try failed (rc=$rc), retrying in 60 s"; sleep 60; fi
+          done
+          exit "$rc"
+
       - name: Clean up
         if: always()
         continue-on-error: true
@@ -210,6 +225,7 @@ jobs:
           Tag the upload=${{ steps.tag.outcome }}
           Register the OTA runtime=${{ steps.register.outcome }}
           Internal testers=${{ steps.internal.outcome }}
+          External testers=${{ steps.external.outcome }}
           EOF
           WHAT=""; [ -n "$VERSION" ] && WHAT="$VERSION ($BUILD)"
           if [ "$JOB_STATUS" = success ]; then

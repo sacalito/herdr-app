@@ -17,7 +17,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   Play) gets it on its next launch (section below).
 - **iOS native build**: `git push origin main:testflight` -> `testflight.yml` on the Mac mini runner: version =
   `app.json` `expo.version`, build number = App Store Connect's last + 1, upload, tag `testflight/<v>-<b>`, internal
-  testers. `git push origin testflight:release` -> `release.yml` submits the newest TestFlight build for App Review
+  testers, then external group "Testers" + Beta App Review submission (`tools/ios/add-to-external-testing.mjs`, like MB). `git push origin testflight:release` -> `release.yml` submits the newest TestFlight build for App Review
   (only when the owner says so; the App Store version must equal the build's version; release stays manual).
 - **Android native build**: bump `app.json` + `package.json` version, tag `v<version>` -> `android-release.yml`:
   signed APK on GitHub Releases + signed AAB released on Google Play internal testing (`tools/android/play-upload.mjs`).
