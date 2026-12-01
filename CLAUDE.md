@@ -12,6 +12,24 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
   TypeScript (`server/hc/connection.ts`, `server/herdr.ts`, `server/layout.ts`) instead of rewriting them.
 
+## Releases (how a change reaches the phones)
+- **JS-only change**: push to `main` -> `ota.yml` publishes an OTA update -> every installed build (TestFlight, APK,
+  Play) gets it on its next launch (section below).
+- **iOS native build**: `git push origin main:testflight` -> `testflight.yml` on the Mac mini runner: version =
+  `app.json` `expo.version`, build number = App Store Connect's last + 1, upload, tag `testflight/<v>-<b>`, internal
+  testers. `git push origin testflight:release` -> `release.yml` submits the newest TestFlight build for App Review
+  (only when the owner says so; the App Store version must equal the build's version; release stays manual).
+- **Android native build**: bump `app.json` + `package.json` version, tag `v<version>` -> `android-release.yml`:
+  signed APK on GitHub Releases + signed AAB released on Google Play internal testing (`tools/android/play-upload.mjs`).
+  `versionCode` comes from the version (1.2.3 -> 1002003). A version bump does not change the OTA runtime.
+- **Checks**: `ci.yml` on every push / PR: typecheck, lint, core tests; native Android build (hosted) and native iOS
+  build (Mac mini runner, pushes only).
+- **Push notifications** are sent by herdr-web on the hub (APNs + FCM), not by this repo; the app only registers its
+  device token in the hub's `sacherd-push` document.
+- **Actions secrets** (values in the owner's private secrets repo): App Store Connect key/ids, Apple team id, Mac login
+  password, Android keystore + password, `SACHERD_GOOGLE_SERVICES_JSON_B64`, `PLAY_SERVICE_ACCOUNT_JSON`,
+  `OTA_PUBLISH_TOKEN`, n8n Slack webhook.
+
 ## OTA updates (JS only, self-hosted, no EAS)
 - `expo-updates` asks `https://sacherd.sacal.dev/updates/manifest` at every start (channel `main`) and uses a
   downloaded update at the next start; Settings > About > "Check for updates" does it now and shows what runs
