@@ -60,6 +60,8 @@ export type SessionOptions = {
   snapshot?: SessionSnapshot | null;
   /** each conversation's copy on the phone: chats open from it and only read what is new */
   chatStore?: ChatStore;
+  /** tests only: a connect hanging longer than this is given up (default DIAL_TIMEOUT_MS) */
+  dialTimeoutMs?: number;
 };
 
 export function createSession(profile: Profile, secrets: ProfileSecrets, connect: Connect, opts: SessionOptions = {}): HerdrSession & SessionExtras {
@@ -70,6 +72,7 @@ class Session implements HerdrSession, SessionExtras {
   state: SessionState = { kind: "connecting" };
   hostKey: string | null = null;
   coreId: string | null = null;
+  private dialTimeoutMs: number;
   private hc: HcClient | null = null;
   private builder: WorldBuilder;
   private listeners = new Set<() => void>();
@@ -105,6 +108,7 @@ class Session implements HerdrSession, SessionExtras {
       },
     );
     this.chatStore = opts.chatStore;
+    this.dialTimeoutMs = opts.dialTimeoutMs ?? DIAL_TIMEOUT_MS;
     // a hub event names its terminal: that agent's chat reads now
     this.builder.onTerminalEvent = (address) => this.feeds.get(address)?.stir();
     if (opts.snapshot) {
@@ -209,7 +213,7 @@ class Session implements HerdrSession, SessionExtras {
         }
         this.lost("connect timed out");
       }
-    }, DIAL_TIMEOUT_MS);
+    }, this.dialTimeoutMs);
     let hc: HcClient;
     try {
       const r = await this.connectFn(this.profile, this.secrets);
@@ -421,7 +425,16 @@ class Session implements HerdrSession, SessionExtras {
       jobs = file ? [{ machine: m, dirs: [file.slice(0, file.lastIndexOf("/"))] }] : [];
     } else {
       const machines: (string | null)[] = [null, ...this.world.machines.filter((m) => m.name && m.connected).map((m) => m.name)];
-      jobs = machines.map((machine) => ({ machine, dirs: [] }));
+      // each machine's default ~/.claude, plus the config folders its agents use (CLAUDE_CONFIG_DIR)
+      const configs = new Map<string | null, Set<string>>();
+      for (const f of this.feeds.values()) {
+        const c = f.claudeConfig;
+        if (!c) continue;
+        const fm = f.address.includes("/") ? f.address.slice(0, f.address.indexOf("/")) : null;
+        if (!configs.has(fm)) configs.set(fm, new Set());
+        configs.get(fm)!.add(`cfg:${c}`);
+      }
+      jobs = machines.map((machine) => ({ machine, dirs: ["cfg:", ...(configs.get(machine) ?? [])] }));
     }
     const all = (await Promise.all(jobs.map((j) => searchMachine(hc, j.machine, q, limit, j.dirs, sessions).catch(() => [] as SearchHit[])))).flat();
     return mergeHits(local, all.sort((a, b) => b.time - a.time).slice(0, limit), q);
@@ -465,7 +478,7 @@ class Session implements HerdrSession, SessionExtras {
     const hc = this.need();
     const t = this.builder.terminal(address);
     const m = address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
-    return listCommands(hc, m, t ? programOf(t)?.key : undefined, t?.foreground?.cwd ?? t?.cwd);
+    return listCommands(hc, m, t ? programOf(t)?.key : undefined, t?.foreground?.cwd ?? t?.cwd, this.feeds.get(address)?.claudeConfig);
   }
 
   /** Writes every conversation's copy that changed, now (the app goes to the background). */

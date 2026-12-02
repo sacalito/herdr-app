@@ -150,13 +150,13 @@ describe("session: waking, timeouts, features", () => {
       n++;
       if (n === 1) return new Promise(() => {}); // SSH stuck in the handshake
       return { transport: fakeLine().transport, hostKey: "SHA256:abc" };
-    });
-    await until(() => s.state.kind === "reconnecting", 22_000);
+    }, { dialTimeoutMs: 300 });
+    await until(() => s.state.kind === "reconnecting", 2_000);
     expect((s.state as { reason: string }).reason).toBe("connect timed out");
     await until(() => s.state.kind === "connected", 5000);
     expect(n).toBe(2);
     s.close();
-  }, 30000);
+  }, 10000);
 
   test("an unchanged world is not published again (item 11); markSeen labels herdr.seen = turn (item 4)", async () => {
     const terminals = [{ address: "server-1/t1", cwd: "/w", state: "running", turn: 7, status: { app: "claude-code", state: "done" }, labels: {} }];

@@ -49,7 +49,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   an OTA does not reach the widget or the extension; ship those changes in a native build.
 - **Publishing**: `.github/workflows/ota.yml` (runner `sacherd-android` since 2026-12-01, two runners: runs next to
   CI's Android build) on every push to `main` (and after each TestFlight / Android release):
-  checks, then `tools/ota/ota.mjs publish --if-native-build --skip-unchanged`: only to runtimes that have a
+  typecheck, lint, tests and `expo export` side by side (~1 min less than in a row), then
+  `tools/ota/ota.mjs publish --if-native-build --skip-unchanged --no-export`: only to runtimes that have a
   registered native build. Otherwise it prints "native change: needs a TestFlight/APK build" and ships nothing.
   `testflight.yml` / `android-release.yml` pin the runtime into the binary (`EXPO_UPDATES_FINGERPRINT_OVERRIDE`,
   also `tools/android/release.sh`) and register it after the upload. Actions secret: `OTA_PUBLISH_TOKEN`.
@@ -106,4 +107,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   (defined in `index.ts`, the entry, before expo-router) dismisses that agent's notifications. iOS wakes the app
   for only a few per hour and never after a swipe-away, so while the app is open a sweep (`PushBridge`, at most
   1/s + on foreground) also dismisses any whose agent is gone, has another status or is the pane on screen.
+- **Claude config folder per agent** (2026-12-02): transcripts, `/resume` list, search and slash commands look in
+  the terminal's label `claude.config_dir`, else the process's `CLAUDE_CONFIG_DIR` (`/proc/<pid>/environ`, Mac
+  `ps eww`), else `~/.claude` (`CLAUDE_CFG` in `src/core/chat.ts`).
+- **Screens read for chat cards** (`src/core/prompt.ts`): numbered menus, menus without numbers (folder trust),
+  the sign-in link + code (no transcript yet), "Press Enter to continue", and the mode line under the input box
+  (the mode picker presses shift+tab until it shows the one picked). A new Claude Code screen = a card with only
+  Cancel: add it there with a test.
 - Lint: `npx expo lint src tools` (CI). Never change `package.json` `scripts` for it: scripts are in the OTA fingerprint.

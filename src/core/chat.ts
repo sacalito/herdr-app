@@ -1,9 +1,11 @@
 // ChatFeed: an agent's conversation, read from its own transcript on its machine (hc machine.exec),
 // followed by polling for new bytes, plus the question it is blocked on (read from its screen).
 //
-// Claude Code: the terminal's foreground pid -> ~/.claude/sessions/<pid>.json ({sessionId, cwd})
-//   -> ~/.claude/projects/<cwd, every non-alphanumeric char as "-">/<sessionId>.jsonl
-//   (else any ~/.claude/projects/*/<sessionId>.jsonl: Claude Code shortens very long folder names).
+// Claude Code: the terminal's foreground pid -> <config>/sessions/<pid>.json ({sessionId, cwd})
+//   -> <config>/projects/<cwd, every non-alphanumeric char as "-">/<sessionId>.jsonl
+//   (else any <config>/projects/*/<sessionId>.jsonl: Claude Code shortens very long folder names).
+// <config> = the terminal's label claude.config_dir, else the CLAUDE_CONFIG_DIR of that pid (/proc/<pid>/environ,
+//   on a Mac `ps eww`), else ~/.claude (2026-12-02: agents with their own config dir had no chat).
 // Codex (a heuristic: codex names no pid anywhere): the rollout file the codex process or a child holds
 //   open (/proc/<pid>/fd), else among ~/.codex/sessions/**/rollout-*.jsonl written since the process
 //   started (ps etimes, GNU find), the newest one with a user message whose session_meta cwd is the
@@ -153,18 +155,30 @@ type Found = { format: "claude" | "codex"; path: string; size: number };
 const on = (m: string | null) => (m ? { on: m } : {});
 
 /**
+ * Claude Code's config folder of a pid (shell function `cfgof <pid>`): $lab (the terminal's claude.config_dir
+ * label, may be empty), else the process's CLAUDE_CONFIG_DIR, else ~/.claude.
+ */
+export const CLAUDE_CFG = String.raw`cfgof() { [ -n "$lab" ] && { printf '%s' "$lab"; return; }
+  c=""; if [ -r "/proc/$1/environ" ]; then c=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1)
+  else c=$(ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1); fi
+  [ -n "$c" ] || c="$HOME/.claude"; printf '%s' "$c" | sed 's#/*$##'; }
+`;
+
+/**
  * One exec: the Claude session file of the first pid that has one -> its transcript path + size.
  * Exit 4 (sessionId known, file not written yet): the path it will have, size -1. Exit 3: nothing.
+ * args: the claude.config_dir label (may be empty), then the pids.
  */
-export const CLAUDE_FIND = String.raw`s=""; for p in "$@"; do [ -f "$HOME/.claude/sessions/$p.json" ] && { s="$HOME/.claude/sessions/$p.json"; break; }; done
+export const CLAUDE_FIND = CLAUDE_CFG + String.raw`lab="$1"; shift
+s=""; d=""; for p in "$@"; do d=$(cfgof "$p"); [ -f "$d/sessions/$p.json" ] && { s="$d/sessions/$p.json"; break; }; done
 [ -n "$s" ] || exit 3
 sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1)
 [ -n "$sid" ] || exit 3
-f=$(ls -t "$HOME"/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
+f=$(ls -t "$d"/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
 if [ -n "$f" ]; then printf '%s\n' "$f"; wc -c < "$f"; exit 0; fi
 cwd=$(sed -n 's/.*"cwd" *: *"\([^"]*\)".*/\1/p' "$s" | head -n 1)
 [ -n "$cwd" ] || exit 3
-printf '%s/.claude/projects/%s/%s.jsonl\n-1\n' "$HOME" "$(printf %s "$cwd" | tr -c 'A-Za-z0-9' '-')" "$sid"; exit 4`;
+printf '%s/projects/%s/%s.jsonl\n-1\n' "$d" "$(printf %s "$cwd" | tr -c 'A-Za-z0-9' '-')" "$sid"; exit 4`;
 const CODEX_FIND = String.raw`cwd="$1"; pin="$2"; shift 2
 d="$HOME/.codex/sessions"
 # a file picked after a /new stays until a newer one appears
@@ -190,13 +204,15 @@ done
 printf '%s\n' "$best"; wc -c < "$best"`;
 const READ_RANGE = `tail -c +"$2" "$1" | head -c "$3"`;
 /**
- * Every read: line 1 = the sessionId in ~/.claude/sessions/<pid>.json of the first pid that has one
+ * Every read: line 1 = the sessionId in <config>/sessions/<pid>.json of the first pid that has one
+ * (<config> = the folder above the transcript's projects/<folder>/)
  * (empty for Codex: no pids given), line 2 = the file's size (-1: not written yet), then the new bytes.
  * Long-poll (item 5): with wait > 0 it first waits up to `wait` seconds (checking every 0.25 s) for the
  * file to grow past `from` or the sessionId to stop being `want` (a /clear), all inside one exec.
  */
 export const READ_NEW = String.raw`f="$1"; from="$2"; max="$3"; wait="$4"; want="$5"; shift 5
-sidof() { for p in "$@"; do s="$HOME/.claude/sessions/$p.json"; [ -f "$s" ] && { sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1; return; }; done; }
+cfg=$(dirname "$(dirname "$(dirname "$f")")")
+sidof() { for p in "$@"; do s="$cfg/sessions/$p.json"; [ -f "$s" ] && { sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1; return; }; done; }
 sz() { if [ -f "$f" ]; then wc -c < "$f" | tr -d ' '; else echo -1; fi; }
 n=0; lim=$((wait * 4))
 while [ "$n" -lt "$lim" ]; do
@@ -373,6 +389,11 @@ export class AgentChat implements ChatFeed {
   /** the transcript file shown now (followed, or the copy's until the machine answers); null = none known */
   get file(): string | null {
     return this.found?.path ?? this.copy?.state.path ?? null;
+  }
+
+  /** the agent's Claude config folder (the one above projects/<folder>/ of its transcript), null when not known */
+  get claudeConfig(): string | null {
+    return configOf(this.claudeFile);
   }
 
   /** the Claude Code transcript followed now (its folder holds the agent's other sessions) */
@@ -757,7 +778,7 @@ export class AgentChat implements ChatFeed {
     if (typeof r === "string") {
       // Claude started a new session in this terminal (/clear, /resume...): follow it now
       const dir = this.found!.path.slice(0, this.found!.path.lastIndexOf("/") + 1);
-      const f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", ...pids.map(String)]);
+      const f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", t.labels?.["claude.config_dir"] ?? "", ...pids.map(String)]);
       const now = (f.code === 0 || f.code === 4 ? foundOf("claude", f.out) : null) ?? { format: "claude" as const, path: `${dir}${r}.jsonl`, size: 0 };
       return this.switchTo(hc, now);
     }
@@ -817,7 +838,7 @@ export class AgentChat implements ChatFeed {
     if (prog === "claude") {
       if (!pids.length) return null;
       format = "claude";
-      f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", ...pids.map(String)]);
+      f = await this.exec(hc, ["sh", "-c", CLAUDE_FIND, "sh", t.labels?.["claude.config_dir"] ?? "", ...pids.map(String)]);
     } else if (prog === "codex") {
       format = "codex";
       f = await this.exec(hc, ["sh", "-c", CODEX_FIND, "sh", t.foreground?.cwd ?? t.cwd, this.pin, ...pids.map(String)]);
@@ -1204,4 +1225,10 @@ function screenPrompt(screen: string, blocked: boolean, msg?: string, fallback?:
   if (!blocked) return parseResumePicker(screen) ?? parseSetup(screen);
   const p = parseLogin(screen) ?? parsePrompt(screen, msg) ?? parseSelectMenu(screen, msg) ?? parseContinue(screen);
   return p ?? (fallback ? { question: msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] } : null);
+}
+
+/** <config>/projects/<folder>/<session>.jsonl -> <config> */
+export function configOf(file: string | null | undefined): string | null {
+  const m = file ? /^(.*)\/projects\/[^/]+\/[^/]+\.jsonl$/.exec(file) : null;
+  return m ? m[1]! : null;
 }

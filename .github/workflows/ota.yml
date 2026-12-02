@@ -60,23 +60,37 @@ jobs:
       - id: deps
         run: npm ci
 
-      - id: checks
-        name: Typecheck, lint, tests
-        run: |
-          npx tsc --noEmit
-          npx expo lint src tools
-          bun test tools/core
-
       - id: terminal
         name: Build the terminal page
         run: npm run build:terminal
+
+      # Checks and the bundle side by side (2026-12-02: one after the other took ~2.5 min a run): typecheck, lint,
+      # the core tests (chat.test.ts, the slowest, in its own process) and `expo export` run at once; the update is
+      # uploaded only when every one of them passed.
+      - id: checks
+        name: Checks + bundle, side by side
+        run: |
+          L="$RUNNER_TEMP/checks"; mkdir -p "$L"
+          npx tsc --noEmit > "$L/tsc.log" 2>&1 & p1=$!
+          npx expo lint src tools > "$L/lint.log" 2>&1 & p2=$!
+          bun test $(ls tools/core/*.test.ts | grep -v chat.test.ts) > "$L/tests.log" 2>&1 & p3=$!
+          bun test tools/core/chat.test.ts > "$L/chat-tests.log" 2>&1 & p4=$!
+          rm -rf dist && npx expo export -p ios -p android --output-dir dist > "$L/export.log" 2>&1 & p5=$!
+          fail=0
+          for j in "tsc $p1" "lint $p2" "tests $p3" "chat-tests $p4" "export $p5"; do
+            set -- $j
+            if wait "$2"; then echo "== $1: ok"; else echo "== $1: FAILED"; fail=1; fi
+            tail -n 40 "$L/$1.log"
+          done
+          exit $fail
 
       - id: publish
         name: Publish (only to runtimes with a native build)
         env:
           OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
         run: |
-          node tools/ota/ota.mjs publish --if-native-build --skip-unchanged | tee "$RUNNER_TEMP/ota.log"
+          # dist/ comes from the step above (--no-export)
+          node tools/ota/ota.mjs publish --if-native-build --skip-unchanged --no-export | tee "$RUNNER_TEMP/ota.log"
           if grep -q ': update ' "$RUNNER_TEMP/ota.log"; then echo "PUBLISHED=$(grep ': update ' "$RUNNER_TEMP/ota.log" | cut -d' ' -f1-3 | tr '\n' ' ')" >> "$GITHUB_ENV"; fi
 
       - name: Notify result

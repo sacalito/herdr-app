@@ -57,9 +57,13 @@ export async function startAgent(
 // Search (item 31): one exec per machine greps the newest transcripts (fixed string, case blind,
 // a few hits per file), only user / assistant lines, cut to 3000 bytes; the phone makes snippets.
 
+// args after q and lim: transcript folders, or "cfg:<Claude config folder>" (all its projects; "cfg:" alone = ~/.claude)
 export const SEARCH = String.raw`q="$1"; lim="$2"; shift 2
-if [ $# -gt 0 ]; then files=$(for d in "$@"; do ls -t "$d"/*.jsonl 2>/dev/null; done | head -n 200)
-else files=$(ls -t "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null | head -n 200); fi
+if [ $# -eq 0 ]; then set -- "cfg:"; fi
+files=$(for d in "$@"; do case "$d" in
+  cfg:*) c=$(printf %s "$d" | cut -c5-); [ -n "$c" ] || c="$HOME/.claude"; ls -t "$c"/projects/*/*.jsonl 2>/dev/null;;
+  *) ls -t "$d"/*.jsonl 2>/dev/null;;
+esac; done | awk '!seen[$0]++' | head -n 200)
 n=0
 for f in $files; do
   out=$(grep -a -i -F -m 5 -- "$q" "$f" | grep -a -E '"type":"(user|assistant)"' | cut -c1-3000)
@@ -181,10 +185,11 @@ export async function searchMachine(hc: Caller, machine: string | null, query: s
 }
 
 // ---------------------------------------------------------------------------------------------
-// Slash commands and skills (item 33): ~/.claude/commands/**/*.md, ~/.claude/skills/*/SKILL.md and the
-// same under the project's .claude; description from the frontmatter. Plus each program's built-ins.
+// Slash commands and skills (item 33): <config>/commands/**/*.md, <config>/skills/*/SKILL.md (<config> = the
+// agent's Claude config folder, default ~/.claude) and the same under the project's .claude; description from
+// the frontmatter. Plus each program's built-ins.
 
-export const COMMANDS = String.raw`proj="$1"
+export const COMMANDS = String.raw`proj="$1"; cfg="$2"; [ -n "$cfg" ] || cfg="$HOME/.claude"
 md() { src="$1"; dir="$2"; [ -d "$dir" ] || return 0
   find "$dir" -name '*.md' -type f 2>/dev/null | head -n 300 | while IFS= read -r f; do
     name=$(printf %s "$f" | sed "s#^$dir/##; s#\.md\$##; s#/#:#g")
@@ -196,9 +201,9 @@ skills() { dir="$1"; [ -d "$dir" ] || return 0
     d=$(head -n 20 "$f" | sed -n 's/^description: *//p' | head -n 1)
     printf 'skill\t%s\t%s\n' "$(basename "$(dirname "$f")")" "$d"
   done; }
-md user "$HOME/.claude/commands"
+md user "$cfg/commands"
 [ -n "$proj" ] && md project "$proj/.claude/commands"
-skills "$HOME/.claude/skills"
+skills "$cfg/skills"
 [ -n "$proj" ] && skills "$proj/.claude/skills"
 exit 0`;
 
@@ -259,12 +264,12 @@ export function parseCommands(out: string): SlashCommand[] {
   return [...byName.values()];
 }
 
-export async function listCommands(hc: Caller, machine: string | null, program: string | undefined, folder: string | undefined): Promise<SlashCommand[]> {
+export async function listCommands(hc: Caller, machine: string | null, program: string | undefined, folder: string | undefined, config?: string | null): Promise<SlashCommand[]> {
   const builtins = builtinCommands(program);
   if (program === "codex") return builtins;
   let found: SlashCommand[] = [];
   try {
-    const r = await hc.call<Exec>("machine.exec", { argv: ["sh", "-c", COMMANDS, "sh", folder ?? ""], ...on(machine), timeout: 20 });
+    const r = await hc.call<Exec>("machine.exec", { argv: ["sh", "-c", COMMANDS, "sh", folder ?? "", config ?? ""], ...on(machine), timeout: 20 });
     if (r.code === 0) found = parseCommands(b64text(r.stdout));
   } catch {}
   const names = new Set(found.map((c) => c.name));
