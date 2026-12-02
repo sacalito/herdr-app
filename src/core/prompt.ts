@@ -24,7 +24,9 @@ function cleanLine(l: string): string {
 
 /** Drops hints like "(esc)" / "(y)" and checkbox marks from an option label. */
 function cleanLabel(l: string): string {
+  // a table row (the /model picker: "Opus 5.5 ✔        For complex work…"): its first column
   return l
+    .split(/\s{3,}/)[0]!
     .replace(/^\[[ xX✓✔]\]\s*/, "")
     .replace(/^[☐☑☒◯◉○●]\s*/, "")
     .replace(/\s+\((?:esc|[a-z])\)$/i, "")

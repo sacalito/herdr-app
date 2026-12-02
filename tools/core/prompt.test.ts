@@ -296,3 +296,14 @@ describe("parseMode", () => {
     expect(parseMode("> \n  ? for shortcuts\n")).toBe("default");
   });
 });
+
+describe("table rows as options (/model)", () => {
+  test("the first column is the label", () => {
+    const p = parsePrompt(` Select model
+ ❯ 1. Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
+   2. Opus 5.5 ✔             For complex work and everyday tasks
+   3. Sonnet 5.5             Most efficient for simpler tasks
+`)!;
+    expect(p.options.slice(0, 3).map((o) => o.label)).toEqual(["Default (recommended)  Opus 5.5 · Best for everyday, complex tasks", "Opus 5.5 ✔", "Sonnet 5.5"]);
+  });
+});
