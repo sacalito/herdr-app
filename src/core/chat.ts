@@ -78,6 +78,8 @@ const LONG_POLL_CODEX_S = 5;
 const SCREEN_MS = 1_000;
 /** a watched Claude Code with no transcript yet (first run, sign-in): its screen is looked at this often */
 const SETUP_MS = 2_000;
+/** after a card on an idle agent was answered, its screen is still looked at this long (the next screen of /login) */
+const SCREEN_AFTER_ANSWER_MS = 60_000;
 /** subagent progress, while watched and a Task / Agent call is open */
 const SUBAGENTS_MS = 4_000;
 /** a live screen that failed or ended on its own: screen reads, then another try after this long */
@@ -158,9 +160,9 @@ const on = (m: string | null) => (m ? { on: m } : {});
  * Claude Code's config folder of a pid (shell function `cfgof <pid>`): $lab (the terminal's claude.config_dir
  * label, may be empty), else the process's CLAUDE_CONFIG_DIR, else ~/.claude.
  */
-export const CLAUDE_CFG = String.raw`cfgof() { [ -n "$lab" ] && { printf '%s' "$lab"; return; }
-  c=""; if [ -r "/proc/$1/environ" ]; then c=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1)
-  else c=$(ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1); fi
+export const CLAUDE_CFG = String.raw`cfgof() { c="$lab"
+  if [ -z "$c" ] && [ -r "/proc/$1/environ" ]; then c=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1)
+  elif [ -z "$c" ]; then c=$(ps eww -o command= -p "$1" 2>/dev/null | sed -n 's/.* CLAUDE_CONFIG_DIR=//p' | sed 's/ [A-Za-z_][A-Za-z0-9_]*=.*//' | head -n 1); fi
   [ -n "$c" ] || c="$HOME/.claude"; printf '%s' "$c" | sed 's#/*$##'; }
 `;
 
@@ -268,6 +270,8 @@ export class AgentChat implements ChatFeed {
   available = false;
   loading = true;
   prompt: ChatPrompt | null = null;
+  /** look at the screen until then even when idle (set by an answer) */
+  private screenUntil = 0;
   activity: ChatActivity | null = null;
   meta: ChatMeta | null = null;
   todos: TodoItem[] | null = null;
@@ -596,6 +600,8 @@ export class AgentChat implements ChatFeed {
     }
     this.prompt = null;
     this.emit();
+    // an idle agent's screens (/login: link -> code -> "Login successful") come one after the other: keep looking
+    if (statusOf(t ?? ({} as HcTerminal)) !== "blocked") this.screenUntil = Date.now() + SCREEN_AFTER_ANSWER_MS;
     this.stirredAt = Date.now();
     this.poke();
     this.screenSoon(300);
@@ -751,9 +757,9 @@ export class AgentChat implements ChatFeed {
         if (this.loading) {
           this.loading = false;
           this.emit();
-          // no transcript: a Claude Code on its sign-in screens is looked at
-          if (this.setup(t)) this.screenSoon(0);
         }
+        // no transcript (first start, or a fresh Claude Code in the same pane): its sign-in screens are looked at
+        if (this.setup(t)) this.screenSoon(0);
         return;
       }
       if (!this.found || found.path !== this.found.path || found.size < this.next) {
@@ -1046,7 +1052,7 @@ export class AgentChat implements ChatFeed {
     const t = this.deps.terminal(this.address);
     const st = t ? statusOf(t) : undefined;
     const hc = this.deps.hc();
-    const active = st === "working" || st === "blocked" || this.bursting || !!this.prompt;
+    const active = st === "working" || st === "blocked" || this.bursting || !!this.prompt || Date.now() < this.screenUntil;
     if (hc?.alive && t && (st === "working" || st === "blocked")) {
       // live: the stream hands on every change, nothing to read (a status change wakes this loop again)
       if (this.streaming) return;
@@ -1136,7 +1142,7 @@ export class AgentChat implements ChatFeed {
     const working = st === "working" && this.watched;
     // Claude Code's own /resume picker leaves the agent idle: look while watched after a slash
     // command, and for as long as a picker is shown
-    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt || this.setup(t));
+    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt || this.setup(t) || Date.now() < this.screenUntil);
     let text: string | null = null;
     if (blocked || working || picker) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
@@ -1223,7 +1229,7 @@ function foundOf(format: Found["format"], out: Uint8Array): Found | null {
  */
 function screenPrompt(screen: string, blocked: boolean, msg?: string, fallback?: boolean): ChatPrompt | null {
   if (!blocked) return parseResumePicker(screen) ?? parseSetup(screen);
-  const p = parseLogin(screen) ?? parsePrompt(screen, msg) ?? parseSelectMenu(screen, msg) ?? parseContinue(screen);
+  const p = parsePrompt(screen, msg) ?? parseSelectMenu(screen, msg) ?? parseLogin(screen) ?? parseContinue(screen);
   return p ?? (fallback ? { question: msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] } : null);
 }
 

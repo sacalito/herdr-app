@@ -306,6 +306,8 @@ export function parseLogin(screen: string): ChatPrompt | null {
   const lines = screen.split("\n").map(cleanLine);
   const at = lines.findIndex((l) => SIGN_IN_URL.test(l));
   if (at < 0) return null;
+  // only Claude Code's own sign-in screen: an OAuth link in a command or the conversation is no sign-in
+  if (!lines.some((l) => /use the url below to sign in|paste (?:the )?code/i.test(l))) return null;
   let url = SIGN_IN_URL.exec(lines[at]!)![0];
   for (let i = at + 1; i < lines.length; i++) {
     const l = lines[i]!;
@@ -320,7 +322,8 @@ export function parseLogin(screen: string): ChatPrompt | null {
 export function parseContinue(screen: string): ChatPrompt | null {
   const lines = screen.split("\n").map(cleanLine);
   const at = lines.findLastIndex((l) => CONTINUE.test(l));
-  if (at < 0) return null;
+  // at the bottom of the screen (a hint under it at most): the phrase in the conversation is no question
+  if (at < 0 || lines.slice(at + 1).filter(Boolean).length > 2) return null;
   // the words before it on its own line ("Login successful."), else a title above ("Security notes:"),
   // else the first line of the block above it
   let question = lines[at]!.replace(/\s*press enter to continue.*$/i, "").trim();
@@ -345,7 +348,10 @@ export function parseContinue(screen: string): ChatPrompt | null {
 export function parseSetup(screen: string): ChatPrompt | null {
   const login = parseLogin(screen);
   if (login) return login;
-  if (screen.split("\n").some((l) => /^\s*[│┃║|]?\s*[❯›▶▸➤]\s*\d{1,2}[.)]\s/.test(l))) {
+  const lines = screen.split("\n");
+  const sel = lines.findLastIndex((l) => /^\s*[│┃║|]?\s*[❯›▶▸➤]\s*\d{1,2}[.)]\s/.test(l));
+  // a menu replaces the input box: the input box under it = a numbered message in the conversation
+  if (sel >= 0 && !hasInputBelow(lines, sel)) {
     const menu = parsePrompt(screen);
     if (menu) return menu;
   }
@@ -377,7 +383,7 @@ export function parseSelectMenu(screen: string, statusMsg?: string): ChatPrompt 
   while (end + 1 < lines.length && isOption(lines[end + 1]) && end - at < 9) end++;
   // a menu has a hint under it (Enter to confirm), else it is just a line with an arrow
   const hint = lines.slice(end + 1, end + 4).some((l) => MENU_HINT.test(l));
-  if (!hint || end === top) return null;
+  if (!hint || end === top || hasInputBelow(screen.split("\n"), end)) return null;
   const labels = lines.slice(top, end + 1).map((l) => l.replace(/^[❯›▶▸➤]\s*/, "").trim());
   const sel = at - top;
   const options = labels.map((label, i) => {
@@ -408,10 +414,25 @@ const MODE_LINES: [RegExp, string][] = [
   [/manual mode on/i, "default"],
 ];
 
-/** The mode the screen shows, as the transcript names it ("default", "acceptEdits", "plan", "auto", "bypassPermissions"). */
-export function parseMode(screen: string): string {
+/**
+ * The mode the screen shows, as the transcript names it ("default", "acceptEdits", "plan", "auto",
+ * "bypassPermissions"); read only under the input box. null = no input box (a menu or a question is open).
+ */
+export function parseMode(screen: string): string | null {
   const lines = screen.split("\n");
-  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 12); i--)
-    for (const [re, mode] of MODE_LINES) if (re.test(lines[i]!)) return mode;
+  const input = lines.findLastIndex((l) => INPUT.test(l));
+  if (input < 0) return null;
+  const below = lines.slice(input + 1);
+  // a menu under the last "❯" line (a numbered option, or "Enter to confirm"): a question is open, no input box
+  if (below.some((l) => /^\s*[│┃]?\s*[❯›▶▸➤]\s*\d{1,2}[.)]\s/.test(l) || /enter to (?:confirm|select)/i.test(l))) return null;
+  for (const l of below) for (const [re, mode] of MODE_LINES) if (re.test(l)) return mode;
   return "default";
+}
+
+/** Claude Code's input box line: "❯ " and what is typed (not a numbered menu option) */
+const INPUT = /^\s*[│┃]?\s*[❯>](?:\s*$|\s+(?!\d{1,2}[.)]\s))/;
+
+/** An input box line below line `from`: what is above it is the conversation, not an open menu. */
+function hasInputBelow(lines: string[], from: number): boolean {
+  return lines.slice(from + 1).some((l) => INPUT.test(l));
 }

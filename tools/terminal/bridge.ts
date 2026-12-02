@@ -369,6 +369,10 @@ function reportScroll() {
 }
 t.onScroll(reportScroll);
 t.onWriteParsed(() => {
+  if (shortView && !loading) {
+    t.scrollToBottom();
+    contentInView();
+  }
   reportModes();
   reportScroll();
 });
@@ -402,12 +406,19 @@ function show() {
  * than this view, a short screen (Claude Code's sign-in) ends up above the bottom rows shown, and the view looks
  * empty. When less than a third of the view has text, the last text line goes to the view's bottom.
  */
+let shortView = false;
 function contentInView() {
+  shortView = false;
   const b = t.buffer.active;
   if (b.type === "alternate") return;
   let last = b.length - 1;
   while (last >= 0 && !b.getLine(last)?.translateToString(true).trim()) last--;
-  if (last >= 0 && last < b.baseY + Math.floor(t.rows / 3)) t.scrollToLine(Math.max(0, last - t.rows + 1));
+  // only when no text at all is in the view (it is all above it)
+  if (last >= 0 && last < b.baseY) {
+    t.scrollToLine(Math.max(0, last - t.rows + 1));
+    // moved by the page, not the reader: new output brings the view back down (and here again if still short)
+    shortView = true;
+  }
 }
 function settle() {
   clearTimeout(quiet);
@@ -546,6 +557,8 @@ function selectWordAt(x: number, y: number) {
 const dist = (e: TouchEvent) => Math.hypot(e.touches[0]!.clientX - e.touches[1]!.clientX, e.touches[0]!.clientY - e.touches[1]!.clientY);
 
 function onStart(e: TouchEvent) {
+  // the reader scrolls from here on
+  shortView = false;
   e.stopPropagation();
   stopFling();
   clearTimeout(press);

@@ -294,6 +294,11 @@ describe("parseMode", () => {
     expect(parseMode("> \n  ⏸ manual mode on\n")).toBe("default");
     expect(parseMode("> \n  ⏵⏵ auto mode on (shift+tab to cycle)\n")).toBe("auto");
     expect(parseMode("> \n  ? for shortcuts\n")).toBe("default");
+    // a question open (the menu replaced the input box): no mode, the picker must not press shift+tab
+    expect(parseMode("❯ fix it\n Do you want to make this edit?\n ❯ 1. Yes\n   2. Yes, allow all edits\n   3. No\n")).toBeNull();
+    expect(parseMode(" ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel\n")).toBeNull();
+    // "plan mode on" in the conversation above the input box is not the mode
+    expect(parseMode("● plan mode on is what you want\n❯ \n  ⏵⏵ accept edits on\n")).toBe("acceptEdits");
   });
 });
 
@@ -305,5 +310,19 @@ describe("table rows as options (/model)", () => {
    3. Sonnet 5.5             Most efficient for simpler tasks
 `)!;
     expect(p.options.slice(0, 3).map((o) => o.label)).toEqual(["Default (recommended)  Opus 5.5 · Best for everyday, complex tasks", "Opus 5.5 ✔", "Sonnet 5.5"]);
+  });
+});
+
+describe("no bogus cards from the conversation (review 2026-12-02)", () => {
+  test("an OAuth link in a permission prompt keeps the menu", () => {
+    const scr = " Bash command\n   curl https://github.com/login/oauth/authorize?client_id=x\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+    expect(parseLogin(scr)).toBeNull();
+    expect(parsePrompt(scr)?.options[0]?.label).toBe("Yes");
+  });
+  test("press Enter to continue inside the conversation", () => {
+    expect(parseContinue("● Then press Enter to continue the install.\n  more text\n  and more\n\n❯ \n  ? for shortcuts\n")).toBeNull();
+  });
+  test("a numbered message above the input box", () => {
+    expect(parseSetup("❯ 1. fix the login bug\n  2. add a test\n\n● On it.\n\n❯ \n  ? for shortcuts\n")).toBeNull();
   });
 });

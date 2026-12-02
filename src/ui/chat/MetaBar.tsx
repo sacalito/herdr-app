@@ -46,10 +46,16 @@ const MODE_ROWS = [
 ];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Presses shift+tab until Claude Code's own mode line shows `target` (at most one full turn of the cycle). */
+/**
+ * Presses shift+tab until Claude Code's own mode line shows `target` (at most one full turn of the cycle). Never
+ * while a question is open: there shift+tab answers it ("Yes, allow all edits during this session").
+ */
 async function switchMode(session: HerdrSession, address: string, target: string): Promise<boolean> {
   for (let i = 0; i <= 6; i++) {
-    if (parseMode(await session.read(address, 0)) === target) return true;
+    const screen = await session.read(address, 0);
+    const now = parseMode(screen);
+    if (now === null) throw new Error("answer the open question first");
+    if (now === target) return true;
     if (i === 6) break;
     await session.keys(address, ["shift+tab"]);
     await wait(350);
@@ -88,6 +94,8 @@ export function MetaBar({ meta, session, address, feedKey, working }: { meta: Ch
   const [picking, setPicking] = useState<null | "model" | "effort" | "mode">(null);
   // the transcript tells the mode only with the next message: the one just picked is shown until then
   const [picked, setPicked] = useState<{ from: string | undefined; mode: string } | null>(null);
+  // the transcript moved on: what it says wins from now on
+  if (picked && picked.from !== meta.mode) setPicked(null);
   const claude = !meta.model || meta.model.startsWith("claude");
   const modeKey = picked && picked.from === meta.mode ? picked.mode : meta.mode;
   const mode = modeKey ? MODES[modeKey] ?? { label: modeKey, icon: Shield, tone: "muted" as const } : null;

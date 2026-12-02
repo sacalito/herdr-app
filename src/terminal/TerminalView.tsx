@@ -448,6 +448,8 @@ export function TerminalView({
         pinging.timer = setTimeout(reload, PING_MS);
       }
       if (state === "background") {
+        // a ping not answered before the app left is no sign of a dead page
+        clearTimeout(pinging.timer);
         setForeground(false);
         setPaused((p) => p ?? "background");
         return;

@@ -60,10 +60,15 @@ export async function startAgent(
 // args after q and lim: transcript folders, or "cfg:<Claude config folder>" (all its projects; "cfg:" alone = ~/.claude)
 export const SEARCH = String.raw`q="$1"; lim="$2"; shift 2
 if [ $# -eq 0 ]; then set -- "cfg:"; fi
-files=$(for d in "$@"; do case "$d" in
-  cfg:*) c=$(printf %s "$d" | cut -c5-); [ -n "$c" ] || c="$HOME/.claude"; ls -t "$c"/projects/*/*.jsonl 2>/dev/null;;
-  *) ls -t "$d"/*.jsonl 2>/dev/null;;
-esac; done | awk '!seen[$0]++' | head -n 200)
+# every root's files, then the newest 200 of all of them (a root listed first could fill them all); paths may hold spaces
+all=$(for d in "$@"; do case "$d" in
+  cfg:*) c=$(printf %s "$d" | cut -c5-); [ -n "$c" ] || c="$HOME/.claude"; ls -d "$c"/projects/*/*.jsonl 2>/dev/null;;
+  *) ls -d "$d"/*.jsonl 2>/dev/null;;
+esac; done | awk '!seen[$0]++')
+files=""; [ -n "$all" ] && files=$(printf '%s\n' "$all" | tr '\n' '\0' | xargs -0 ls -t 2>/dev/null | head -n 200)
+# one file per line (a path may hold spaces)
+IFS='
+'
 n=0
 for f in $files; do
   out=$(grep -a -i -F -m 5 -- "$q" "$f" | grep -a -E '"type":"(user|assistant)"' | cut -c1-3000)
