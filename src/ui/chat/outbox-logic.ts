@@ -59,17 +59,23 @@ export function matches(out: Out, m: ChatMessage): boolean {
  * The entries the transcript now has. Each user message answers for one entry at most, and never for one
  * that was already settled (`claimed` = their ids), so "continue" sent twice is two messages.
  */
-export function settle(list: Out[], messages: ChatMessage[], claimed: ReadonlySet<string>): { left: Out[]; used: string[] } {
+export function settle(list: Out[], messages: ChatMessage[], claimed: ReadonlySet<string>, now = Date.now()): { left: Out[]; used: string[]; expired: boolean } {
   const users = messages.filter((m) => m.role === "user" && !claimed.has(m.id)).slice(-50);
   const used: string[] = [];
+  let expired = false;
   const left = list.filter((o) => {
     if (o.state === "waiting") return true;
+    // delivered and never seen (a cleared chat, another program): gone after an hour, not only at the next start
+    if ((o.state === "sent" || o.state === "queued") && now - (o.sentAt ?? o.time) > KEEP_DELIVERED_MS) {
+      expired = true;
+      return false;
+    }
     const m = users.find((u) => !used.includes(u.id) && matches(o, u));
     if (!m) return true;
     used.push(m.id);
     return false;
   });
-  return { left, used };
+  return { left, used, expired };
 }
 
 /** What a failed send means. Nothing left the phone = waiting; it may have arrived = unsure. */

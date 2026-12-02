@@ -112,7 +112,9 @@ const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 /** What a typed user string is: a prompt, a slash command, system news, or noise (null). */
 export function classifyUserText(s: string): { role: "user" | "system"; text: string } | null {
-  const t = s.trim();
+  // Claude Code wraps pasted text (what herdr sends is a paste) in <pasted_content id="x">…</pasted_content id="x">:
+  // the person wrote the inside only
+  const t = s.replace(/<\/?pasted_content(?: id="[^"]*")?>\n?/g, "").trim();
   if (!t) return null;
   if (t.startsWith("<command-name>") || t.startsWith("<command-message>")) {
     const name = tag(t, "command-name");

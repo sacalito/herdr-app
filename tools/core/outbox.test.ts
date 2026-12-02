@@ -33,17 +33,24 @@ describe("reconcile", () => {
 
   test("the same text sent twice settles one entry per message", () => {
     const list = [out("a", "continue"), out("b", "continue", { sentAt: T + 2000, time: T + 2000 })];
-    const first = settle(list, [user("m1", "continue", T + 100)], new Set());
+    const first = settle(list, [user("m1", "continue", T + 100)], new Set(), T + 5000);
     expect(first.left.map((o) => o.id)).toEqual(["b"]);
     // the next pass: m1 is claimed, it cannot settle b too
-    const again = settle(first.left, [user("m1", "continue", T + 100)], new Set(first.used));
+    const again = settle(first.left, [user("m1", "continue", T + 100)], new Set(first.used), T + 5000);
     expect(again.left.map((o) => o.id)).toEqual(["b"]);
-    const both = settle(first.left, [user("m1", "continue", T + 100), user("m2", "continue", T + 2100)], new Set(first.used));
+    const both = settle(first.left, [user("m1", "continue", T + 100), user("m2", "continue", T + 2100)], new Set(first.used), T + 5000);
     expect(both.left).toEqual([]);
   });
 
+  test("delivered ones the transcript never shows go after an hour (a cleared chat)", () => {
+    const list = [out("q", "trash it", { state: "queued" }), out("w", "hi", { state: "waiting" })];
+    expect(settle(list, [], new Set(), T + 60_000)).toEqual({ left: list, used: [], expired: false });
+    const later = settle(list, [], new Set(), T + 3600_001);
+    expect([later.left.map((o) => o.id), later.expired]).toEqual([["w"], true]);
+  });
+
   test("waiting ones never went out: never settled", () => {
-    expect(settle([out("w", "hi", { state: "waiting" })], [user("u", "hi", T + 10)], new Set()).left.length).toBe(1);
+    expect(settle([out("w", "hi", { state: "waiting" })], [user("u", "hi", T + 10)], new Set(), T + 5000).left.length).toBe(1);
   });
 });
 

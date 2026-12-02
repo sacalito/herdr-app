@@ -20,6 +20,17 @@ describe("claude transcript", () => {
     expect(m[0]!.time).toBeGreaterThan(0);
   });
 
+  test("pasted text: the <pasted_content> wrapper is not shown, typed text around it stays", () => {
+    const t = new Transcript("claude");
+    t.append(
+      entries([
+        { type: "attachment", uuid: "p1", timestamp: "2026-01-01T11:00:00Z", isSidechain: false, attachment: { type: "queued_command", prompt: '<pasted_content id="9cc3">\nAlso this one\n\n\nsecond line\n</pasted_content id="9cc3">', commandMode: "prompt", origin: { kind: "human" } } },
+        user('save this \n\n<pasted_content id="7667">\n1234\n5678\n</pasted_content id="7667">'),
+      ]),
+    );
+    expect(t.messages.map((m) => (m.blocks[0]!.kind === "text" ? m.blocks[0]!.text : ""))).toEqual(["Also this one\n\n\nsecond line", "save this \n\n1234\n5678"]);
+  });
+
   test("slash commands, task notifications, queued prompts, interrupts, images", () => {
     const t = new Transcript("claude");
     t.append(

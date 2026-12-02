@@ -283,9 +283,9 @@ export function retryOut(session: HerdrSession, key: ChatKey, id: string) {
 export function reconcile(key: ChatKey, messages: ChatMessage[]) {
   const list = outbox.get(key);
   if (!list?.length) return;
-  const { left, used } = settle(list, messages, claimed.get(key) ?? new Set());
-  if (!used.length) return;
-  claim(key, used);
+  const { left, used, expired } = settle(list, messages, claimed.get(key) ?? new Set());
+  if (!used.length && !expired) return;
+  if (used.length) claim(key, used);
   setOutList(key, left);
 }
 
