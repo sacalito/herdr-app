@@ -55,9 +55,12 @@ export const CodeBlock = memo(function CodeBlock({ code, lang = "", title, maxHe
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
+  // Swiped both ways (2026-12-02: a tool's input could not be moved): the text is not selectable (on iOS a
+  // selectable text takes the pan from the scroll views around it; Copy takes all of it), the lines scroll sideways,
+  // and a capped block scrolls up and down inside the chat.
   const body = (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ padding: 13 }}>
-      <Text style={s.codeText} selectable>
+    <ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator contentContainerStyle={{ padding: 13 }}>
+      <Text style={s.codeText}>
         {spans.map((sp, i) => (
           <Text key={i} style={sp.italic ? { color: sp.color, fontStyle: "italic" } : { color: sp.color }}>{sp.text}</Text>
         ))}
@@ -73,7 +76,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang = "", title, maxHe
           <Text style={[s.codeCopyText, { color: copied ? t.colors.ansi2 : t.colors.muted }]}>{copied ? "Copied" : "Copy"}</Text>
         </Tap>
       </View>
-      {maxHeight ? <ScrollView style={{ maxHeight }} nestedScrollEnabled>{body}</ScrollView> : body}
+      {maxHeight ? <ScrollView style={{ maxHeight }} nestedScrollEnabled directionalLockEnabled showsVerticalScrollIndicator>{body}</ScrollView> : body}
     </View>
   );
 });

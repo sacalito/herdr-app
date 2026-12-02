@@ -19,7 +19,7 @@ const AgentActivity = (props: AgentSummary, environment: LiveActivityEnvironment
       <HStack spacing={12} modifiers={[padding({ all: 14 })]}>
         <Image systemName={symbol} color={needs > 0 ? amber : blue} />
         <VStack alignment="leading" spacing={2}>
-          <Text modifiers={[font({ weight: "bold", size: 16 })]}>{needs > 0 ? `${needs} need you` : "All agents busy or idle"}</Text>
+          <Text modifiers={[font({ weight: "bold", size: 16 })]}>{needs > 0 ? `${needs} need you` : working > 0 ? "Agents working" : "All done"}</Text>
           <Text modifiers={[font({ size: 13 }), foregroundStyle(blue)]}>{`${working} working`}</Text>
         </VStack>
         <Spacer />

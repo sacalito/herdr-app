@@ -14,15 +14,22 @@ type Options = {
 };
 
 let last = "";
+/** one update at a time: two at once both saw no Live Activity and each started one (4 stacked, 2026-12-02) */
+let queue: Promise<void> = Promise.resolve();
 
 /** Updates the widget and the Live Activity. Starts the Live Activity when something needs you or works
  *  (iOS only lets the app start one while it is in the foreground), ends it when everything is done. */
-export async function updateAgentSummary(s: { needs: number; working: number; done: number }, opts: Options = {}): Promise<void> {
-  if (Platform.OS !== "ios") return;
+export function updateAgentSummary(s: { needs: number; working: number; done: number }, opts: Options = {}): Promise<void> {
+  if (Platform.OS !== "ios") return Promise.resolve();
   const props: AgentSummary = { needs: s.needs | 0, working: s.working | 0, done: s.done | 0 };
   const key = `${props.needs}/${props.working}/${props.done}/${opts.liveActivity !== false}`;
-  if (key === last) return;
+  if (key === last) return queue;
   last = key;
+  queue = queue.then(() => apply(props, opts)).catch(() => {});
+  return queue;
+}
+
+async function apply(props: AgentSummary, opts: Options): Promise<void> {
   try {
     const widget = (await import("./AgentSummaryWidget")).default;
     widget.updateSnapshot({ ...props, updatedAt: Date.now() });
@@ -34,7 +41,8 @@ export async function updateAgentSummary(s: { needs: number; working: number; do
     const running = activity.getInstances();
     const active = props.needs + props.working > 0 && opts.liveActivity !== false;
     if (!active) {
-      await Promise.all(running.map((a) => a.end("default", props)));
+      // gone from the Lock Screen at once: "default" left each ended one there for hours, stacked, at "0 working"
+      await Promise.all(running.map((a) => a.end("immediate", props)));
     } else if (running.length > 0) {
       await running[0].update(props);
       await Promise.all(running.slice(1).map((a) => a.end("immediate")));
