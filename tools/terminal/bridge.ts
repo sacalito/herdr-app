@@ -209,6 +209,8 @@ function enableWebgl() {
       gl = null;
       glCanvas = null;
       post({ t: "renderer", kind: "dom" });
+      // the DOM renderer starts empty: draw the screen on it
+      t.refresh(0, t.rows - 1);
     });
     const before = new Set(t.element.querySelectorAll("canvas"));
     t.loadAddon(addon);
@@ -384,12 +386,28 @@ function show() {
   clearTimeout(cap);
   if (!loading) return;
   loading = false;
-  if (keep === null) t.scrollToBottom();
-  else t.scrollToLine(Math.max(0, t.buffer.active.length - keep));
+  if (keep === null) {
+    t.scrollToBottom();
+    contentInView();
+  } else t.scrollToLine(Math.max(0, t.buffer.active.length - keep));
   keep = null;
   wrap.classList.remove("loading");
+  // drawn while hidden: some renderers skipped rows then (a blank view on iOS, seen 2026-12-02); all of it again
+  t.refresh(0, t.rows - 1);
   reportScroll();
   post({ t: "shown" });
+}
+/**
+ * The replay comes at the shared terminal's size, which another viewer may have set (a Mac, herdr-web): taller
+ * than this view, a short screen (Claude Code's sign-in) ends up above the bottom rows shown, and the view looks
+ * empty. When less than a third of the view has text, the last text line goes to the view's bottom.
+ */
+function contentInView() {
+  const b = t.buffer.active;
+  if (b.type === "alternate") return;
+  let last = b.length - 1;
+  while (last >= 0 && !b.getLine(last)?.translateToString(true).trim()) last--;
+  if (last >= 0 && last < b.baseY + Math.floor(t.rows / 3)) t.scrollToLine(Math.max(0, last - t.rows + 1));
 }
 function settle() {
   clearTimeout(quiet);

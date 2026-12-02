@@ -30,7 +30,7 @@ import type { ChatActivity, ChatFeed, ChatMessage, ChatMeta, ChatPrompt, TodoIte
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines, type TranscriptState } from "./transcript";
-import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseResumePicker, parseSetup, squash } from "./prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseResumePicker, parseSelectMenu, parseSetup, squash } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 import { ScreenStream } from "./screen";
 
@@ -1202,6 +1202,6 @@ function foundOf(format: Found["format"], out: Uint8Array): Found | null {
  */
 function screenPrompt(screen: string, blocked: boolean, msg?: string, fallback?: boolean): ChatPrompt | null {
   if (!blocked) return parseResumePicker(screen) ?? parseSetup(screen);
-  const p = parseLogin(screen) ?? parsePrompt(screen, msg) ?? parseContinue(screen);
+  const p = parseLogin(screen) ?? parsePrompt(screen, msg) ?? parseSelectMenu(screen, msg) ?? parseContinue(screen);
   return p ?? (fallback ? { question: msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] } : null);
 }

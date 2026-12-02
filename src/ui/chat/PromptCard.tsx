@@ -129,6 +129,7 @@ export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPro
   // the question's own extra lines repeat the command when the tool is shown: the tool view wins
   const detail = prompt.tool ? "" : rest.join("\n").trim();
   const multi = !!prompt.multiSelect;
+  const firstYes = prompt.options.findIndex((o) => !/^(no\b|cancel|deny|reject)/i.test(o.label));
 
   const fail = (e: unknown) => toast(`Answer: ${e instanceof Error ? e.message : String(e)}`);
 
@@ -186,8 +187,9 @@ export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPro
         <View style={{ gap: 7, marginTop: 2 }}>
           {prompt.options.map((o, i) => {
             const on = multi && checked.has(i);
-            const primary = !multi && i === 0 && !prompt.login;
             const no = /^(no\b|cancel|deny|reject)/i.test(o.label);
+            // the big button: the first option that is not a no ("No, exit" can come first, as in the folder trust)
+            const primary = !multi && !prompt.login && i === firstYes;
             const bg = primary ? t.colors.solid : on ? alpha(t.colors.accent, 0.14) : t.colors.hover;
             const fg = primary ? t.colors.solid_foreground : no ? t.colors.muted : t.colors.foreground;
             return (

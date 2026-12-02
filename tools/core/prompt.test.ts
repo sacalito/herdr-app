@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseSetup } from "../../src/core/prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseSelectMenu, parseSetup } from "../../src/core/prompt";
 
 // Synthetic screens, shaped like Claude Code / Codex menus.
 const boxed = `
@@ -256,5 +256,33 @@ _akAX7_wnLHvs9Zr5IRfrqoHSI
   });
   test("a fresh start's tips list is no question", () => {
     expect(parseSetup(" Tips for getting started:\n\n 1. Run /init to create a CLAUDE.md file\n 2. Use Claude to help with file analysis\n\n> \n")).toBeNull();
+  });
+});
+
+describe("menu without numbers (folder trust)", () => {
+  const trust = ` Accessing workspace:
+
+ /tmp/cc-trust-test
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this
+ folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+`;
+  test("options, arrows from the highlighted one, question up to the ?", () => {
+    const p = parseSelectMenu(trust)!;
+    expect(p.question).toBe("Quick safety check: Is this a project you created or one you trust?");
+    expect(p.options).toEqual([{ label: "No, exit", keys: ["enter"] }, { label: "Yes, I trust this folder", keys: ["down", "enter"] }]);
+    expect(parseSetup(trust)?.options.length).toBe(2);
+  });
+  test("an arrow line with no hint under it is no menu", () => {
+    expect(parseSelectMenu(" ❯ fix the bug\n   ok\n")).toBeNull();
   });
 });

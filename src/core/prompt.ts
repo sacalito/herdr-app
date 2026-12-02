@@ -347,5 +347,47 @@ export function parseSetup(screen: string): ChatPrompt | null {
     const menu = parsePrompt(screen);
     if (menu) return menu;
   }
-  return parseContinue(screen);
+  return parseSelectMenu(screen) ?? parseContinue(screen);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A menu without numbers (Claude Code's folder trust, seen 2026-12-02):
+//
+//   Quick safety check: Is this a project you created or one you trust? (Like your own code, …)
+//   ❯ No, exit
+//     Yes, I trust this folder
+//   Enter to confirm · Esc to cancel
+//
+// The options are the lines next to the highlighted one, up to a blank line or the hint line; picked with
+// arrows from the highlighted one, then Enter. The question is the text up to the "?" above it.
+
+const SELECTED = /^([❯›▶▸➤])\s*(\S.*)$/;
+const MENU_HINT = /enter to (?:confirm|select)|esc to (?:cancel|exit|go back)|↑\/?↓|to navigate/i;
+
+export function parseSelectMenu(screen: string, statusMsg?: string): ChatPrompt | null {
+  const lines = screen.split("\n").map(cleanLine);
+  const at = lines.findLastIndex((l) => SELECTED.test(l) && !/^\S\s*\d{1,2}[.)]\s/.test(l));
+  if (at < 0) return null;
+  const isOption = (l: string | undefined) => !!l && !RULE.test(l) && !MENU_HINT.test(l);
+  let top = at;
+  while (top > 0 && isOption(lines[top - 1]) && at - top < 9 && !/[?:]\s*$/.test(lines[top - 1]!) && !SELECTED.test(lines[top - 1]!)) top--;
+  let end = at;
+  while (end + 1 < lines.length && isOption(lines[end + 1]) && end - at < 9) end++;
+  // a menu has a hint under it (Enter to confirm), else it is just a line with an arrow
+  const hint = lines.slice(end + 1, end + 4).some((l) => MENU_HINT.test(l));
+  if (!hint || end === top) return null;
+  const labels = lines.slice(top, end + 1).map((l) => l.replace(/^[❯›▶▸➤]\s*/, "").trim());
+  const sel = at - top;
+  const options = labels.map((label, i) => {
+    const d = i - sel;
+    return { label: cleanLabel(label), keys: [...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"] };
+  });
+  let question = "";
+  for (let i = top - 1; i >= Math.max(0, top - 12) && !question; i--) {
+    const q = lines[i]!.indexOf("?");
+    if (q >= 0) question = lines[i]!.slice(0, q + 1).trim();
+  }
+  if (!question) question = statusMsg?.trim() || "The agent is waiting";
+  if (!options.some((o) => /^(no\b|cancel|exit)/i.test(o.label))) options.push({ label: "Cancel", keys: ["esc"] });
+  return { question, options };
 }

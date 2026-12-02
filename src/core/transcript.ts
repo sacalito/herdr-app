@@ -378,7 +378,8 @@ export class Transcript {
         if (used > 0) {
           this.maxContext = Math.max(this.maxContext, used);
           const model = String(msg.model ?? this.meta?.model ?? "");
-          const window = /\[1m\]|-1m\b|1m-context/i.test(model) || this.maxContext > 200_000 ? 1_000_000 : 200_000;
+          const base = contextWindow(model);
+          const window = /\[1m\]|-1m\b|1m-context/i.test(model) || this.maxContext > base ? 1_000_000 : base;
           this.setMeta("contextPct", Math.min(100, Math.round((100 * used) / window)));
         }
       }
@@ -624,3 +625,12 @@ export function parseLines(bytes: Uint8Array, baseOffset: number): { entries: En
 
 /** Claude Code's project folder name for a cwd: every character but a-z A-Z 0-9 becomes "-". */
 export const claudeProjectDir = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, "-");
+
+/**
+ * A model's standard context window. Claude Code's /context shows it: Opus 5.5 = 400k (seen 2026-12-02, the
+ * app said 24% where /context said 12%). Unknown models: 200k; more than that used once = a 1M window.
+ */
+export function contextWindow(model: string): number {
+  if (/opus-5[-.]5/i.test(model)) return 400_000;
+  return 200_000;
+}
