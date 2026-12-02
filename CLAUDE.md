@@ -75,7 +75,12 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Per-agent UI state is keyed `chatKey(profile, address)` (`src/ui/chat/key.ts`): two hosts can have the same `t4`.
 - **Outbox** (`src/ui/chat/store.ts`, rules in `outbox-logic.ts`): waiting (offline, sent on reconnect if < 10 min,
   older = "Send now"), unsure (killed / timed out mid-send), failed. Retry re-reads the transcript first: there is no
-  message id in `terminal.send`, that check is the only dedupe.
+  message id in `terminal.send`, that check is the only dedupe. Queued / sent ones that never show up (a `/clear`
+  moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it).
+- **Claude Code rewrites what it gets** (seen 2026-12-01), so matching reads past it: pastes are wrapped in
+  `<pasted_content id="x">…</pasted_content id="x">` (stripped in `classifyUserText`, `src/core/transcript.ts`),
+  images become `[Image #N]` before or after the words (ignored in `matches`, `outbox-logic.ts`). A new wrapper =
+  bubbles stuck on Sent / Queued: look at the raw transcript line first.
 - **Feeds read fast only while watched**: `ChatFeed.watch(on)` from a visible chat (`ChatView active`), not from a
   subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
   (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s
