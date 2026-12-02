@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseSelectMenu, parseSetup } from "../../src/core/prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parseMode, parsePrompt, parseSelectMenu, parseSetup } from "../../src/core/prompt";
 
 // Synthetic screens, shaped like Claude Code / Codex menus.
 const boxed = `
@@ -284,5 +284,15 @@ describe("menu without numbers (folder trust)", () => {
   });
   test("an arrow line with no hint under it is no menu", () => {
     expect(parseSelectMenu(" ❯ fix the bug\n   ok\n")).toBeNull();
+  });
+});
+
+describe("parseMode", () => {
+  test("the line under the input box", () => {
+    expect(parseMode("> \n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents\n")).toBe("bypassPermissions");
+    expect(parseMode("> \n  ⏸ plan mode on (shift+tab to cycle)\n")).toBe("plan");
+    expect(parseMode("> \n  ⏸ manual mode on\n")).toBe("default");
+    expect(parseMode("> \n  ⏵⏵ auto mode on (shift+tab to cycle)\n")).toBe("auto");
+    expect(parseMode("> \n  ? for shortcuts\n")).toBe("default");
   });
 });

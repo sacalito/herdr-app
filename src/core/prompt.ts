@@ -391,3 +391,25 @@ export function parseSelectMenu(screen: string, statusMsg?: string): ChatPrompt 
   if (!options.some((o) => /^(no\b|cancel|exit)/i.test(o.label))) options.push({ label: "Cancel", keys: ["esc"] });
   return { question, options };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code's permission mode, from the line under its input box (seen 2026-12-02, v2.1.334):
+//   ⏵⏵ bypass permissions on (shift+tab to cycle) · ⏵⏵ auto mode on · ⏸ manual mode on ·
+//   ⏵⏵ accept edits on · ⏸ plan mode on
+// shift+tab goes to the next one. No line = the default mode (older versions show nothing for it).
+
+const MODE_LINES: [RegExp, string][] = [
+  [/bypass permissions on/i, "bypassPermissions"],
+  [/auto mode on/i, "auto"],
+  [/accept edits on/i, "acceptEdits"],
+  [/plan mode on/i, "plan"],
+  [/manual mode on/i, "default"],
+];
+
+/** The mode the screen shows, as the transcript names it ("default", "acceptEdits", "plan", "auto", "bypassPermissions"). */
+export function parseMode(screen: string): string {
+  const lines = screen.split("\n");
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 12); i--)
+    for (const [re, mode] of MODE_LINES) if (re.test(lines[i]!)) return mode;
+  return "default";
+}

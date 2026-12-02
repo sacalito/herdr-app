@@ -1,11 +1,12 @@
 // The line under the Chat | Terminal control: the agent's model, its effort, its permission mode and how full
-// its context is. Tap the model to switch it (/model), the effort to set it (/effort), the mode to cycle it
-// (shift+tab, as in Claude Code), the ring to compact when the context is getting full.
-import { ChevronDown, Gauge, Shield, ShieldCheck, ShieldOff, Map as MapIcon } from "lucide-react-native";
+// its context is. Tap the model to switch it (/model), the effort to set it (/effort), the mode to pick one (shift+tab
+// until Claude Code's own mode line shows it; Codex: one shift+tab), the ring to compact when the context is getting full.
+import { ChevronDown, Gauge, Shield, ShieldCheck, ShieldOff, Sparkles, Map as MapIcon } from "lucide-react-native";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import type { ChatMeta, HerdrSession } from "../../core/contract";
+import { parseMode } from "../../core/prompt";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { sheet, toast } from "../overlay";
@@ -33,8 +34,28 @@ const MODES: Record<string, { label: string; icon: typeof Shield; tone: "muted" 
   default: { label: "Asks first", icon: Shield, tone: "muted" },
   acceptEdits: { label: "Accepts edits", icon: ShieldCheck, tone: "accent" },
   plan: { label: "Plan mode", icon: MapIcon, tone: "working" },
+  auto: { label: "Auto", icon: Sparkles, tone: "accent" },
   bypassPermissions: { label: "Bypasses permissions", icon: ShieldOff, tone: "blocked" },
 };
+const MODE_ROWS = [
+  { key: "default", sub: "Asks before edits and commands" },
+  { key: "acceptEdits", sub: "Edits files without asking, asks for commands" },
+  { key: "plan", sub: "Reads and plans, changes nothing" },
+  { key: "auto", sub: "Decides by itself what is safe to run" },
+  { key: "bypassPermissions", sub: "Never asks (only if the session was started with it)" },
+];
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Presses shift+tab until Claude Code's own mode line shows `target` (at most one full turn of the cycle). */
+async function switchMode(session: HerdrSession, address: string, target: string): Promise<boolean> {
+  for (let i = 0; i <= 6; i++) {
+    if (parseMode(await session.read(address, 0)) === target) return true;
+    if (i === 6) break;
+    await session.keys(address, ["shift+tab"]);
+    await wait(350);
+  }
+  return false;
+}
 
 /** "claude-opus-5-5" -> "Opus 5.5" */
 export function modelName(model: string) {
@@ -64,9 +85,12 @@ function Ring({ pct, color, track }: { pct: number; color: string; track: string
 export function MetaBar({ meta, session, address, feedKey, working }: { meta: ChatMeta; session: HerdrSession; address: string; feedKey: string; working: boolean }) {
   const s = useStyles();
   const t = useTheme();
-  const [picking, setPicking] = useState<null | "model" | "effort">(null);
+  const [picking, setPicking] = useState<null | "model" | "effort" | "mode">(null);
+  // the transcript tells the mode only with the next message: the one just picked is shown until then
+  const [picked, setPicked] = useState<{ from: string | undefined; mode: string } | null>(null);
   const claude = !meta.model || meta.model.startsWith("claude");
-  const mode = meta.mode ? MODES[meta.mode] ?? { label: meta.mode, icon: Shield, tone: "muted" as const } : null;
+  const modeKey = picked && picked.from === meta.mode ? picked.mode : meta.mode;
+  const mode = modeKey ? MODES[modeKey] ?? { label: modeKey, icon: Shield, tone: "muted" as const } : null;
   const pct = meta.contextPct;
   const pctColor = pct === undefined ? t.colors.dim : pct >= 85 ? t.colors.blocked : pct >= 70 ? t.colors.working : t.colors.muted;
   const toneColor = { muted: t.colors.muted, accent: t.colors.accent, working: t.colors.working, blocked: t.colors.blocked };
@@ -104,10 +128,11 @@ export function MetaBar({ meta, session, address, feedKey, working }: { meta: Ch
         <Tap
           style={s.chip}
           haptic={false}
-          accessibilityLabel={`${mode.label}. Tap to switch the mode`}
+          accessibilityLabel={`${mode.label}. Change the mode`}
           onPress={() => {
             haptics.select();
-            session.keys(address, ["shift+tab"]).catch((e) => toast(`Mode: ${e instanceof Error ? e.message : String(e)}`));
+            if (claude) setPicking("mode");
+            else session.keys(address, ["shift+tab"]).catch((e) => toast(`Mode: ${e instanceof Error ? e.message : String(e)}`));
           }}
         >
           <mode.icon size={13} color={toneColor[mode.tone]} strokeWidth={2.2} />
@@ -132,6 +157,27 @@ export function MetaBar({ meta, session, address, feedKey, working }: { meta: Ch
             setPicking(null);
             haptics.bump();
             run(`/model ${row.key}`);
+          }}
+        />
+      )}
+      {picking === "mode" && (
+        <PickSheet
+          title="Mode"
+          tall={false}
+          empty=""
+          rows={MODE_ROWS.map((m) => ({ key: m.key, title: MODES[m.key]!.label, sub: m.sub, badge: modeKey === m.key ? "Now" : undefined }))}
+          onClose={() => setPicking(null)}
+          onPick={(row) => {
+            setPicking(null);
+            haptics.bump();
+            const from = meta.mode;
+            switchMode(session, address, row.key).then(
+              (ok) => {
+                if (ok) setPicked({ from, mode: row.key });
+                toast(ok ? `${MODES[row.key]!.label}` : `${MODES[row.key]!.label} is not available in this session`);
+              },
+              (e: unknown) => toast(`Mode: ${e instanceof Error ? e.message : String(e)}`),
+            );
           }}
         />
       )}
