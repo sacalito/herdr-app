@@ -1,11 +1,11 @@
 // The chat with one agent, like a chat app: its transcript (ChatFeed), newest at the bottom.
 // It follows new output while you are at the bottom and stays put when you scroll up ("jump to latest" brings
 // you back); older messages load when you reach the top; a blocked agent's question sits above the message box.
-import { ArrowDown, Asterisk, ChevronDown, ChevronUp, MessagesSquare, Search, SquareTerminal, X } from "lucide-react-native";
+import { ArrowDown, ChevronDown, ChevronUp, MessagesSquare, Search, SquareTerminal, X } from "lucide-react-native";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Platform, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
-import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
+import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, interpolate, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Agent, ChatActivity, ChatFeed, ChatMessage, HerdrSession } from "../../core/contract";
 import { Spinner } from "../bits";
@@ -30,11 +30,13 @@ const useStyles = themed((t) => ({
   list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
   item: { width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center" },
   dock: { paddingHorizontal: 10, paddingTop: 6, gap: 8 },
-  working: { alignSelf: "flex-start", maxWidth: "100%", gap: 7, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 14, backgroundColor: alpha(t.colors.working, 0.08), borderWidth: StyleSheet.hairlineWidth, borderColor: alpha(t.colors.working, 0.3), marginBottom: 4 },
-  workingRow: { flexDirection: "row", alignItems: "center", gap: 9 },
-  workingText: { color: t.colors.working, fontFamily: font.semibold, fontSize: 15, flexShrink: 1 },
-  workingAge: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ["tabular-nums"] },
-  workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 2 },
+  working: { alignSelf: "flex-start", maxWidth: "100%", gap: 4, paddingHorizontal: 2, paddingVertical: 8, marginBottom: 4 },
+  workingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  workingGlyph: { width: 18, textAlign: "center", fontFamily: font.mono, fontSize: 17, lineHeight: 21 },
+  workingText: { fontFamily: font.mono, fontSize: 14.5, flexShrink: 1 },
+  workingAge: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12.5, fontVariant: ["tabular-nums"], flexShrink: 1 },
+  workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 6 },
+  workingToolMark: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
   workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
   partial: { opacity: 0.75, marginBottom: 12, paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: alpha(t.colors.working, 0.45) },
   readError: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: alpha(t.colors.working, 0.1), borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: alpha(t.colors.working, 0.3) },
@@ -74,38 +76,43 @@ function useFeed(feed: ChatFeed) {
   return useMemo(() => ({ messages: feed.messages, prompt: feed.prompt, available: feed.available, loading: feed.loading, activity: feed.activity, meta: feed.meta, todos: feed.todos, partial: feed.partial, readError: feed.readError ?? null }), [feed, v]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+/** Claude Code's own spinner: its glyphs, back and forth, in its orange (as its terminal draws them) */
+const CLAUDE_ORANGE = "#D77757";
+const SPINNER = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+
 /**
- * The live block under the conversation while the agent works: what its own screen says right now
- * (Claude Code's spinner line: a verb, the time, the tokens, the tool running), pulsing in the working color.
- * No activity read yet = "Working…" with the time since the turn began.
+ * The live line under the conversation while the agent works, drawn like Claude Code's own: the spinner glyph,
+ * the verb from its screen ("Channeling…") in its orange, then (time · tokens) dimmed; the running tool under it.
+ * No activity read yet = "Working…" with the time since the turn began. Codex: same line in the working color.
  */
-function Working({ activity, since }: { activity: ChatActivity | null; since: number }) {
+function Working({ activity, since, claude }: { activity: ChatActivity | null; since: number; claude: boolean }) {
   const s = useStyles();
   const t = useTheme();
   const now = useNow(1000);
-  const pulse = useSharedValue(0.5);
-  const turn = useSharedValue(0);
+  const [frame, setFrame] = useState(0);
   useEffect(() => {
-    pulse.value = withRepeat(withSequence(withTiming(1, { duration: 800 }), withTiming(0.5, { duration: 800 })), -1);
-    turn.value = withRepeat(withTiming(1, { duration: 2600, easing: Easing.linear }), -1);
-  }, [pulse, turn]);
+    const id = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 120);
+    return () => clearInterval(id);
+  }, []);
+  const pulse = useSharedValue(0.55);
+  useEffect(() => {
+    pulse.value = withRepeat(withSequence(withTiming(1, { duration: 900 }), withTiming(0.55, { duration: 900 })), -1);
+  }, [pulse]);
   const glow = useAnimatedStyle(() => ({ opacity: pulse.value }));
-  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }, { scale: 0.85 + 0.25 * pulse.value }] }));
+  const color = claude ? CLAUDE_ORANGE : t.colors.working;
   const secs = Math.max(0, Math.floor((now - since) / 1000));
   const elapsed = activity?.elapsed ?? (since > 0 ? (secs < 60 ? `${secs}s` : duration(now - since)) : "");
   const meta = [elapsed, activity?.detail].filter(Boolean).join(" · ");
   return (
     <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={s.working} accessibilityLabel={`Working. ${activity?.line ?? ""} ${meta}`}>
       <View style={s.workingRow}>
-        <Animated.View style={spin}>
-          <Asterisk size={19} color={t.colors.working} strokeWidth={2.6} />
-        </Animated.View>
-        <Animated.Text style={[s.workingText, glow]} numberOfLines={1}>{activity?.line || "Working…"}</Animated.Text>
-        {!!meta && <Text style={s.workingAge} numberOfLines={1}>{meta}</Text>}
+        <Text style={[s.workingGlyph, { color }]}>{SPINNER[frame]}</Text>
+        <Animated.Text style={[s.workingText, { color }, glow]} numberOfLines={1}>{activity?.line || "Working…"}</Animated.Text>
+        {!!meta && <Text style={s.workingAge} numberOfLines={1}>({meta})</Text>}
       </View>
       {!!activity?.tool && (
         <View style={s.workingTool}>
-          <SquareTerminal size={13} color={t.colors.dim} />
+          <Text style={s.workingToolMark}>⎿</Text>
           <Text style={s.workingToolText} numberOfLines={1}>{activity.tool}</Text>
         </View>
       )}
@@ -360,7 +367,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
                         <Markdown text={partial} dim />
                       </View>
                     )}
-                    <Working activity={activity} since={agent?.since ?? 0} />
+                    <Working activity={activity} since={agent?.since ?? 0} claude={agent?.program.key !== "codex"} />
                   </View>
                 ) : undefined
               }
