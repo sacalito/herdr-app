@@ -242,7 +242,8 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
   let suggestions: Suggestion[] = [];
   if (slash !== null) {
     const known = commandCache.get(chatKey);
-    const all: SlashCommand[] = known?.length ? known : SLASH_COMMANDS.map((c) => ({ name: c.name, description: c.hint, source: "builtin" }));
+    // the agent's list names them without the "/" (clear, compact, a skill's folder name)
+    const all: SlashCommand[] = known?.length ? known.map((c) => (c.name.startsWith("/") ? c : { ...c, name: `/${c.name}` })) : SLASH_COMMANDS.map((c) => ({ name: c.name, description: c.hint, source: "builtin" }));
     suggestions = all
       .filter((c) => c.name.toLowerCase().startsWith(slash) && c.name.toLowerCase() !== slash)
       .map((c) => ({ key: c.name, name: c.name, hint: c.description, badge: c.source === "builtin" ? undefined : c.source, fill: c.name === "/resume" || c.name === "/model" ? `${c.name} ` : c.name }));
