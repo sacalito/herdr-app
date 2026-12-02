@@ -29,6 +29,7 @@ describe("reconcile", () => {
   test("typed words match when the attachment paths became images", () => {
     const o = out("o", "look at this\n'/tmp/a.png'", { words: "look at this" });
     expect(matches(o, user("u", "look at this [Image #1]", T + 500))).toBe(true);
+    expect(matches(o, user("u", "[Image #17]look at this", T + 500))).toBe(true);
   });
 
   test("the same text sent twice settles one entry per message", () => {

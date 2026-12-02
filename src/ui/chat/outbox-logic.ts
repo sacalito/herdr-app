@@ -49,7 +49,8 @@ const textOf = (m: ChatMessage) => m.blocks.map((b) => (b.kind === "text" ? b.te
 /** Is this transcript message the outbox entry? Its full text, written after it went out. */
 export function matches(out: Out, m: ChatMessage): boolean {
   if (m.role !== "user" || m.time < (out.sentAt ?? out.time) - CLOCK_SLACK_MS) return false;
-  const have = norm(textOf(m));
+  // Claude Code puts "[Image #N]" where an attached image was, before or after the typed words
+  const have = norm(textOf(m).replace(/\[Image #\d+\]/g, " "));
   if (have === norm(out.text)) return true;
   const words = out.words ? norm(out.words) : "";
   return !!words && have.startsWith(words);
