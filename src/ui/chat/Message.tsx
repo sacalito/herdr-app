@@ -121,9 +121,9 @@ function outStatus(out: Out, now: number): { label: string; busy?: boolean; aler
     case "sending":
       return { label: now - (out.sentAt ?? out.time) > 5000 ? "Still sending…" : "Sending…", busy: true };
     case "queued":
-      return { label: "Queued: it reads this when the turn ends" };
+      return { label: "Queued: it reads this when the turn ends", canDrop: true };
     case "sent":
-      return { label: "Sent" };
+      return { label: "Sent", canDrop: true };
     case "waiting":
       // never sent by itself after 10 minutes: the agent may have moved on
       return stale(out, now) ? { label: "Not sent yet", alert: "warn", action: "Send now", canDrop: true } : { label: "Waiting for the connection", canDrop: true };
