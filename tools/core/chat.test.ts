@@ -51,7 +51,7 @@ function fakeMachine() {
         if (!f) return ok(head + "-1\n");
         return ok(concat([utf8Encode(`${head}${f.length}\n`), f.slice(Number(from) - 1, Number(from) - 1 + Number(max))]));
       }
-      if (script!.startsWith('s=""')) {
+      if (script!.includes('lab="$1"; shift')) {
         // CLAUDE_FIND: session file of the first pid that has one -> transcript path + size
         calls.push("find");
         const f = cur();
