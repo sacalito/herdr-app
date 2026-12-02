@@ -1,6 +1,6 @@
 // One pane: an agent (or any terminal). Chat | Terminal, switched with the control under the header.
 import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from "expo-router";
-import { Ellipsis, FolderOpen, History, Search, TextSearch, MailWarning, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
+import { Ellipsis, FolderOpen, History, Search, TextSearch, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, StyleSheet, Text, View } from "react-native";
 import { ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
@@ -101,7 +101,6 @@ export default function PaneScreen() {
           : []),
         ...(agent ? [{ label: "Resume a session…", icon: History, onPress: () => (setView("chat"), openResume(address)) }] : []),
         { label: "Files in this folder", icon: FolderOpen, onPress: () => router.push({ pathname: "/files", params: { address } }) },
-        ...(agent?.status === "done" && agent.read ? [{ label: "Mark as unread", icon: MailWarning, onPress: () => void attempt("Mark unread", () => session.do({ command: "agent.unread", args: { terminal: address } })) }] : []),
         ...(tab
           ? [
               {

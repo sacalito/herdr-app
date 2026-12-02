@@ -3,10 +3,9 @@
 // connected") their machines, spaces and agents show together, each with a small host chip.
 // On a wide window the same thing is the sidebar on the left (src/app/_layout.tsx).
 import { router } from "expo-router";
-import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ChevronsUpDown, Download, FolderOpen, GitBranch, GripVertical, LayoutGrid, MailWarning, Pencil, Plus, Search, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ChevronsUpDown, Download, FolderOpen, GitBranch, GripVertical, LayoutGrid, Pencil, Plus, Search, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { RefreshControl, StyleSheet, Text, View } from "react-native";
-import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import Animated, { Extrapolation, FadeIn, FadeInDown, FadeOut, LinearTransition, interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Agent, HerdrSession, Machine, MachineLoad, SessionState, Space, Status, World } from "../core/contract";
@@ -49,7 +48,6 @@ const useStyles = themed((t) => ({
   agentName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16, flexShrink: 1 },
   hostTag: { color: t.colors.accent, fontFamily: font.semibold, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: alpha(t.colors.accent, 0.13), overflow: "hidden", maxWidth: 110 },
   subRow: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: GUTTER + 4, marginTop: 3 },
-  // opaque: the swipe action sits behind an agent row
   picked: { backgroundColor: t.colors.raised },
   machineTag: { color: t.colors.dim, fontFamily: font.medium, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: t.colors.hover, overflow: "hidden" },
   agentBottom: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 3 },
@@ -59,8 +57,6 @@ const useStyles = themed((t) => ({
   age: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.5, fontVariant: ["tabular-nums"] },
   unread: { width: 8, height: 8, borderRadius: 4, backgroundColor: t.colors.done },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 62 },
-  swipe: { width: 92, alignItems: "center", justifyContent: "center", gap: 4 },
-  swipeText: { fontFamily: font.semibold, fontSize: 12 },
   fold: { flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: GUTTER + 4, paddingRight: GUTTER + 2, marginTop: 30, minHeight: 44 },
   foldTitle: { color: t.colors.foreground, fontFamily: font.bold, fontSize: 22, letterSpacing: -0.4 },
   foldCount: { color: t.colors.dim, fontFamily: font.medium, fontSize: 15 },
@@ -319,7 +315,6 @@ function AgentRow({ agent: a, now, host, hostChip, picked }: { agent: Agent; now
   const t = useTheme();
   const nav = useNav();
   const { session, profile } = host;
-  const swipe = useRef<SwipeableMethods>(null);
   // what a blocked agent is asking, from its chat feed
   const feed = useMemo(() => (a.status === "blocked" ? session.chat(a.address) : null), [a.status, a.address, session]);
   const ask = useSyncExternalStore(
@@ -329,7 +324,6 @@ function AgentRow({ agent: a, now, host, hostChip, picked }: { agent: Agent; now
   );
 
   const openIt = (view?: "terminal") => nav.pane(profile.id, a.address, view);
-  const unread = () => attempt("Mark unread", () => session.do({ command: "agent.unread", args: { terminal: a.address } }));
   const fresh = a.status === "done" && !a.read;
   const quiet = a.status === "idle" || (a.status === "done" && a.read);
 
@@ -339,54 +333,33 @@ function AgentRow({ agent: a, now, host, hostChip, picked }: { agent: Agent; now
       actions: [
         { label: "Open the terminal", icon: SquareTerminal, onPress: () => openIt("terminal") },
         { label: "Files in its folder", icon: FolderOpen, onPress: () => nav.files(profile.id, a.address) },
-        ...(a.status === "done" && a.read ? [{ label: "Mark as unread", icon: MailWarning, onPress: unread }] : []),
       ],
     });
 
   return (
-    <ReanimatedSwipeable
-      ref={swipe}
-      enabled={a.status === "done" && a.read}
-      friction={1.8}
-      rightThreshold={46}
-      overshootRight={false}
-      renderRightActions={() => (
-        <Tap
-          style={[s.swipe, { backgroundColor: t.colors.done }]}
-          onPress={() => {
-            swipe.current?.close();
-            unread();
-          }}
-        >
-          <MailWarning size={20} color={t.colors.accent_foreground} />
-          <Text style={[s.swipeText, { color: t.colors.accent_foreground }]}>Unread</Text>
-        </Tap>
-      )}
-    >
-      <Tap style={[s.agent, picked && s.picked]} scale={0.985} onPress={() => openIt()} onLongPress={menu}>
-        <ProgramTile program={a.program} size={38} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={s.agentTop}>
-            {fresh && <View style={s.unread} />}
-            <Text style={[s.agentName, quiet && { color: t.colors.muted, fontFamily: font.medium }]} numberOfLines={1}>{a.spaceName}</Text>
-            {hostChip && <Text style={s.hostTag} numberOfLines={1}>{profile.name}</Text>}
-            {!!a.machine && <Text style={s.machineTag} numberOfLines={1}>{a.machine}</Text>}
-            <View style={{ flex: 1 }} />
-            {a.since > 0 && <Text style={s.age}>{duration(now - a.since)}</Text>}
-          </View>
-          <View style={s.agentBottom}>
-            <Text style={[s.agentDetail, quiet && { color: t.colors.dim }]} numberOfLines={1}>{a.detail}</Text>
-            {a.status !== "blocked" && <StatusMark status={a.status} />}
-          </View>
-          {a.status === "blocked" && (
-            <View style={s.askRow}>
-              <Text style={s.ask} numberOfLines={2}>{ask ?? "Waiting for your answer"}</Text>
-              <StatusMark status="blocked" />
-            </View>
-          )}
+    <Tap style={[s.agent, picked && s.picked]} scale={0.985} onPress={() => openIt()} onLongPress={menu}>
+      <ProgramTile program={a.program} size={38} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <View style={s.agentTop}>
+          {fresh && <View style={s.unread} />}
+          <Text style={[s.agentName, quiet && { color: t.colors.muted, fontFamily: font.medium }]} numberOfLines={1}>{a.spaceName}</Text>
+          {hostChip && <Text style={s.hostTag} numberOfLines={1}>{profile.name}</Text>}
+          {!!a.machine && <Text style={s.machineTag} numberOfLines={1}>{a.machine}</Text>}
+          <View style={{ flex: 1 }} />
+          {a.since > 0 && <Text style={s.age}>{duration(now - a.since)}</Text>}
         </View>
-      </Tap>
-    </ReanimatedSwipeable>
+        <View style={s.agentBottom}>
+          <Text style={[s.agentDetail, quiet && { color: t.colors.dim }]} numberOfLines={1}>{a.detail}</Text>
+          {a.status !== "blocked" && <StatusMark status={a.status} />}
+        </View>
+        {a.status === "blocked" && (
+          <View style={s.askRow}>
+            <Text style={s.ask} numberOfLines={2}>{ask ?? "Waiting for your answer"}</Text>
+            <StatusMark status="blocked" />
+          </View>
+        )}
+      </View>
+    </Tap>
   );
 }
 
