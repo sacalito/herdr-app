@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { enrichPrompt, keysOnScreen, parseActivity, parsePartial, parsePrompt } from "../../src/core/prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseSetup } from "../../src/core/prompt";
 
 // Synthetic screens, shaped like Claude Code / Codex menus.
 const boxed = `
@@ -212,5 +212,49 @@ describe("enrichPrompt / keysOnScreen (items 3, 19, 24)", () => {
     expect(keysOnScreen(seen, 1, { question: "q", options: [{ label: "Maybe", keys: ["1"] }, { label: "Yes", keys: ["2"] }, { label: "No", keys: ["3"] }] })).toEqual(["3"]);
     expect(keysOnScreen(seen, 1, null)).toBeNull();
     expect(keysOnScreen(seen, 0, { question: "other", options: [{ label: "Z", keys: ["1"] }] })).toBeNull();
+  });
+});
+
+describe("first run / sign-in screens (parseSetup)", () => {
+  const signIn = `
+ Welcome to Claude Code v2.1.334
+
+  Browser didn't open? Use the url below to sign in (c to copy)
+
+https://claude.ai/oauth/authorize?code=true&client_id=abc-123&state=z-bcUjVgqRGlQAgkEwF
+_akAX7_wnLHvs9Zr5IRfrqoHSI
+
+  Paste code here if prompted >
+
+  Esc to go back
+`;
+  test("the link is joined back from its wrapped rows; the code is asked for", () => {
+    const p = parseSetup(signIn)!;
+    expect(p.login).toEqual({ url: "https://claude.ai/oauth/authorize?code=true&client_id=abc-123&state=z-bcUjVgqRGlQAgkEwF_akAX7_wnLHvs9Zr5IRfrqoHSI", code: true });
+    expect(p.options).toEqual([{ label: "Cancel", keys: ["esc"] }]);
+    expect(parseLogin(signIn)?.question).toBe("Sign in to Claude");
+  });
+  test("login method menu (highlighted option)", () => {
+    const p = parseSetup(`
+ Claude Code can be used with your Claude subscription or billed based on API usage through your Console account.
+
+ Select login method:
+
+ ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise
+
+   2. Anthropic Console account · API usage billing
+
+   3. 3rd-party platform · Amazon Bedrock, Microsoft Foundry, or Vertex AI
+`)!;
+    expect(p.question).toBe("Select login method:");
+    expect(p.options.map((o) => o.keys[0])).toEqual(["1", "2", "3", "esc"]);
+    expect(p.login).toBeUndefined();
+  });
+  test("press Enter to continue", () => {
+    expect(parseSetup("\n Login successful. Press Enter to continue…\n")).toEqual({ question: "Login successful.", options: [{ label: "Continue", keys: ["enter"] }] });
+    expect(parseContinue(" Security notes:\n\n 1. Claude can make mistakes\n 2. Due to prompt injection risks\n\n Press Enter to continue…\n")?.question).toBe("Security notes:");
+  });
+  test("a fresh start's tips list is no question", () => {
+    expect(parseSetup(" Tips for getting started:\n\n 1. Run /init to create a CLAUDE.md file\n 2. Use Claude to help with file analysis\n\n> \n")).toBeNull();
   });
 });

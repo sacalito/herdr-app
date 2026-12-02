@@ -145,6 +145,8 @@ export type ChatPrompt = {
   submitKeys?: string[];
   /** the option that means "No, and tell the agent what to do instead" (typing while the prompt is open picks it first) */
   tellInsteadKeys?: string[];
+  /** Claude Code's sign-in screen: the link to open, and whether it waits for the code pasted back */
+  login?: { url: string; code: boolean };
 };
 
 export interface ChatFeed {

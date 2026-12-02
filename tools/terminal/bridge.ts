@@ -195,6 +195,8 @@ function namedKey(k: KeyName): string {
 // renderer whenever WebGL is refused or its context is lost (a WebView in the background loses it).
 
 let gl: WebglAddon | null = null;
+/** the canvas the addon draws on (its context is asked whether it was lost) */
+let glCanvas: HTMLCanvasElement | null = null;
 let glTries = 0;
 function enableWebgl() {
   if (gl || init.renderer === "dom" || glTries >= 3 || !t.element) return;
@@ -205,16 +207,43 @@ function enableWebgl() {
       // xterm goes back to the DOM renderer when the addon is disposed; "fit" (the view is shown) tries again
       addon.dispose();
       gl = null;
+      glCanvas = null;
       post({ t: "renderer", kind: "dom" });
     });
+    const before = new Set(t.element.querySelectorAll("canvas"));
     t.loadAddon(addon);
     gl = addon;
+    glCanvas = [...t.element.querySelectorAll("canvas")].find((c) => !before.has(c)) ?? null;
     post({ t: "renderer", kind: "webgl" });
   } catch {
     gl = null;
     glTries = 3;
     post({ t: "renderer", kind: "dom" });
   }
+}
+
+/**
+ * Back on screen: a WebGL context the system took while the app was away (iOS does this when another app, such
+ * as the browser a link opened, needs the memory) is not always reported; its canvas just stays blank. Such an
+ * addon is dropped for a new one, and the whole screen is drawn again either way.
+ */
+function repaint() {
+  if (gl && glCanvas) {
+    let lost = false;
+    try {
+      // the context it already has: getContext with its own kind hands that one back
+      lost = !!(glCanvas.getContext("webgl2") as WebGL2RenderingContext | null)?.isContextLost();
+    } catch {}
+    if (lost) {
+      gl.dispose();
+      gl = null;
+      glCanvas = null;
+      glTries = 0;
+      post({ t: "renderer", kind: "dom" });
+    }
+  }
+  enableWebgl();
+  t.refresh(0, t.rows - 1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -666,9 +695,11 @@ function recv(m: ToPage) {
     case "blur":
       return t.blur();
     case "fit":
-      // sent when the view is shown: a lost WebGL context gets another try
-      enableWebgl();
+      // sent when the view is shown: a lost WebGL context gets another try, the screen is drawn again
+      repaint();
       return refit();
+    case "ping":
+      return post({ t: "pong", n: m.n });
     case "font":
       return setFont(m.size);
     case "theme":

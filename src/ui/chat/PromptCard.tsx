@@ -1,13 +1,15 @@
 // What a blocked agent is waiting on: its question, WHAT it wants to do (the command, the diff, the plan),
 // and one big button per choice. A press picks that option (feed.choose re-reads the screen first, so the
 // keys are right). A question with several answers allowed: the options toggle, then Submit.
-import { Check, ChevronDown, CircleHelp } from "lucide-react-native";
+// Claude Code's sign-in screen: the link opens on the phone, the code is pasted back here.
+import * as Clipboard from "expo-clipboard";
+import { Check, ChevronDown, CircleHelp, Copy, ExternalLink, LogIn } from "lucide-react-native";
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import type { ChatFeed, ChatPrompt, HerdrSession } from "../../core/contract";
 import * as haptics from "../haptics";
-import { Tap } from "../kit";
+import { Button, Tap } from "../kit";
 import { toast } from "../overlay";
 import { alpha, font, themed, useTheme } from "../theme";
 import { CodeBlock, Markdown } from "./Markdown";
@@ -27,7 +29,67 @@ const useStyles = themed((t) => ({
   key: { width: 24, height: 24, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   keyText: { fontFamily: font.monoMedium, fontSize: 12.5 },
   optionText: { flex: 1, fontFamily: font.semibold, fontSize: 15, lineHeight: 20 },
+  note: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13.5, lineHeight: 19 },
+  codeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  codeInput: { flex: 1, height: 46, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.chrome, paddingHorizontal: 12, color: t.colors.foreground, fontFamily: font.mono, fontSize: 14 },
 }));
+
+/** Claude Code's sign-in screen: open the link here, sign in, paste the code it shows back into the agent. */
+function SignIn({ login, feed }: { login: NonNullable<ChatPrompt["login"]>; feed: ChatFeed }) {
+  const s = useStyles();
+  const t = useTheme();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const open = () => {
+    haptics.bump();
+    Linking.openURL(login.url).catch((e: unknown) => toast(`Open: ${e instanceof Error ? e.message : String(e)}`));
+  };
+  const copy = () => Clipboard.setStringAsync(login.url).then(() => toast("Link copied"), () => {});
+  const send = async () => {
+    const c = code.trim();
+    if (!c || busy) return;
+    haptics.bump();
+    setBusy(true);
+    try {
+      // pasted + Enter, as typed at "Paste code here if prompted"
+      await feed.choose(null, c);
+      setCode("");
+    } catch (e) {
+      toast(`Sign in: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={s.note}>{login.code ? "Open the sign-in page, approve, then paste the code it shows here." : "Open the sign-in page and approve: the agent goes on by itself."}</Text>
+      <View style={s.codeRow}>
+        <Button label="Open the sign-in page" icon={ExternalLink} onPress={open} style={{ flex: 1, height: 46 }} />
+        <Button label="Copy" icon={Copy} kind="ghost" onPress={copy} style={{ height: 46 }} />
+      </View>
+      {login.code && (
+        <View style={s.codeRow}>
+          <TextInput
+            style={[s.codeInput, Platform.OS === "web" && ({ outlineStyle: "none" } as object)]}
+            value={code}
+            onChangeText={setCode}
+            placeholder="Paste the code"
+            placeholderTextColor={t.colors.dim}
+            selectionColor={t.colors.accent}
+            keyboardAppearance={t.light ? "light" : "dark"}
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            returnKeyType="send"
+            onSubmitEditing={send}
+            accessibilityLabel="Sign-in code"
+          />
+          <Button label="Send" icon={LogIn} kind="accent" busy={busy} disabled={!code.trim()} onPress={send} style={{ height: 46 }} />
+        </View>
+      )}
+    </View>
+  );
+}
 
 /** What the agent is asking to do, drawn from the pending tool call. */
 function What({ prompt }: { prompt: ChatPrompt }) {
@@ -114,6 +176,7 @@ export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPro
       </Tap>
       {!folded && <Text style={s.question}>{question}</Text>}
       {!folded && <What prompt={prompt} />}
+      {!folded && prompt.login && <SignIn login={prompt.login} feed={feed} />}
       {!folded && !!detail && (
         <View style={s.detailBox}>
           <Text style={s.detail} selectable numberOfLines={5}>{detail}</Text>
@@ -123,7 +186,7 @@ export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPro
         <View style={{ gap: 7, marginTop: 2 }}>
           {prompt.options.map((o, i) => {
             const on = multi && checked.has(i);
-            const primary = !multi && i === 0;
+            const primary = !multi && i === 0 && !prompt.login;
             const no = /^(no\b|cancel|deny|reject)/i.test(o.label);
             const bg = primary ? t.colors.solid : on ? alpha(t.colors.accent, 0.14) : t.colors.hover;
             const fg = primary ? t.colors.solid_foreground : no ? t.colors.muted : t.colors.foreground;

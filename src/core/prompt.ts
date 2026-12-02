@@ -281,3 +281,71 @@ export function keysOnScreen(seen: ChatPrompt, index: number, now: ChatPrompt | 
   if (same) return same.keys;
   return now.options.length === seen.options.length ? now.options[index]!.keys : null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Claude Code's first run and /login, read from its screen. There is no transcript yet, and the agent sits
+// idle, so these screens never come as a blocked prompt:
+//
+//   Select login method:                         a numbered menu with a highlighted option (❯)
+//   Browser didn't open? Use the url below to sign in (c to copy)
+//   https://claude.ai/oauth/authorize?code=true&client_id=…   (wrapped over several rows)
+//   Paste code here if prompted >
+//   Login successful. Press Enter to continue…
+//
+// The sign-in link becomes a button and the code a text field (`login`); "Press Enter to continue" a button.
+
+/** characters a URL can hold: a wrapped row of the link is made of these only */
+const URL_PART = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
+const SIGN_IN_URL = /https?:\/\/\S*(?:oauth|authorize)\S*/i;
+const CONTINUE = /press enter to continue/i;
+
+/** The sign-in screen: the link joined back from its wrapped rows. */
+export function parseLogin(screen: string): ChatPrompt | null {
+  const lines = screen.split("\n").map(cleanLine);
+  const at = lines.findIndex((l) => SIGN_IN_URL.test(l));
+  if (at < 0) return null;
+  let url = SIGN_IN_URL.exec(lines[at]!)![0];
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (!l || !URL_PART.test(l)) break;
+    url += l;
+  }
+  const code = lines.some((l) => /paste (?:the )?code/i.test(l));
+  return { question: "Sign in to Claude", options: [{ label: "Cancel", keys: ["esc"] }], login: { url, code } };
+}
+
+/** "Login successful. Press Enter to continue…", "Security notes: … Press Enter to continue". */
+export function parseContinue(screen: string): ChatPrompt | null {
+  const lines = screen.split("\n").map(cleanLine);
+  const at = lines.findLastIndex((l) => CONTINUE.test(l));
+  if (at < 0) return null;
+  // the words before it on its own line ("Login successful."), else a title above ("Security notes:"),
+  // else the first line of the block above it
+  let question = lines[at]!.replace(/\s*press enter to continue.*$/i, "").trim();
+  if (!question) question = lines.slice(Math.max(0, at - 30), at).findLast((l) => /[A-Za-z].*:$/.test(l)) ?? "";
+  if (!question) {
+    for (let i = at - 1; i >= Math.max(0, at - 30); i--) {
+      const l = lines[i]!;
+      if (!l || RULE.test(l)) {
+        if (question) break;
+        continue;
+      }
+      if (/[A-Za-z]/.test(l)) question = l;
+    }
+  }
+  return { question: question || "Continue", options: [{ label: "Continue", keys: ["enter"] }] };
+}
+
+/**
+ * A screen of the first run / sign-in while the agent is idle with no transcript: the sign-in link, a menu
+ * with a highlighted option (the tips list of a fresh start has none), or "Press Enter to continue".
+ */
+export function parseSetup(screen: string): ChatPrompt | null {
+  const login = parseLogin(screen);
+  if (login) return login;
+  if (screen.split("\n").some((l) => /^\s*[│┃║|]?\s*[❯›▶▸➤]\s*\d{1,2}[.)]\s/.test(l))) {
+    const menu = parsePrompt(screen);
+    if (menu) return menu;
+  }
+  return parseContinue(screen);
+}

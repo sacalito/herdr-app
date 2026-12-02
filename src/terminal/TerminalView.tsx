@@ -135,6 +135,8 @@ function sessionStatus(s: SessionState): Status {
 /** One injectJavaScript call carries at most this many bytes of output. */
 const OUT_PIECE = 192 * 1024;
 const RETRY_MS = 1500;
+/** a page that does not answer a ping this fast after the app is back is loaded again */
+const PING_MS = 2500;
 /** A hidden terminal may stream this much per minute; more = detached until it is shown (the history is replayed then). */
 const HIDDEN_BUDGET = 1024 * 1024;
 const BUDGET_WINDOW_MS = 60_000;
@@ -420,10 +422,31 @@ export function TerminalView({
   // In the background every stream is closed (no bytes for a screen nobody sees). Back in the foreground the
   // shown terminal attaches at once (this viewer is here again, its size counts again); hidden ones follow
   // after resumeDelay, or when they are shown.
+  /** a new page (its process died, or it does not answer): the terminal attaches again once it is ready */
+  const reload = useCallback(() => {
+    setReady(false);
+    size.current = null;
+    setPage((n) => n + 1);
+  }, []);
   const resume = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Back in the foreground the page is asked whether it is still there: iOS may have killed the WebView's
+  // process while the app was away (a link opened the browser, which took the memory) without telling, which
+  // leaves a blank terminal. No answer = the page is loaded again (and attaches again).
+  const ping = useRef<{ n: number; timer?: ReturnType<typeof setTimeout> }>({ n: 0 });
+  const readyRef = useRef(false);
   useEffect(() => {
+    readyRef.current = ready;
+  }, [ready]);
+  useEffect(() => {
+    const pinging = ping.current;
     const sub = AppState.addEventListener("change", (state) => {
       clearTimeout(resume.current);
+      if (state === "active" && readyRef.current) {
+        clearTimeout(pinging.timer);
+        pinging.n++;
+        send({ t: "ping", n: pinging.n });
+        pinging.timer = setTimeout(reload, PING_MS);
+      }
       if (state === "background") {
         setForeground(false);
         setPaused((p) => p ?? "background");
@@ -443,8 +466,9 @@ export function TerminalView({
     return () => {
       sub.remove();
       clearTimeout(resume.current);
+      clearTimeout(pinging.timer);
     };
-  }, [send, applySize, resumeDelay]);
+  }, [send, applySize, resumeDelay, reload]);
 
   useEffect(() => {
     if (!ready || fontRef.current === fontSize) return;
@@ -535,6 +559,9 @@ export function TerminalView({
         case "error":
           if (__DEV__) console.warn("terminal page:", m.message);
           return;
+        case "pong":
+          if (m.n === ping.current.n) clearTimeout(ping.current.timer);
+          return;
         case "searchResult":
           return setFound({ index: m.index, count: m.count });
         case "lastOutput":
@@ -605,11 +632,6 @@ export function TerminalView({
 
   // the page starts with the font size and theme it is first given; later changes go through the bridge
   const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback, renderer } satisfies PageInit)};true;`);
-  const reload = useCallback(() => {
-    setReady(false);
-    size.current = null;
-    setPage((n) => n + 1);
-  }, []);
 
   const moreLeft = !(maxed && maxed.session === session && maxed.address === address);
   return (

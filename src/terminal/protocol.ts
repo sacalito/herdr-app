@@ -110,7 +110,9 @@ export type ToPage =
   | { t: "font"; size: number }
   | { t: "theme"; theme: TermTheme }
   | { t: "bottom" }
-  | { t: "clearSelection" };
+  | { t: "clearSelection" }
+  /** "are you alive?": the page answers pong with the same n (a WebView killed in the background does not) */
+  | { t: "ping"; n: number };
 
 /** page -> React Native */
 export type FromPage =
@@ -142,4 +144,5 @@ export type FromPage =
   | { t: "lastOutput"; text: string; what: "command" | "screen" }
   | ({ t: "cmd" } & TermCommand)
   | { t: "bell" }
-  | { t: "error"; message: string };
+  | { t: "error"; message: string }
+  | { t: "pong"; n: number };

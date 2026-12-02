@@ -30,7 +30,7 @@ import type { ChatActivity, ChatFeed, ChatMessage, ChatMeta, ChatPrompt, TodoIte
 import type { HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines, type TranscriptState } from "./transcript";
-import { enrichPrompt, keysOnScreen, parseActivity, parsePartial, parsePrompt, parseResumePicker, squash } from "./prompt";
+import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseResumePicker, parseSetup, squash } from "./prompt";
 import { machineOf, programOf, statusOf, type HcTerminal } from "./world-builder";
 import { ScreenStream } from "./screen";
 
@@ -74,6 +74,8 @@ const LONG_POLL_S = 15;
 const LONG_POLL_CODEX_S = 5;
 /** a watched feed's screen reads while the agent works / waits (when the live screen cannot run) */
 const SCREEN_MS = 1_000;
+/** a watched Claude Code with no transcript yet (first run, sign-in): its screen is looked at this often */
+const SETUP_MS = 2_000;
 /** subagent progress, while watched and a Task / Agent call is open */
 const SUBAGENTS_MS = 4_000;
 /** a live screen that failed or ended on its own: screen reads, then another try after this long */
@@ -558,7 +560,7 @@ export class AgentChat implements ChatFeed {
     const seen = this.prompt;
     const t = this.deps.terminal(this.address);
     const screen = (await hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 })).text ?? "";
-    const now0 = statusOf(t ?? ({} as HcTerminal)) === "blocked" ? parsePrompt(screen, t?.status?.msg) : parseResumePicker(screen);
+    const now0 = screenPrompt(screen, statusOf(t ?? ({} as HcTerminal)) === "blocked", t?.status?.msg, false);
     const now = now0 ? enrichPrompt(now0, this.transcript?.pendingTool() ?? null) : null;
     let keys: string[] | null = null;
     if (index !== null) {
@@ -728,6 +730,8 @@ export class AgentChat implements ChatFeed {
         if (this.loading) {
           this.loading = false;
           this.emit();
+          // no transcript: a Claude Code on its sign-in screens is looked at
+          if (this.setup(t)) this.screenSoon(0);
         }
         return;
       }
@@ -1036,8 +1040,14 @@ export class AgentChat implements ChatFeed {
         this.screenBusy = false;
       }
     }
-    // idle: nothing to look at until the status changes (onWorld wakes it)
+    // idle: nothing to look at until the status changes (onWorld wakes it), but a first run / sign-in
     if (active) this.screenSoon(SCREEN_MS);
+    else if (t && this.setup(t)) this.screenSoon(SETUP_MS);
+  }
+
+  /** Claude Code with no transcript yet: it may be on its first-run / sign-in screens (idle, no prompt). */
+  private setup(t: HcTerminal): boolean {
+    return this.watched && !this.found && !this.loading && programOf(t)?.key === "claude";
   }
 
   /** Starts the live screen (once at a time); until it is open, and when it cannot be, the screen is read. */
@@ -1105,7 +1115,7 @@ export class AgentChat implements ChatFeed {
     const working = st === "working" && this.watched;
     // Claude Code's own /resume picker leaves the agent idle: look while watched after a slash
     // command, and for as long as a picker is shown
-    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt);
+    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt || this.setup(t));
     let text: string | null = null;
     if (blocked || working || picker) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
@@ -1126,13 +1136,12 @@ export class AgentChat implements ChatFeed {
     let partial: string | null = null;
     if (text !== null) {
       if (blocked) {
-        const p = parsePrompt(text, t.status?.msg) ?? { question: t.status?.msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] };
-        prompt = enrichPrompt(p, this.transcript?.pendingTool() ?? null);
+        prompt = enrichPrompt(screenPrompt(text, true, t.status?.msg, true)!, this.transcript?.pendingTool() ?? null);
       } else if (working) {
         activity = parseActivity(text);
         partial = parsePartial(text);
         if (partial && this.answered(partial)) partial = null;
-      } else prompt = parseResumePicker(text);
+      } else prompt = screenPrompt(text, false);
     }
     const changed =
       JSON.stringify(prompt) !== JSON.stringify(this.prompt) || JSON.stringify(activity) !== JSON.stringify(this.activity) || partial !== this.partial;
@@ -1185,4 +1194,14 @@ function foundOf(format: Found["format"], out: Uint8Array): Found | null {
   const [path, size] = utf8Decode(out).split("\n");
   const n = Number((size ?? "").trim());
   return path && Number.isFinite(n) ? { format, path, size: n } : null;
+}
+
+/**
+ * What the screen asks. Blocked: the sign-in link, a menu, "Press Enter to continue", else (`fallback`) a
+ * card with only Cancel. Not blocked: a /resume picker, or a first-run / sign-in screen.
+ */
+function screenPrompt(screen: string, blocked: boolean, msg?: string, fallback?: boolean): ChatPrompt | null {
+  if (!blocked) return parseResumePicker(screen) ?? parseSetup(screen);
+  const p = parseLogin(screen) ?? parsePrompt(screen, msg) ?? parseContinue(screen);
+  return p ?? (fallback ? { question: msg?.trim() || "The agent is waiting", options: [{ label: "Cancel", keys: ["esc"] }] } : null);
 }

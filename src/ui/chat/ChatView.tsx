@@ -256,7 +256,8 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
   const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} />, [now]);
 
   // no transcript at all (and not because it cannot be read right now): this pane has no chat
-  if (!available && !loading && !readError) {
+  // (a Claude Code on its sign-in / first-run screens has no transcript yet, but a question: it is shown)
+  if (!available && !loading && !readError && !prompt) {
     return (
       <View style={s.empty}>
         <View style={s.emptyIcon}>
