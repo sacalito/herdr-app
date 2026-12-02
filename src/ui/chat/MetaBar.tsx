@@ -1,7 +1,7 @@
-// The line under the Chat | Terminal control: the agent's model, its permission mode and how full its
-// context is. Tap the model to switch it (/model), the mode to cycle it (shift+tab, as in Claude Code),
-// the ring to compact when the context is getting full.
-import { ChevronDown, Shield, ShieldCheck, ShieldOff, Map as MapIcon } from "lucide-react-native";
+// The line under the Chat | Terminal control: the agent's model, its effort, its permission mode and how full
+// its context is. Tap the model to switch it (/model), the effort to set it (/effort), the mode to cycle it
+// (shift+tab, as in Claude Code), the ring to compact when the context is getting full.
+import { ChevronDown, Gauge, Shield, ShieldCheck, ShieldOff, Map as MapIcon } from "lucide-react-native";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
@@ -19,6 +19,15 @@ const MODELS = [
   { name: "haiku", title: "Haiku", sub: "The quickest, for small tasks" },
   { name: "default", title: "Default", sub: "Whatever this agent is set up to use" },
 ];
+
+const EFFORTS = [
+  { name: "low", title: "Low", sub: "Quickest answers, least thinking" },
+  { name: "medium", title: "Medium", sub: "Balanced" },
+  { name: "high", title: "High", sub: "Thinks more on hard steps" },
+  { name: "xhigh", title: "Extra high", sub: "Thinks a lot more" },
+  { name: "max", title: "Max", sub: "As much as it takes" },
+];
+const effortTitle = (e: string) => EFFORTS.find((x) => x.name === e)?.title ?? e;
 
 const MODES: Record<string, { label: string; icon: typeof Shield; tone: "muted" | "accent" | "working" | "blocked" }> = {
   default: { label: "Asks first", icon: Shield, tone: "muted" },
@@ -55,7 +64,8 @@ function Ring({ pct, color, track }: { pct: number; color: string; track: string
 export function MetaBar({ meta, session, address, feedKey, working }: { meta: ChatMeta; session: HerdrSession; address: string; feedKey: string; working: boolean }) {
   const s = useStyles();
   const t = useTheme();
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<null | "model" | "effort">(null);
+  const claude = !meta.model || meta.model.startsWith("claude");
   const mode = meta.mode ? MODES[meta.mode] ?? { label: meta.mode, icon: Shield, tone: "muted" as const } : null;
   const pct = meta.contextPct;
   const pctColor = pct === undefined ? t.colors.dim : pct >= 85 ? t.colors.blocked : pct >= 70 ? t.colors.working : t.colors.muted;
@@ -79,9 +89,15 @@ export function MetaBar({ meta, session, address, feedKey, working }: { meta: Ch
   return (
     <View style={s.bar}>
       {!!meta.model && (
-        <Tap style={s.chip} onPress={() => setPicking(true)} accessibilityLabel={`Model ${modelName(meta.model)}. Change`}>
+        <Tap style={s.chip} onPress={() => setPicking("model")} accessibilityLabel={`Model ${modelName(meta.model)}. Change`}>
           <Text style={s.chipText}>{modelName(meta.model)}</Text>
           <ChevronDown size={13} color={t.colors.dim} />
+        </Tap>
+      )}
+      {claude && !!meta.model && (
+        <Tap style={s.chip} onPress={() => setPicking("effort")} accessibilityLabel={`Effort ${meta.effort ? effortTitle(meta.effort) : "not known"}. Change`}>
+          <Gauge size={13} color={t.colors.dim} strokeWidth={2.2} />
+          <Text style={s.chipText}>{meta.effort ? effortTitle(meta.effort) : "Effort"}</Text>
         </Tap>
       )}
       {mode && (
@@ -105,17 +121,31 @@ export function MetaBar({ meta, session, address, feedKey, working }: { meta: Ch
           <Text style={[s.pct, { color: pctColor }]}>{pct}%</Text>
         </Tap>
       )}
-      {picking && (
+      {picking === "model" && (
         <PickSheet
           title="Model"
           tall={false}
           empty=""
           rows={MODELS.map((m) => ({ key: m.name, title: m.title, sub: m.sub, badge: meta.model?.includes(m.name) ? "Now" : undefined }))}
-          onClose={() => setPicking(false)}
+          onClose={() => setPicking(null)}
           onPick={(row) => {
-            setPicking(false);
+            setPicking(null);
             haptics.bump();
             run(`/model ${row.key}`);
+          }}
+        />
+      )}
+      {picking === "effort" && (
+        <PickSheet
+          title="Effort"
+          tall={false}
+          empty=""
+          rows={EFFORTS.map((e) => ({ key: e.name, title: e.title, sub: e.sub, badge: meta.effort === e.name ? "Now" : undefined }))}
+          onClose={() => setPicking(null)}
+          onPick={(row) => {
+            setPicking(null);
+            haptics.bump();
+            run(`/effort ${row.key}`);
           }}
         />
       )}

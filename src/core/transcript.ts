@@ -181,7 +181,7 @@ export class Transcript {
   private curAt = 0;
   /** model / context / mode, each from the newest entry that had it (byte offset kept, so older pages never override) */
   meta: ChatMeta | null = null;
-  private metaAt: Record<keyof ChatMeta, number> = { model: -1, contextPct: -1, mode: -1 };
+  private metaAt: Record<keyof ChatMeta, number> = { model: -1, contextPct: -1, mode: -1, effort: -1 };
   /** the largest context seen: more than 200k means a 1M window */
   private maxContext = 0;
   /** the latest TodoWrite list */
@@ -223,7 +223,7 @@ export class Transcript {
       for (const b of m.blocks) if (b?.kind === "tool" && typeof b.id === "string") t.tools.set(b.id, b);
     }
     t.meta = s.meta ?? null;
-    t.metaAt = { model: s.metaAt?.model ?? -1, contextPct: s.metaAt?.contextPct ?? -1, mode: s.metaAt?.mode ?? -1 };
+    t.metaAt = { model: s.metaAt?.model ?? -1, contextPct: s.metaAt?.contextPct ?? -1, mode: s.metaAt?.mode ?? -1, effort: s.metaAt?.effort ?? -1 };
     t.maxContext = Number(s.maxContext) || 0;
     t.todos = Array.isArray(s.todos) ? s.todos : null;
     t.todosAt = typeof s.todosAt === "number" ? s.todosAt : -1;
@@ -372,6 +372,7 @@ export class Transcript {
     if (d.type === "assistant") {
       const msg = d.message ?? {};
       if (typeof msg.model === "string" && msg.model && !msg.model.startsWith("<")) this.setMeta("model", msg.model);
+      if (typeof d.effort === "string" && d.effort) this.setMeta("effort", d.effort);
       const u = msg.usage;
       if (u && typeof u === "object") {
         const used = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);

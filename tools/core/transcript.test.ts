@@ -179,6 +179,12 @@ describe("meta, todos, pending tool, subagents (items 10, 29, 3)", () => {
     expect(t.meta!.contextPct).toBe(12);
   });
 
+  test("effort from the last answer", () => {
+    const t = new Transcript("claude");
+    t.append(parseLines(utf8Encode(toLines([{ ...assistant("e1", { type: "text", text: "hi" }), effort: "xhigh" }])), 1_000_000).entries);
+    expect(t.meta!.effort).toBe("xhigh");
+  });
+
   test("codex: model, approval policy, context from token_count", () => {
     const t = new Transcript("codex");
     t.append(

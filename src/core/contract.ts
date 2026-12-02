@@ -93,6 +93,8 @@ export type ChatMeta = {
   contextPct?: number;
   /** "default" | "acceptEdits" | "plan" | "bypassPermissions" | ... as Claude Code writes it */
   mode?: string;
+  /** Claude Code's effort ("low" | "medium" | "high" | "xhigh" | "max"), from its last answer */
+  effort?: string;
 };
 
 export type TodoItem = { text: string; status: "pending" | "in_progress" | "completed" };
