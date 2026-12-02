@@ -1,4 +1,5 @@
-# Over-the-air JS update of Sac Herd from main, on a GitHub-hosted runner. CLAUDE.md -> OTA updates.
+# Over-the-air JS update of Sac Herd from main, on our own runner (label sacherd-android, shared with CI's
+# Android build: one job at a time, so an OTA may wait for it). Every tool comes from a setup step. CLAUDE.md -> OTA updates.
 # For each platform: runtime version (fingerprint) of main -> if a native build with that runtime is registered
 # on sacherd.sacal.dev/updates (testflight.yml / android-release.yml do it), checks pass, and main is not already
 # what it runs: expo export + publish. Otherwise prints why ("native change: needs a TestFlight/APK build").
@@ -33,8 +34,8 @@ jobs:
     if: >-
       github.repository == 'sacalito/herdr-app' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: [self-hosted, sacherd-android]
+    timeout-minutes: 45
     env:
       CI: '1'
       EXPO_NO_TELEMETRY: '1'

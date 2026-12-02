@@ -47,7 +47,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   package with native code, Expo SDK, `app.json` (plugins, permissions, icons; not `version`), `plugins/`,
   `modules/`, `package.json` scripts, `.gitignore`. `targets/` (widget, share extension) is NOT in the fingerprint:
   an OTA does not reach the widget or the extension; ship those changes in a native build.
-- **Publishing**: `.github/workflows/ota.yml` on every push to `main` (and after each TestFlight / Android release):
+- **Publishing**: `.github/workflows/ota.yml` (runner `sacherd-android` since 2026-12-01, shared with CI's Android
+  build: it may wait for it) on every push to `main` (and after each TestFlight / Android release):
   checks, then `tools/ota/ota.mjs publish --if-native-build --skip-unchanged`: only to runtimes that have a
   registered native build. Otherwise it prints "native change: needs a TestFlight/APK build" and ships nothing.
   `testflight.yml` / `android-release.yml` pin the runtime into the binary (`EXPO_UPDATES_FINGERPRINT_OVERRIDE`,
