@@ -19,6 +19,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useAgentAlerts } from "../ui/alerts";
 import { installCrashLog } from "../ui/crash-log";
+import { sendLastCrash } from "../ui/crash-report";
 import { HomeBody } from "../ui/home";
 import { LockGate } from "../ui/lock";
 import { OverlayHost } from "../ui/overlay";
@@ -35,6 +36,7 @@ import { useTheme } from "../ui/theme";
 import { checkForUpdateDaily } from "../ui/update";
 
 installCrashLog();
+sendLastCrash();
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {

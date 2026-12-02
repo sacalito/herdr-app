@@ -38,6 +38,8 @@ jobs:
     runs-on: [self-hosted, sacherd-android]
     timeout-minutes: 60
     env:
+      # Crash report token, inlined into the JS bundle (src/ui/crash-report.ts).
+      EXPO_PUBLIC_SACHERD_CRASH_TOKEN: ${{ secrets.SACHERD_CRASH_TOKEN }}
       CI: '1'
       EXPO_NO_TELEMETRY: '1'
       EXPO_NO_GIT_STATUS: '1'

@@ -39,6 +39,8 @@ jobs:
     runs-on: [self-hosted, sacalito-mac-mini-m1-runner]
     timeout-minutes: 120
     env:
+      # Crash report token, inlined into the JS bundle (src/ui/crash-report.ts).
+      EXPO_PUBLIC_SACHERD_CRASH_TOKEN: ${{ secrets.SACHERD_CRASH_TOKEN }}
       # xcode-select points at the CommandLineTools on the Mac.
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       LANG: en_US.UTF-8

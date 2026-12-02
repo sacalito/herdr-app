@@ -10,8 +10,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
-- No bloat. The app talks to herdr-core only (SSH -> `hc connect`); no server of its own. Only exception: it asks
-  `sacherd.sacal.dev/updates` for JS updates (below).
+- No bloat. The app talks to herdr-core only (SSH -> `hc connect`); no server of its own. Only exceptions: it asks
+  `sacherd.sacal.dev/updates` for JS updates and sends crash reports to `sacherd.sacal.dev/crashes` (both below).
 - Built to work with herdr-web (`~/github/sacalito/herdr-web`) on one hub: same core, same spaces/tabs, push sent by
   herdr-web (below). A change to either side of that = check the other repo.
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
@@ -36,7 +36,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   device token in the hub's `sacherd-push` document.
 - **Actions secrets** (values in the owner's private secrets repo): App Store Connect key/ids, Apple team id, Mac login
   password, Android keystore + password, `SACHERD_GOOGLE_SERVICES_JSON_B64`, `PLAY_SERVICE_ACCOUNT_JSON`,
-  `OTA_PUBLISH_TOKEN`, n8n Slack webhook.
+  `OTA_PUBLISH_TOKEN`, `SACHERD_CRASH_TOKEN`, n8n Slack webhook.
 
 ## OTA updates (JS only, self-hosted, no EAS)
 - `expo-updates` asks `https://sacherd.sacal.dev/updates/manifest` at every start (channel `main`) and uses a
@@ -65,6 +65,17 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   node tools/ota/ota.mjs rollback ios <update-id>     # back to an older update (re-served as a new one)
   ```
   The next `ota.yml` run on `main` publishes again: roll back, then fix or revert on `main`.
+
+## Crash reports (since 2026-12-02)
+- `src/ui/crash-log.ts` saves the last fatal JS error (and iOS native exception); at the next launch
+  `src/ui/crash-report.ts` POSTs it once to `sacherd.sacal.dev/crashes` (site `workers/crashes.ts`: 256 KB cap,
+  10/min per IP). Android native crashes are not caught yet.
+- Token: Actions secret `SACHERD_CRASH_TOKEN` -> `EXPO_PUBLIC_SACHERD_CRASH_TOKEN` (job env of `ota.yml`,
+  `testflight.yml`, `android-release.yml`), inlined in the bundle. Not in the fingerprint. Local / CI builds have
+  none and send nothing.
+- Read them (env `OTA_PUBLISH_TOKEN`): `node tools/crash.mjs list [n]`, `node tools/crash.mjs show <id>`.
+- Privacy: what a report holds is written in the site's `app/routes/privacy.tsx` and the App Store / Play forms
+  (Crash Data, not linked, no tracking). Add a field = update those first.
 
 ## How the app keeps things (2026-12-01)
 - **Keychain / Keystore = secrets only** (SSH key, Cloudflare token), in slots `sacherd.secrets.<id>[.<n>]` pointed to
