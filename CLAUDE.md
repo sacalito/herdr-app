@@ -31,7 +31,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   has no preinstalled tools like a hosted runner: every tool comes from a setup step BEFORE its first use (node too).
 - **Checks**: `ci.yml` on every push / PR: typecheck, lint, core tests; native Android build (`sacherd-android`
   runner on pushes, hosted on pull requests) and native iOS build (Mac mini runner, pushes only). Public repo: a
-  self-hosted runner never takes a `pull_request` job. One runner = one job at a time (CI waits for a release).
+  self-hosted runner never takes a `pull_request` job. Two runners with that label on one box (2026-12-01): two jobs at once, a third waits.
 - **Push notifications** are sent by herdr-web on the hub (APNs + FCM), not by this repo; the app only registers its
   device token in the hub's `sacherd-push` document.
 - **Actions secrets** (values in the owner's private secrets repo): App Store Connect key/ids, Apple team id, Mac login
@@ -47,8 +47,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   package with native code, Expo SDK, `app.json` (plugins, permissions, icons; not `version`), `plugins/`,
   `modules/`, `package.json` scripts, `.gitignore`. `targets/` (widget, share extension) is NOT in the fingerprint:
   an OTA does not reach the widget or the extension; ship those changes in a native build.
-- **Publishing**: `.github/workflows/ota.yml` (runner `sacherd-android` since 2026-12-01, shared with CI's Android
-  build: it may wait for it) on every push to `main` (and after each TestFlight / Android release):
+- **Publishing**: `.github/workflows/ota.yml` (runner `sacherd-android` since 2026-12-01, two runners: runs next to
+  CI's Android build) on every push to `main` (and after each TestFlight / Android release):
   checks, then `tools/ota/ota.mjs publish --if-native-build --skip-unchanged`: only to runtimes that have a
   registered native build. Otherwise it prints "native change: needs a TestFlight/APK build" and ships nothing.
   `testflight.yml` / `android-release.yml` pin the runtime into the binary (`EXPO_UPDATES_FINGERPRINT_OVERRIDE`,
