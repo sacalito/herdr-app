@@ -101,6 +101,9 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 ## How the app keeps things (2026-12-01)
 - **Keychain / Keystore = secrets only** (SSH key, Cloudflare token), in slots `sacherd.secrets.<id>[.<n>]` pointed to
   by `KeyMeta.slot`: a key replace writes the new slot, then the meta, then deletes the old one (`src/ui/profiles.ts`).
+  Keys are read only with the app in front (`inFront`, storage.ts): a silent push can start the app in the
+  background with the phone locked, where Keychain items read as missing. A failed read is "failed" (retry),
+  never "gone" (2026-12-03: the phone said the key was gone; it was not).
 - Everything else is files (`src/ui/state-files.ts`, `getJson`/`setJson` API): `Documents/state/` (prefs, host list,
   key meta, history, snippets, macros; moved out of the Keychain on first read), `Documents/chats/<profile>/`
   (conversation copies, `src/ui/chat-copies.ts`), `Documents/outbox/<profile>.json` (unsent messages),
