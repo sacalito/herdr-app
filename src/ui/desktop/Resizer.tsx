@@ -62,8 +62,6 @@ export function SidebarResizer({ onDrag, onDrop, onReset, active }: { onDrag: (d
       <View accessibilityLabel="Resize the sidebar" style={{ position: "absolute", top: 0, bottom: 0, right: -Math.floor(GRAB / 2), width: GRAB, zIndex: 5, alignItems: "center", justifyContent: "center" }}>
         {/* an iPad app on a Mac cannot show the Mac's resize cursor: the edge shows itself instead */}
         <View style={{ position: "absolute", top: 0, bottom: 0, width: on ? 3 : 0, backgroundColor: t.colors.accent, opacity: active ? 1 : 0.75 }} />
-        {/* the grip, always there: where to take the edge */}
-        <View style={{ width: 5, height: 36, borderRadius: 3, backgroundColor: on ? t.colors.accent : t.colors.border }} />
       </View>
     </GestureDetector>
   );
