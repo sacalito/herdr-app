@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { COMMANDS, SEARCH, parseCommands, parseSearch, registerPushDoc, unregisterPushDoc, startAgent, builtinCommands } from "../../src/core/extras";
-import { CODEX_SINCE } from "../../src/core/chat";
+import { CODEX_SINCE, READ_NEW } from "../../src/core/chat";
 import type { Caller } from "../../src/core/layout";
 import { toLines, turn, user } from "./fixtures/claude";
 
@@ -83,6 +83,32 @@ describe("codex /new (item 18)", () => {
       const r = sh(CODEX_SINCE, ["/w/app", String(Math.floor(now - 60))], home);
       expect(r.status).toBe(0);
       expect(r.stdout.split("\n")[0]).toEndWith("rollout-a.jsonl");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("codex /clear typed anywhere", () => {
+  test("READ_NEW names this folder's newer rollout on line 1, nothing when there is none", () => {
+    const home = mkdtempSync(join(tmpdir(), "sacherd-codex-"));
+    try {
+      const d = join(home, ".codex/sessions/2026/01/01");
+      mkdirSync(d, { recursive: true });
+      const meta = (cwd: string) => JSON.stringify({ type: "session_meta", payload: { id: "x", cwd } }) + "\n";
+      const old = join(d, "rollout-old.jsonl");
+      writeFileSync(old, meta("/w/app"));
+      const now = Date.now() / 1000;
+      utimesSync(old, now - 60, now - 60);
+      const read = () => sh(READ_NEW, [old, "1", "4096", "0", "codex:/w/app"], home).stdout.split("\n");
+      expect(read()[0]).toBe("");
+      // another folder's new session is not ours
+      writeFileSync(join(d, "rollout-other.jsonl"), meta("/w/other"));
+      expect(read()[0]).toBe("");
+      writeFileSync(join(d, "rollout-new.jsonl"), meta("/w/app"));
+      const lines = read();
+      expect(lines[0]).toEndWith("rollout-new.jsonl");
+      expect(Number(lines[1])).toBeGreaterThan(0);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

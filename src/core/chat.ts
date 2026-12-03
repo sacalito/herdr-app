@@ -209,12 +209,19 @@ const READ_RANGE = `tail -c +"$2" "$1" | head -c "$3"`;
  * Every read: line 1 = the sessionId in <config>/sessions/<pid>.json of the first pid that has one
  * (<config> = the folder above the transcript's projects/<folder>/)
  * (empty for Codex: no pids given), line 2 = the file's size (-1: not written yet), then the new bytes.
+ * Codex (`want` = "codex:<cwd>", no pids): line 1 = a rollout file of that folder newer than this one (Codex
+ * names no session anywhere: a /clear or /new shows up only as a new file), else empty.
  * Long-poll (item 5): with wait > 0 it first waits up to `wait` seconds (checking every 0.25 s) for the
  * file to grow past `from` or the sessionId to stop being `want` (a /clear), all inside one exec.
  */
 export const READ_NEW = String.raw`f="$1"; from="$2"; max="$3"; wait="$4"; want="$5"; shift 5
 cfg=$(dirname "$(dirname "$(dirname "$f")")")
-sidof() { for p in "$@"; do s="$cfg/sessions/$p.json"; [ -f "$s" ] && { sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1; return; }; done; }
+case "$want" in codex:*)
+  cwd=$(printf %s "$want" | sed 's/^codex://'); want="codex"
+  sidof() { for g in $(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -newer "$f" 2>/dev/null); do head -n 1 "$g" | grep -qF "\"cwd\":\"$cwd\"" && { printf '%s' "$g"; return; }; done; }
+  set -- codex;;
+*) sidof() { for p in "$@"; do s="$cfg/sessions/$p.json"; [ -f "$s" ] && { sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1; return; }; done; };;
+esac
 sz() { if [ -f "$f" ]; then wc -c < "$f" | tr -d ' '; else echo -1; fi; }
 n=0; lim=$((wait * 4))
 while [ "$n" -lt "$lim" ]; do
@@ -780,7 +787,9 @@ export class AgentChat implements ChatFeed {
       const now = f.code === 0 ? foundOf("codex", f.out) : null;
       if (now && now.path !== this.found.path) return this.switchTo(hc, now);
     }
-    const r = await this.readNew(hc, this.gen, pids);
+    const r = await this.readNew(hc, this.gen, pids, t.foreground?.cwd ?? t.cwd);
+    // Codex started a new session in this folder (/clear, /new, typed in the terminal too): follow its file
+    if (typeof r === "string" && this.found?.format === "codex") return this.switchTo(hc, { format: "codex", path: r, size: 0 });
     if (typeof r === "string") {
       // Claude started a new session in this terminal (/clear, /resume...): follow it now
       const dir = this.found!.path.slice(0, this.found!.path.lastIndexOf("/") + 1);
@@ -981,20 +990,23 @@ export class AgentChat implements ChatFeed {
    * New bytes since `next`. True when something was parsed; a string = Claude's sessionId for this
    * pid is no longer the one of this file (the new id).
    */
-  private async readNew(hc: HcClient, gen: number, pids: number[]): Promise<boolean | string> {
+  private async readNew(hc: HcClient, gen: number, pids: number[], cwd: string): Promise<boolean | string> {
     let any = false;
     const claude = this.found!.format === "claude";
     const sid = claude ? this.found!.path.slice(this.found!.path.lastIndexOf("/") + 1).replace(/\.jsonl$/, "") : "";
     for (let round = 0; round < 8; round++) {
       // the first round may long-poll (a watched feed): it waits on the machine, outside the limiter
       const wait = round === 0 ? this.longPoll() : 0;
-      const args = [this.found!.path, String(this.next + 1), String(CHUNK * 4), String(wait), claude ? sid : "", ...(claude ? pids.map(String) : [])];
+      // Codex: the folder, to notice a newer rollout file of it (its /clear)
+      const want = claude ? sid : cwd ? `codex:${cwd}` : "";
+      const args = [this.found!.path, String(this.next + 1), String(CHUNK * 4), String(wait), want, ...(claude ? pids.map(String) : [])];
       const r = await this.exec(hc, ["sh", "-c", READ_NEW, "sh", ...args], wait + 30, wait ? "direct" : this.watched);
       if (gen !== this.gen) return false;
       if (r.code !== 0) throw new ReadFailed(r.err.trim().split("\n").pop() || `exit ${r.code}`); // kept, retried
       const nl1 = r.out.indexOf(0x0a);
       const nowSid = utf8Decode(r.out.subarray(0, Math.max(0, nl1))).trim();
       if (claude && nowSid && nowSid !== sid) return nowSid;
+      if (!claude && nowSid) return nowSid;
       const rest = r.out.subarray(nl1 + 1);
       const nl = rest.indexOf(0x0a);
       const size = Number(utf8Decode(rest.subarray(0, nl < 0 ? rest.length : nl)).trim());
