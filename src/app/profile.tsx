@@ -4,7 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { router, useLocalSearchParams } from "expo-router";
-import { Check, ClipboardPaste, FileKey2, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
+import { Check, ClipboardPaste, Copy, FileKey2, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView, KeyboardStickyView } from "react-native-keyboard-controller";
@@ -105,6 +105,29 @@ export default function ProfileForm() {
     setPublicKey(k.publicKey);
     setPassphrase("");
     haptics.success();
+  };
+
+  // the saved private key to the clipboard (asks Face ID / passcode like a connect does), wiped after a minute
+  const copyPrivateKey = async () => {
+    if (!existing) return;
+    try {
+      const key = (await loadSecrets(existing.id)).privateKey;
+      if (!key) return toast("No private key is saved for this host");
+      await Clipboard.setStringAsync(key);
+      haptics.success();
+      toast("Private key copied. The clipboard is cleared in 60 s", "ok");
+      setTimeout(() => {
+        Clipboard.getStringAsync()
+          .then((now) => (now === key ? Clipboard.setStringAsync("") : undefined))
+          .catch(() => {});
+      }, 60_000);
+    } catch (e) {
+      if (e instanceof ProtectedReadError && e.kind === "invalidated") {
+        setSaved(null);
+        setReplaceKey(true);
+      }
+      toast(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const missing =
@@ -210,6 +233,7 @@ export default function ProfileForm() {
                     <CopyBox label="Line for ~/.ssh/authorized_keys on the host" text={authorizedKeysLine(savedPublic, command)} share />
                   </>
                 )}
+                {saved && <Button label="Copy the private key" kind="ghost" small icon={Copy} onPress={copyPrivateKey} style={{ alignSelf: "flex-start", marginBottom: 8 }} />}
                 <Button label="Replace the key" kind="ghost" small icon={KeyRound} onPress={() => setReplaceKey(true)} style={{ alignSelf: "flex-start" }} />
               </>
             ) : (
