@@ -239,6 +239,8 @@ export function TerminalView({
   /** bumped to load a fresh WebView after its process died */
   const [page, setPage] = useState(0);
   const [ready, setReady] = useState(false);
+  /** focus() came before the page was ready */
+  const focusWanted = useRef(false);
   const [status, setStatus] = useState<Status>({ kind: "busy", text: "Starting" });
   const [focused, setFocused] = useState(false);
   const [ctrl, setCtrl] = useState(false);
@@ -419,7 +421,14 @@ export function TerminalView({
       send({ t: "fit" });
       // attached while hidden, perhaps at another size: now this view's size counts
       applySize();
+      // asked to focus before the page was ready (a new tab on the Mac takes the keys at once)
+      if (focusWanted.current) {
+        focusWanted.current = false;
+        web.current?.requestFocus();
+        send({ t: "focus" });
+      }
     } else {
+      focusWanted.current = false;
       send({ t: "blur" });
       send({ t: "searchEnd" });
     }
@@ -617,6 +626,11 @@ export function TerminalView({
     [send],
   );
   const focus = useCallback(() => {
+    // a page still loading (a tab opened for the first time) would drop it: it is sent once the page is ready
+    if (!readyRef.current) {
+      focusWanted.current = true;
+      return;
+    }
     // Android: the WebView itself must hold the focus before its input can raise the keyboard
     web.current?.requestFocus();
     send({ t: "focus" });
