@@ -6,6 +6,9 @@ import { Pressable, type PressableProps, type StyleProp, type ViewStyle } from "
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useTheme } from "../theme";
 
+/** the hand cursor over what can be clicked (React Native's only iOS cursor; a Mac may or may not show it) */
+const POINTER = { cursor: "pointer" } as const;
+
 export function useHover() {
   const [hovered, setHovered] = useState(false);
   const gesture = useMemo(
@@ -31,7 +34,7 @@ export function Click({ style, hoverStyle, children, disabled, ...rest }: ClickP
   const [hovered, gesture] = useHover();
   return (
     <GestureDetector gesture={gesture}>
-      <Pressable {...rest} disabled={disabled} style={({ pressed }) => [style, hovered && !disabled && (hoverStyle === undefined ? { backgroundColor: t.colors.hover } : hoverStyle), pressed && { opacity: 0.7 }, disabled && { opacity: 0.4 }]}>
+      <Pressable {...rest} disabled={disabled} style={({ pressed }) => [style, !disabled && POINTER, hovered && !disabled && (hoverStyle === undefined ? { backgroundColor: t.colors.hover } : hoverStyle), pressed && { opacity: 0.7 }, disabled && { opacity: 0.4 }]}>
         {typeof children === "function" ? children(hovered) : children}
       </Pressable>
     </GestureDetector>
