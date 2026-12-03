@@ -4,7 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { router, useLocalSearchParams } from "expo-router";
-import { Check, ClipboardPaste, Copy, FileKey2, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
+import { Check, ClipboardPaste, Copy, FileKey2, Fingerprint, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView, KeyboardStickyView } from "react-native-keyboard-controller";
@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_COMMAND, type Profile, type ProfileSecrets } from "../core/contract";
 import * as haptics from "../ui/haptics";
 import { authorizedKeysLine, generateKey, looksLikePrivateKey, publicKeyOf } from "../ui/keygen";
-import { Button, Center, Field, Header, Hint, IconButton, Screen, Segmented } from "../ui/kit";
+import { Button, Card, Center, Field, Header, Hint, IconButton, Row, Screen, Segmented } from "../ui/kit";
 import { CopyBox } from "../ui/copy-box";
 import { toast } from "../ui/overlay";
 import { blankProfile, keyMeta, loadSecrets, profileById, saveProfile, type KeyMeta } from "../ui/profiles";
@@ -61,8 +61,14 @@ export default function ProfileForm() {
   // the public half of the key already saved for this host (to copy or share again later)
   // (kept beside the key when it was saved, so showing it never asks to unlock the key)
   const [saved, setSaved] = useState<KeyMeta | null>(null);
+  // ask Face ID / passcode before each read of this host's key (per host; off = no prompt on connect)
+  const [askBio, setAskBio] = useState(true);
   useEffect(() => {
-    if (existing) keyMeta(existing.id).then(setSaved);
+    if (existing)
+      keyMeta(existing.id).then((m) => {
+        setSaved(m);
+        if (m) setAskBio(m.protection !== "none");
+      });
   }, [existing]);
   const savedPublic = saved?.publicKey ?? null;
   const [guard, setGuard] = useState<Protection | null>(null);
@@ -133,13 +139,16 @@ export default function ProfileForm() {
   const missing =
     !p.host.trim() ? "the host" : !p.user.trim() ? "the user" : !(Number(port) > 0 && Number(port) < 65536) ? "a port" : p.transport === "cloudflare" && !p.cfHostname?.trim() ? "the Cloudflare hostname" : replaceKey && !looksLikePrivateKey(privateKey) ? "an SSH key" : null;
 
+  // the switch moved on a saved key: the key is written again under the new guard
+  const guardChanged = !!existing && !!saved && !replaceKey && guard !== "none" && (saved.protection !== "none") !== askBio;
+
   const save = async () => {
     if (missing) return toast(`Add ${missing} first`);
     setBusy(true);
     try {
       const profile: Profile = { ...p, name: p.name.trim() || p.host.trim(), host: p.host.trim(), user: p.user.trim(), port: Number(port), command, cfHostname: p.transport === "cloudflare" ? p.cfHostname?.trim() : undefined };
       let secrets: ProfileSecrets | undefined;
-      if (replaceKey || cfId || cfSecret) {
+      if (replaceKey || cfId || cfSecret || guardChanged) {
         // the saved secrets are only unlocked when part of them is being kept
         const keepsOld = existing && saved && (!replaceKey || (p.transport === "cloudflare" && (!cfId.trim() || !cfSecret.trim())));
         let old: ProfileSecrets = { privateKey: "" };
@@ -162,7 +171,7 @@ export default function ProfileForm() {
           ...(cfSecret.trim() ? { cfClientSecret: cfSecret.trim() } : null),
         };
       }
-      await saveProfile(profile, secrets);
+      await saveProfile(profile, secrets, askBio);
       haptics.success();
       if (!existing || active?.id === profile.id || locked?.profile.id === profile.id) {
         await open(profile);
@@ -298,9 +307,22 @@ export default function ProfileForm() {
                 )}
               </>
             )}
+            {guard && guard !== "none" && (
+              <Card style={{ marginTop: 14 }}>
+                <Row
+                  icon={Fingerprint}
+                  title={guard === "biometric" ? (Platform.OS === "ios" ? "Ask Face ID on every connect" : "Ask the fingerprint on every connect") : "Ask the passcode on every connect"}
+                  subtitle={askBio ? "On: the key is read only after you confirm it is you." : "Off: the key is read without asking. Anyone who can open this phone can connect."}
+                  toggle={askBio}
+                  onToggle={setAskBio}
+                />
+              </Card>
+            )}
             {guard && (
               <Hint style={{ marginTop: 14 }}>
-                {guard === "biometric"
+                {guard !== "none" && !askBio
+                  ? "No prompt before this host's key is read. The key still stays in the Keychain on this phone only."
+                  : guard === "biometric"
                   ? "Every connect asks Face ID or your fingerprint to read this key. If the phone's Face ID or fingerprints change, the key can no longer be read and must be imported again."
                   : guard === "passcode"
                     ? "This phone has no Face ID or fingerprint set up, so every connect asks for the phone's passcode instead."

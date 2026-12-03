@@ -79,13 +79,14 @@ const unlockPrompt = (profile: Profile | undefined) => `Unlock your key for ${pr
 /**
  * Adds or replaces a profile; secrets are replaced only when given. Order: the secrets (a new slot), the meta
  * pointing to it, the old slot deleted, then the list. A failed secrets or meta write throws and changes nothing.
+ * `guard` false = no Face ID / passcode before each read of these secrets (the owner's choice, per host).
  */
-export async function saveProfile(profile: Profile, secrets?: ProfileSecrets): Promise<void> {
+export async function saveProfile(profile: Profile, secrets?: ProfileSecrets, guard = true): Promise<void> {
   if (secrets) {
     const old = await keyMeta(profile.id);
     const slot = (old?.slot ?? 0) + 1;
     const key = slotKey(profile.id, slot);
-    const protection = await setProtected(key, JSON.stringify(secrets), unlockPrompt(profile));
+    const protection = await setProtected(key, JSON.stringify(secrets), unlockPrompt(profile), guard);
     try {
       await setJson(metaKey(profile.id), { protection, publicKey: publicKeyOf(secrets.privateKey, "sacherd"), slot } satisfies KeyMeta);
     } catch (e) {

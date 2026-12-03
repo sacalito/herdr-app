@@ -137,9 +137,12 @@ export async function bestProtection(): Promise<Protection> {
   }
 }
 
-/** Stores a protected item; resolves how it ended up guarded (keep it: a read needs to know). */
-export async function setProtected(key: string, value: string, prompt: string): Promise<Protection> {
-  const mode = await bestProtection();
+/**
+ * Stores a protected item; resolves how it ended up guarded (keep it: a read needs to know).
+ * `guard` false = the owner turned the prompt off for this item: stored as "none" (Keychain, this device, no prompt).
+ */
+export async function setProtected(key: string, value: string, prompt: string, guard = true): Promise<Protection> {
+  const mode = guard ? await bestProtection() : "none";
   // a fresh item, so replacing one never asks for the old one first, and never keeps the old guard
   await secureRemove(key);
   if (!web) await SecureStore.deleteItemAsync(key, bio(prompt)).catch(() => {});
