@@ -2,7 +2,12 @@ import ExpoModulesCore
 import ObjectiveC
 import UIKit
 
-// Mac ("Designed for iPad"): the chat box sends on Return (submitBehavior "submit", src/ui/chat/Composer.tsx),
+// Mac ("Designed for iPad"), two key commands:
+// - Esc while a pop-up is open (armed from JS, setEscapeArmed): tells JS (event onEscape) to close it. Only armed
+//   then, so Esc otherwise reaches the terminal as always.
+// - Shift+Return in a text view, below.
+//
+// The chat box sends on Return (submitBehavior "submit", src/ui/chat/Composer.tsx),
 // and React Native cannot tell Shift+Return from Return. This adds a Shift+Return key command to every
 // text view that inserts a new line without going through shouldChangeText (where React Native would take
 // the "\n" as a submit), then tells React Native the text changed. Phones and iPads are left alone.
@@ -15,20 +20,42 @@ public class SacherdKeys: ExpoAppDelegateSubscriber {
 }
 
 nonisolated(unsafe) private var installed = false
+/** set by the module (setEscapeArmed) while a pop-up is open */
+nonisolated(unsafe) var sacherdEscapeArmed = false
+let sacherdEscapeNotification = Notification.Name("SacherdEscape")
+
+/** Gives `cls` our keyCommands getter (`replacement`), keeping its own (or UIResponder's) as the other name. */
+private func swapKeyCommands(_ cls: AnyClass, _ replacement: Selector) {
+  let original = #selector(getter: UIResponder.keyCommands)
+  guard let mine = class_getInstanceMethod(cls, replacement), let theirs = class_getInstanceMethod(cls, original) else { return }
+  // the class may only inherit keyCommands from UIResponder: give it its own first, then swap
+  if class_addMethod(cls, original, method_getImplementation(mine), method_getTypeEncoding(mine)) {
+    class_replaceMethod(cls, replacement, method_getImplementation(theirs), method_getTypeEncoding(theirs))
+  } else {
+    method_exchangeImplementations(theirs, mine)
+  }
+}
 
 /// Runs once, on the main queue: only Objective-C runtime calls, no UIKit object is touched here.
 private func installShiftReturn() {
   guard !installed else { return }
   installed = true
-  let cls: AnyClass = UITextView.self
-  let original = #selector(getter: UIResponder.keyCommands)
-  let replacement = #selector(UITextView.sacherd_keyCommands)
-  guard let mine = class_getInstanceMethod(cls, replacement), let theirs = class_getInstanceMethod(cls, original) else { return }
-  // UITextView may only inherit keyCommands from UIResponder: give it its own first, then swap
-  if class_addMethod(cls, original, method_getImplementation(mine), method_getTypeEncoding(mine)) {
-    class_replaceMethod(cls, replacement, method_getImplementation(theirs), method_getTypeEncoding(theirs))
-  } else {
-    method_exchangeImplementations(theirs, mine)
+  swapKeyCommands(UITextView.self, #selector(UITextView.sacherd_keyCommands))
+  swapKeyCommands(UIWindow.self, #selector(UIWindow.sacherd_windowKeyCommands))
+}
+
+extension UIWindow {
+  /// After the swap this name runs the original keyCommands.
+  @objc func sacherd_windowKeyCommands() -> [UIKeyCommand]? {
+    let base = sacherd_windowKeyCommands() ?? []
+    guard sacherdEscapeArmed else { return base }
+    let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(sacherd_escape))
+    esc.wantsPriorityOverSystemBehavior = true
+    return base + [esc]
+  }
+
+  @objc func sacherd_escape() {
+    NotificationCenter.default.post(name: sacherdEscapeNotification, object: nil)
   }
 }
 

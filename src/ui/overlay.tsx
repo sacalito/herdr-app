@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, SlideInDown, SlideOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useEscape } from "./escape";
 import * as haptics from "./haptics";
 import { Button, Tap } from "./kit";
 import { isDesktop } from "./platform";
@@ -117,8 +118,11 @@ const useStyles = themed((t) => ({
   toastDot: { width: 7, height: 7, borderRadius: 4 },
 }));
 
+const dismissCurrent = () => dismiss(current);
+
 export function OverlayHost() {
   const spec = useSyncExternalStore(subscribe, () => current, () => null);
+  useEscape(!!spec, dismissCurrent);
   const list = useSyncExternalStore(subscribe, () => toasts, () => toasts);
   const s = useStyles();
   const t = useTheme();

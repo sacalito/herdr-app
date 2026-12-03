@@ -8,6 +8,7 @@ import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
 import { SETTINGS_SECTIONS, SettingsBody, type SettingsSection } from "../settings-body";
 import { font, themed, useTheme } from "../theme";
 import { Click, IconClick } from "./click";
+import { useEscape } from "../escape";
 import { closeSettings, openSettings, useSettingsOpen } from "./state";
 
 const ICONS: Record<SettingsSection, LucideIcon> = { host: Server, machines: Monitor, look: Palette, alerts: Bell, notifications: BellRing, security: ShieldCheck, about: Info };
@@ -30,6 +31,7 @@ export function SettingsDialog() {
   const t = useTheme();
   const section = useSettingsOpen();
   const { width, height } = useWindowDimensions();
+  useEscape(!!section, closeSettings);
   if (!section) return null;
   const compact = width < 720;
   // a row that opens another screen: the pop-up gets out of its way first

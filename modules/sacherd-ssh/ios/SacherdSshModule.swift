@@ -73,13 +73,26 @@ private final class BackgroundGrace: @unchecked Sendable {
 public class SacherdSshModule: Module {
   private let conns = Registry()
   private let grace = BackgroundGrace()
+  private var escapeObserver: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("SacherdSsh")
 
-    Events("onData", "onClose")
+    Events("onData", "onClose", "onEscape")
+
+    // Esc closes a pop-up on the Mac (KeyCommands.swift): JS arms it while one is open
+    Function("setEscapeArmed") { (on: Bool) in
+      DispatchQueue.main.async { sacherdEscapeArmed = on }
+    }
+
+    OnCreate {
+      self.escapeObserver = NotificationCenter.default.addObserver(forName: sacherdEscapeNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.sendEvent("onEscape", [:])
+      }
+    }
 
     OnDestroy {
+      if let o = self.escapeObserver { NotificationCenter.default.removeObserver(o) }
       self.conns.removeAll().forEach { $0.close() }
       let grace = self.grace
       DispatchQueue.main.async { grace.end() }
