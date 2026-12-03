@@ -2,7 +2,7 @@
   "platforms": ["apple", "android"],
   "apple": {
     "modules": ["SacherdSshModule"],
-    "appDelegateSubscribers": ["SacherdCrashLog"]
+    "appDelegateSubscribers": ["SacherdCrashLog", "SacherdKeys"]
   },
   "android": {
     "modules": ["dev.sacal.sacherd.ssh.SacherdSshModule"]
