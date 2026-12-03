@@ -22,6 +22,7 @@ import { Message, OutBubble } from "./Message";
 import { MetaBar } from "./MetaBar";
 import { PromptCard } from "./PromptCard";
 import { ResumeSheet } from "./ResumeSheet";
+import { SelectText } from "./SelectText";
 import { splitKey } from "./key";
 import { dropOut, reconcile, resumeOutbox, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
 import { TodoStrip } from "./TodoStrip";
@@ -397,6 +398,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
         </Animated.View>
         {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}
         <ImageViewer />
+        <SelectText />
       </Animated.View>
     </ChatContext.Provider>
   );

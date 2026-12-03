@@ -2,7 +2,7 @@
 // thinking folded, tool calls as rows, images as thumbnails.
 import { Image } from "expo-image";
 import * as Clipboard from "expo-clipboard";
-import { ChevronRight, Copy, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon } from "lucide-react-native";
+import { ChevronRight, Copy, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon, TextSelect } from "lucide-react-native";
 import { memo, useState } from "react";
 import { Platform, Pressable, Share, Text, View } from "react-native";
 import Animated, { FadeIn, useAnimatedStyle, withTiming } from "react-native-reanimated";
@@ -17,6 +17,7 @@ import { alpha, font, themed, useTheme } from "../theme";
 import { useChat } from "./context";
 import { Markdown } from "./Markdown";
 import { stale } from "./outbox-logic";
+import { openSelectText } from "./SelectText";
 import { openImage, sendMessage, type Out } from "./store";
 import { ToolGroup, type ToolBlock } from "./Tools";
 
@@ -93,6 +94,7 @@ function useActions(m: ChatMessage) {
       message: body.length > 140 ? `${body.slice(0, 140).trim()}…` : body,
       actions: [
         { label: "Copy", icon: Copy, onPress: () => void Clipboard.setStringAsync(m.role === "user" ? body : plain(body)).then(() => toast("Copied", "ok")) },
+        { label: "Select text", icon: TextSelect, onPress: () => openSelectText(m.role === "user" ? body : plain(body)) },
         ...(m.role === "assistant" ? [{ label: "Copy as Markdown", icon: FileCode2, onPress: () => void Clipboard.setStringAsync(body).then(() => toast("Copied", "ok")) }] : []),
         ...(Platform.OS !== "web" ? [{ label: "Share", icon: ShareIcon, onPress: () => void Share.share({ message: body }).catch(() => {}) }] : []),
         ...(chat
