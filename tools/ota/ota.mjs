@@ -5,7 +5,7 @@
 //   node tools/ota/ota.mjs runtime <ios|android>                      print the runtime version (fingerprint)
 //   node tools/ota/ota.mjs register <ios|android> [--runtime R] [--version V] [--build B]
 //                                                                      record "a native build with runtime R exists"
-//   node tools/ota/ota.mjs publish [--platform ios|android|all] [--if-native-build] [--skip-unchanged]
+//   node tools/ota/ota.mjs publish [--platform ios|android|all] [--runtime R] [--if-native-build] [--skip-unchanged]
 //                                  [--message M] [--channel C] [--dist DIR] [--no-export (use DIR as it is)]
 //                                                                      expo export + upload; --if-native-build skips a
 //                                                                      platform whose runtime has no native build yet
@@ -103,7 +103,9 @@ async function publish(opt) {
   const sha = commit();
   const runtimes = {};
   for (const p of which) {
-    const runtimeVersion = runtimeOf(p);
+    // --runtime: publish this JS to an installed build of an older runtime (only when the JS does not need the
+    // native change; e.g. while the build with the new runtime is still on its way). One platform only.
+    const runtimeVersion = opt.runtime || runtimeOf(p);
     const h = await must("GET", `/history?${q({ channel, platform: p, runtimeVersion })}`);
     if (opt["if-native-build"] && !h.nativeBuild) {
       console.log(`${p}: runtime ${runtimeVersion} has no native build: native change, needs a TestFlight/APK build. Skipped.`);
