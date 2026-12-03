@@ -113,5 +113,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Screens read for chat cards** (`src/core/prompt.ts`): numbered menus, menus without numbers (folder trust),
   the sign-in link + code (no transcript yet), "Press Enter to continue", and the mode line under the input box
   (the mode picker presses shift+tab until it shows the one picked). A new Claude Code screen = a card with only
-  Cancel: add it there with a test.
+  Cancel: add it there with a test. The phone terminal is narrow, so questions and option labels wrap: a row
+  that was full (its next word would not fit) is joined with the row under it (`wrappedParagraph`, 2026-12-02).
+  AskUserQuestion takes its question text and option descriptions from the transcript, matched to the screen.
 - Lint: `npx expo lint src tools` (CI). Never change `package.json` `scripts` for it: scripts are in the OTA fingerprint.
