@@ -6,7 +6,7 @@
 // A sent message goes to the outbox (store.ts): it is on screen at once and the box is free again. A failed
 // send stays there as a bubble with Retry, so it never comes back over what was typed since.
 import { Image } from "expo-image";
-import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, Square, Trash2, Undo2, X } from "lucide-react-native";
+import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, Eraser, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, Square, Trash2, Undo2, X } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ZoomIn, ZoomOut } from "react-native-reanimated";
@@ -18,6 +18,7 @@ import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
 import { isMac } from "../platform";
+import { clearAgent } from "../push-clear";
 import { alpha, font, themed, useTheme } from "../theme";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
@@ -141,6 +142,26 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     session.keys(address, ["esc", "esc"]).catch((e) => toast(`Rewind: ${e instanceof Error ? e.message : String(e)}`));
   };
 
+  // a slash command goes as typed; it shows as "Running /x…" until the conversation changes
+  const runCommand = (command: string, body: string) => {
+    setRunning(address, `Running ${command}…`, feedKey);
+    session.send(address, body).then(
+      // /clear = a new conversation: this agent's notifications on the phone are over
+      () => (command.toLowerCase() === "/clear" ? clearAgent(address, session.coreId ?? undefined).catch(() => {}) : undefined),
+      (e) => {
+        clearRunning(address);
+        toast(`${command}: ${e instanceof Error ? e.message : String(e)}`);
+      },
+    );
+  };
+
+  const clearChat = async () => {
+    if (!(await confirm({ title: "Clear the conversation?", message: "Sends /clear: the agent starts a new conversation. The old one stays in /resume.", confirm: "Clear" }))) return;
+    haptics.bump();
+    runCommand("/clear", "/clear");
+    onSent?.();
+  };
+
   const more = () =>
     sheet({
       title: "Add",
@@ -153,6 +174,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
         { label: "Prompt history", icon: History, hint: history.length ? String(history.length) : undefined, onPress: () => setPicker("history") },
         { label: "Snippets", icon: BookMarked, hint: snippets.length ? String(snippets.length) : undefined, onPress: () => setPicker("snippets") },
         { label: "Rewind", icon: Undo2, hint: "esc esc", onPress: () => void rewind() },
+        { label: "Clear", icon: Eraser, hint: "/clear", onPress: () => void clearChat() },
       ],
     });
 
@@ -184,14 +206,8 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     haptics.bump();
     clear();
     const command = paths.length || promptOpen ? null : slashCommand(body);
-    if (command) {
-      // a command is not a message: it shows as "Running /clear…" until the conversation changes
-      setRunning(address, `Running ${command}…`, feedKey);
-      session.send(address, body).catch((e) => {
-        clearRunning(address);
-        toast(`${command}: ${e instanceof Error ? e.message : String(e)}`);
-      });
-    } else void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
+    if (command) runCommand(command, body);
+    else void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
     onSent?.();
   };
 
