@@ -26,14 +26,19 @@ let sacherdEscapeNotification = Notification.Name("SacherdEscape")
 
 /** Gives `cls` our keyCommands getter (`replacement`), keeping its own (or UIResponder's) as the other name. */
 private func swapKeyCommands(_ cls: AnyClass, _ replacement: Selector) {
-  let original = #selector(getter: UIResponder.keyCommands)
+  swapMethod(cls, #selector(getter: UIResponder.keyCommands), replacement)
+}
+
+/**
+ * On `cls` only: `original` runs our `replacement` implementation, and `replacement` runs what `original` ran
+ * (its own, or the inherited one). class_replaceMethod adds or replaces on that class alone, so a method
+ * inherited by several classes (UIResponder's) is never changed for the others.
+ */
+private func swapMethod(_ cls: AnyClass, _ original: Selector, _ replacement: Selector) {
   guard let mine = class_getInstanceMethod(cls, replacement), let theirs = class_getInstanceMethod(cls, original) else { return }
-  // the class may only inherit keyCommands from UIResponder: give it its own first, then swap
-  if class_addMethod(cls, original, method_getImplementation(mine), method_getTypeEncoding(mine)) {
-    class_replaceMethod(cls, replacement, method_getImplementation(theirs), method_getTypeEncoding(theirs))
-  } else {
-    method_exchangeImplementations(theirs, mine)
-  }
+  let ours = method_getImplementation(mine), old = method_getImplementation(theirs)
+  class_replaceMethod(cls, original, ours, method_getTypeEncoding(theirs))
+  class_replaceMethod(cls, replacement, old, method_getTypeEncoding(mine))
 }
 
 /// Runs once, on the main queue: only Objective-C runtime calls, no UIKit object is touched here.
@@ -42,6 +47,24 @@ private func installShiftReturn() {
   installed = true
   swapKeyCommands(UITextView.self, #selector(UITextView.sacherd_keyCommands))
   swapKeyCommands(UIWindow.self, #selector(UIWindow.sacherd_windowKeyCommands))
+  // The shortcuts bar (the iPad's bar over a hardware keyboard) drew a dark strip across the bottom of the Mac
+  // window, over Settings, whenever the terminal (a WKWebView: its WKContentView takes the keys) or a text box had
+  // the focus (2026-12-03). An empty input assistant item = no bar.
+  let assistant = #selector(getter: UIResponder.inputAssistantItem)
+  let empty = #selector(UIResponder.sacherd_inputAssistantItem)
+  if let content = NSClassFromString("WKContentView") { swapMethod(content, assistant, empty) }
+  swapMethod(UITextView.self, assistant, empty)
+  swapMethod(UITextField.self, assistant, empty)
+}
+
+extension UIResponder {
+  /// After the swap this name runs the original inputAssistantItem.
+  @objc func sacherd_inputAssistantItem() -> UITextInputAssistantItem {
+    let item = sacherd_inputAssistantItem()
+    item.leadingBarButtonGroups = []
+    item.trailingBarButtonGroups = []
+    return item
+  }
 }
 
 extension UIWindow {

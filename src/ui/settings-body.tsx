@@ -6,7 +6,7 @@ import { router, type Href } from "expo-router";
 import { ArrowDown, ArrowUp, Bell, BellRing, Bug, Check, Copy, Download, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Send, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN } from "../terminal";
+import { FONT_SIZE_MAX, FONT_SIZE_MIN } from "../terminal";
 import type { Machine } from "../core/contract";
 import { playSound } from "./alerts";
 import { clearCrash, lastCrash } from "./crash-log";
@@ -222,12 +222,17 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
         <>
           {!only && <SectionTitle>Theme</SectionTitle>}
           {only ? <View style={[s.themes, { flexDirection: "row", flexWrap: "wrap" }]}>{swatches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.themes}>{swatches}</ScrollView>}
-          {/* desktop layout (Mac) only: one percent for the chat, the sidebar, the tabs and the terminal's font */}
+          {/* desktop layout (Mac) only: the app's text (chat, sidebar, tabs) as a percent, the terminal's font in px */}
           {isDesktop && (
             <Card style={{ marginTop: 16 }}>
               <View style={s.sizes}>
-                <Text style={s.sizesLabel}>Text size</Text>
-                <TextSizeField />
+                <Text style={s.sizesLabel}>App text size</Text>
+                <NumberField kind="app" />
+              </View>
+              <Separator inset={14} />
+              <View style={s.sizes}>
+                <Text style={s.sizesLabel}>Terminal text size</Text>
+                <NumberField kind="terminal" />
               </View>
             </Card>
           )}
@@ -320,16 +325,24 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
   );
 }
 
-/** Desktop: the text size typed as a percent; it sets the app's scale and the terminal's font (12 px at 100%). */
-function TextSizeField() {
+/** Desktop: a size typed in. "app" = the app's text as a percent (its scale); "terminal" = the terminal's font in px. */
+function NumberField({ kind }: { kind: "app" | "terminal" }) {
   const t = useTheme();
-  const [v, setV] = useState(String(Math.round(t.scale * 100)));
+  const { termFontSize } = usePrefs();
+  const shown = () => String(kind === "app" ? Math.round(t.scale * 100) : termFontSize);
+  const [v, setV] = useState(shown);
   const apply = () => {
     const n = Number(v.replace(/[^0-9.]/g, ""));
-    if (!Number.isFinite(n) || n <= 0) return setV(String(Math.round(t.scale * 100)));
-    const scale = Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, n / 100));
-    setV(String(Math.round(scale * 100)));
-    setPrefs({ textScale: scale, termFontSize: Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(FONT_SIZE_DEFAULT * scale))) });
+    if (!Number.isFinite(n) || n <= 0) return setV(shown());
+    if (kind === "app") {
+      const scale = Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, n / 100));
+      setV(String(Math.round(scale * 100)));
+      setPrefs({ textScale: scale });
+    } else {
+      const size = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(n)));
+      setV(String(size));
+      setPrefs({ termFontSize: size });
+    }
   };
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -342,10 +355,10 @@ function TextSizeField() {
         returnKeyType="done"
         selectTextOnFocus
         maxLength={3}
-        accessibilityLabel="Text size in percent"
+        accessibilityLabel={kind === "app" ? "App text size in percent" : "Terminal text size in points"}
         style={{ width: 64, height: 30, paddingHorizontal: 8, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.hover, color: t.colors.foreground, fontFamily: font.medium, fontSize: 14, textAlign: "right" }}
       />
-      <Text style={{ color: t.colors.muted, fontFamily: font.medium, fontSize: 14 }}>%</Text>
+      <Text style={{ color: t.colors.muted, fontFamily: font.medium, fontSize: 14, width: 18 }}>{kind === "app" ? "%" : "px"}</Text>
     </View>
   );
 }
