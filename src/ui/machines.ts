@@ -14,13 +14,19 @@ export function orderedMachines(world: World, order: string[] | undefined): Mach
   return [...local, ...remote];
 }
 
+const remoteNames = (world: World, profileId: string) => orderedMachines(world, prefs().machineOrder[profileId]).flatMap((m) => (m.name ? [m.name] : []));
+
 /** Moves a remote machine one place up or down in this phone's order. */
 export function moveMachine(profileId: string, world: World, name: string, by: -1 | 1) {
+  placeMachine(profileId, world, name, remoteNames(world, profileId).indexOf(name) + by);
+}
+
+/** Puts a remote machine at place `to` among the remote ones in this phone's order (dragged on Home). */
+export function placeMachine(profileId: string, world: World, name: string, to: number) {
   const all = prefs().machineOrder;
-  const names = orderedMachines(world, all[profileId]).flatMap((m) => (m.name ? [m.name] : []));
+  const names = remoteNames(world, profileId);
   const at = names.indexOf(name);
-  const to = at + by;
-  if (at < 0 || to < 0 || to >= names.length) return;
+  if (at < 0 || to < 0 || to >= names.length || to === at) return;
   names.splice(at, 1);
   names.splice(to, 0, name);
   setPrefs({ machineOrder: { ...all, [profileId]: names } });

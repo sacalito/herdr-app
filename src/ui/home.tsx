@@ -3,7 +3,7 @@
 // connected") their machines, spaces and agents show together, each with a small host chip.
 // On a wide window the same thing is the sidebar on the left (src/app/_layout.tsx).
 import { router } from "expo-router";
-import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ChevronsUpDown, Download, FolderOpen, GitBranch, GripVertical, LayoutGrid, Pencil, Plus, Search, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
+import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronRight, ChevronsUpDown, Download, FolderOpen, GitBranch, LayoutGrid, Pencil, Plus, Search, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { RefreshControl, StyleSheet, Text, View } from "react-native";
 import Animated, { Extrapolation, FadeIn, FadeInDown, FadeOut, LinearTransition, interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
@@ -14,16 +14,16 @@ import { duration, gitTail, useNow } from "./format";
 import * as haptics from "./haptics";
 import { Button, Center, IconButton, Screen, Tap } from "./kit";
 import { Logo } from "./logo";
-import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "./machines";
+import { machineLabel, moveMachine, orderedMachines, placeMachine, renameInOrder } from "./machines";
 import { attempt, confirm, prompt, sheet } from "./overlay";
 import { useNav, useShown } from "./nav";
 import { setPrefs, usePrefs } from "./prefs";
-import { ReorderList, type ReorderScroll } from "./reorder";
+import { ReorderList, type Grip, type ReorderScroll } from "./reorder";
 import { useHosts, useSessionControl, type HostView } from "./session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "./theme";
 import { openUpdate, skipUpdate, useUpdate } from "./update";
 
-/** height of a space row (the reorder list needs one fixed height) */
+/** height of a space row */
 const SPACE_ROW = 58;
 const RANK: Record<Status, number> = { blocked: 3, working: 2, done: 1, idle: 0 };
 const SECTIONS: Status[] = ["blocked", "working", "done", "idle"];
@@ -68,8 +68,6 @@ const useStyles = themed((t) => ({
   load: { color: t.colors.dim, fontFamily: font.mono, fontSize: 11 },
   space: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, height: SPACE_ROW },
   spacesHead: { flexDirection: "row", alignItems: "flex-end", marginTop: 26, paddingRight: GUTTER + 2 },
-  reorderBtn: { height: 30, justifyContent: "center", paddingHorizontal: 4 },
-  reorderText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14.5 },
   spaceName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 16 },
   spaceGit: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13, flexShrink: 1 },
   tabsCount: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
@@ -98,8 +96,7 @@ export function HomeBody({ sidebar = false }: { sidebar?: boolean }) {
   const multi = hosts.length > 1;
 
   const scrollRef = useAnimatedRef<Animated.ScrollView>();
-  // "Reorder": the spaces get drag handles; the page does not scroll while one is being dragged
-  const [reordering, setReordering] = useState(false);
+  // hold a space or a machine and drag it to move it (src/ui/reorder.tsx); the page does not scroll meanwhile
   const [dragging, setDragging] = useState(false);
   const y = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
@@ -145,6 +142,7 @@ export function HomeBody({ sidebar = false }: { sidebar?: boolean }) {
         ? `${spaceCount} spaces on ${blocks.length} machines`
         : [needs ? `${needs} ${needs === 1 ? "needs" : "need"} you` : "", working ? `${working} working` : "", !needs && !working ? `${sorted.length} agents, all quiet` : ""].filter(Boolean).join(" · ");
 
+  const scroll = useMemo<ReorderScroll>(() => ({ ref: scrollRef, offset: y }), [scrollRef, y]);
   const barHeight = insets.top + 48;
   const newAgent = () => profile && nav.newAgent(profile.id);
 
@@ -203,15 +201,30 @@ export function HomeBody({ sidebar = false }: { sidebar?: boolean }) {
           <Animated.View layout={LinearTransition.duration(220)}>
             <View style={s.spacesHead}>
               <Text style={[s.heading, { marginTop: 0, flex: 1 }]}>Spaces</Text>
-              {(reordering || spaceCount > 1) && (
-                <Tap style={s.reorderBtn} onPress={() => (haptics.select(), setReordering((r) => !r))} hitSlop={8} accessibilityRole="button">
-                  <Text style={[s.reorderText, reordering && { color: t.colors.accent, fontFamily: font.semibold }]}>{reordering ? "Done" : "Reorder"}</Text>
-                </Tap>
-              )}
             </View>
-            {blocks.map(({ host, machine, remoteCount }) => (
-              <MachineBlock key={`${host.profile.id}\n${machine.name ?? ""}`} machine={machine} host={host} hostChip={multi} shownSpace={shown.profile === host.profile.id || !shown.profile ? shown.space : undefined} remoteCount={remoteCount} reordering={reordering} onReorder={() => setReordering(true)} onDragging={setDragging} scroll={{ ref: scrollRef, offset: y }} />
-            ))}
+            {hosts.map((host) => {
+              // "This computer" stays first; the remote machines are held by their header and dragged
+              const mine = blocks.filter((b) => b.host === host);
+              const block = ({ machine, remoteCount }: (typeof blocks)[number], grip?: Grip) => (
+                <MachineBlock key={machine.name ?? ""} machine={machine} host={host} hostChip={multi} shownSpace={shown.profile === host.profile.id || !shown.profile ? shown.space : undefined} remoteCount={remoteCount} onDragging={setDragging} scroll={scroll} grip={grip} />
+              );
+              const remote = mine.filter((b) => b.machine.name !== null);
+              return (
+                <View key={host.profile.id}>
+                  {mine.filter((b) => b.machine.name === null).map((b) => block(b))}
+                  {remote.length > 0 && (
+                    <ReorderList
+                      ids={remote.map((b) => b.machine.name!)}
+                      background={t.colors.chrome}
+                      onMove={(name, to) => placeMachine(host.profile.id, host.world, name, to)}
+                      onDragging={setDragging}
+                      scroll={scroll}
+                      renderRow={(_, i, grip) => (remote[i] ? block(remote[i], grip) : null)}
+                    />
+                  )}
+                </View>
+              );
+            })}
             {anyConnected && blocks.length === 0 && <Text style={s.empty}>No machines yet. Add one in Settings.</Text>}
           </Animated.View>
 
@@ -383,7 +396,7 @@ function useLoad(session: HerdrSession, machine: Machine): MachineLoad | null {
   return machine.connected ? load : null;
 }
 
-function MachineBlock({ machine: m, host, hostChip, shownSpace, remoteCount, reordering, onReorder, onDragging, scroll }: { machine: Machine; host: HostView; hostChip: boolean; /** the space the right side shows (wide window) */ shownSpace?: string; remoteCount: number; reordering: boolean; onReorder: () => void; onDragging: (on: boolean) => void; scroll: ReorderScroll }) {
+function MachineBlock({ machine: m, host, hostChip, shownSpace, remoteCount, onDragging, scroll, grip }: { machine: Machine; host: HostView; hostChip: boolean; /** the space the right side shows (wide window) */ shownSpace?: string; remoteCount: number; onDragging: (on: boolean) => void; scroll: ReorderScroll; /** the header is held to drag the whole block among the machines */ grip?: Grip }) {
   const s = useStyles();
   const t = useTheme();
   const nav = useNav();
@@ -456,51 +469,52 @@ function MachineBlock({ machine: m, host, hostChip, shownSpace, remoteCount, reo
       ],
     });
 
+  // with a grip, a hold is the grip's: let go = this menu, move = drag the block
+  const header = (
+    <Tap style={s.machine} scale={0.99} onPress={menu} onLongPress={grip ? undefined : menu} haptic={false}>
+      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: m.connected ? t.colors.ansi2 : t.colors.idle }} />
+      <Text style={s.machineName} numberOfLines={1}>{label}</Text>
+      {hostChip && <Text style={s.hostTag} numberOfLines={1}>{host.profile.name}</Text>}
+      {!m.connected && <Text style={s.load}>offline</Text>}
+      {load && (
+        <Text style={s.load} numberOfLines={1}>
+          <Text style={{ color: hot(load.cpu) }}>cpu {load.cpu}%</Text>{"  "}
+          <Text style={{ color: hot(load.mem) }}>mem {load.mem}%</Text>{"  "}
+          <Text style={{ color: hot(load.disk) }}>disk {load.disk}%</Text>
+        </Text>
+      )}
+      <View style={{ flex: 1 }} />
+      {m.connected && <IconButton icon={Plus} size={19} label={`New on ${label}`} onPress={add} style={{ width: 34, height: 34 }} />}
+    </Tap>
+  );
+
   return (
     <View style={!m.connected && { opacity: 0.6 }}>
-      <Tap style={s.machine} scale={0.99} onPress={menu} onLongPress={menu} haptic={false}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: m.connected ? t.colors.ansi2 : t.colors.idle }} />
-        <Text style={s.machineName} numberOfLines={1}>{label}</Text>
-        {hostChip && <Text style={s.hostTag} numberOfLines={1}>{host.profile.name}</Text>}
-        {!m.connected && <Text style={s.load}>offline</Text>}
-        {load && (
-          <Text style={s.load} numberOfLines={1}>
-            <Text style={{ color: hot(load.cpu) }}>cpu {load.cpu}%</Text>{"  "}
-            <Text style={{ color: hot(load.mem) }}>mem {load.mem}%</Text>{"  "}
-            <Text style={{ color: hot(load.disk) }}>disk {load.disk}%</Text>
-          </Text>
-        )}
-        <View style={{ flex: 1 }} />
-        {m.connected && <IconButton icon={Plus} size={19} label={`New on ${label}`} onPress={add} style={{ width: 34, height: 34 }} />}
-      </Tap>
+      {grip ? grip(header, menu) : header}
       <View style={s.card}>
         {spaces.length === 0 && <Text style={s.emptySpaces}>{m.connected ? "No spaces here yet." : "Its spaces come back when it is online."}</Text>}
-        {reordering && spaces.length > 1 ? (
-          <ReorderList
-            ids={spaces.map((x) => x.id)}
-            rowHeight={SPACE_ROW}
-            onMove={move}
-            onDragging={onDragging}
-            scroll={scroll}
-            renderRow={(id, i) => {
-              const sp = spaces[i];
-              return sp ? <SpaceRow space={sp} index={i} count={spaces.length} session={session} profileId={profileId} onReorder={onReorder} editing /> : null;
-            }}
-          />
-        ) : (
-          spaces.map((sp, i) => (
-            <Animated.View key={sp.id} layout={LinearTransition.duration(220)}>
-              {i > 0 && <View style={[s.sep, { marginLeft: 54 }]} />}
-              <SpaceRow space={sp} index={i} count={spaces.length} session={session} profileId={profileId} picked={shownSpace === sp.id} onReorder={onReorder} />
-            </Animated.View>
-          ))
-        )}
+        {/* hold a space and drag it to move it among this machine's spaces */}
+        <ReorderList
+          ids={spaces.map((x) => x.id)}
+          onMove={move}
+          onDragging={onDragging}
+          scroll={scroll}
+          renderRow={(_, i, rowGrip) => {
+            const sp = spaces[i];
+            return sp ? (
+              <>
+                {i > 0 && <View style={[s.sep, { marginLeft: 54 }]} />}
+                <SpaceRow space={sp} index={i} count={spaces.length} session={session} profileId={profileId} picked={shownSpace === sp.id} grip={rowGrip} />
+              </>
+            ) : null;
+          }}
+        />
       </View>
     </View>
   );
 }
 
-function SpaceRow({ space: sp, index, count, session, profileId, picked, onReorder, editing }: { space: Space; index: number; count: number; session: HerdrSession; profileId: string; picked?: boolean; onReorder: () => void; /** reorder mode: no chevron, no menu, the drag handle sits on the right */ editing?: boolean }) {
+function SpaceRow({ space: sp, index, count, session, profileId, picked, grip }: { space: Space; index: number; count: number; session: HerdrSession; profileId: string; picked?: boolean; /** a hold is the grip's: let go = the menu, move = drag the row */ grip?: Grip }) {
   const s = useStyles();
   const t = useTheme();
   const tail = gitTail(sp.name, sp.git);
@@ -521,13 +535,12 @@ function SpaceRow({ space: sp, index, count, session, profileId, picked, onReord
         },
         { label: "New agent here", icon: Bot, onPress: () => nav.newAgent(profileId, { machine: sp.machine, space: sp.id }) },
         { label: "New tab", icon: Plus, onPress: () => attempt("New tab", () => session.do({ command: "tab.new", args: { space: sp.id } })) },
-        ...(count > 1 ? [{ label: "Reorder spaces", icon: GripVertical, hint: "drag", onPress: onReorder }] : []),
         { label: "Move up", icon: ArrowUp, disabled: index === 0, onPress: () => attempt("Move", () => session.do({ command: "space.move", args: { id: sp.id, to: index - 1 } })) },
         { label: "Move down", icon: ArrowDown, disabled: index === count - 1, onPress: () => attempt("Move", () => session.do({ command: "space.move", args: { id: sp.id, to: index + 1 } })) },
       ],
     });
-  return (
-    <Tap style={[s.space, editing && { paddingRight: 0 }, picked && s.picked]} scale={0.985} onPress={editing ? undefined : openIt} onLongPress={editing ? undefined : menu} haptic={!editing}>
+  const row = (
+    <Tap style={[s.space, picked && s.picked]} scale={0.985} onPress={openIt} onLongPress={grip ? undefined : menu}>
       <SpaceAvatar name={sp.name} color={sp.color} size={30} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={s.spaceName} numberOfLines={1}>{sp.name}</Text>
@@ -544,8 +557,9 @@ function SpaceRow({ space: sp, index, count, session, profileId, picked, onReord
         ))}
       </View>
       <Text style={s.tabsCount}>{sp.tabs.length} {sp.tabs.length === 1 ? "tab" : "tabs"}</Text>
-      {!editing && <ChevronRight size={17} color={t.colors.dim} />}
+      <ChevronRight size={17} color={t.colors.dim} />
     </Tap>
   );
+  return grip ? grip(row, menu) : row;
 }
 
