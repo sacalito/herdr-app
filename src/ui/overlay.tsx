@@ -8,6 +8,7 @@ import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, SlideInDown, SlideO
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as haptics from "./haptics";
 import { Button, Tap } from "./kit";
+import { isDesktop } from "./platform";
 import { alpha, font, radius, themed, useTheme } from "./theme";
 
 export type SheetAction = { label: string; icon?: LucideIcon; danger?: boolean; disabled?: boolean; hint?: string; onPress: () => void };
@@ -101,6 +102,8 @@ const useStyles = themed((t) => ({
   message: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13.5, lineHeight: 19, paddingHorizontal: 10, paddingTop: 4 },
   action: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 12, borderRadius: radius.md },
   actionText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 16, flex: 1 },
+  menu: { width: "100%", maxWidth: 320, backgroundColor: t.colors.popover, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, padding: 6, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 20, shadowOffset: { width: 0, height: 8 } },
+  menuAction: { minHeight: 34, gap: 10, paddingHorizontal: 10, borderRadius: 7 },
   actionHint: { color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
   dialogWrap: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   dialog: { width: "100%", maxWidth: 380, backgroundColor: t.colors.popover, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, padding: 18 },
@@ -130,9 +133,10 @@ export function OverlayHost() {
               <Pressable style={{ flex: 1 }} onPress={() => dismiss(spec)} accessibilityLabel="Close" />
             </Animated.View>
             {spec.kind === "sheet" ? (
-              <View style={s.sheetWrap} pointerEvents="box-none">
-                <Animated.View entering={SlideInDown.springify().damping(22).stiffness(240).mass(0.8)} exiting={SlideOutDown.duration(160)} style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 12) + 4 }]}>
-                  <View style={s.grab} />
+              <View style={isDesktop ? s.dialogWrap : s.sheetWrap} pointerEvents="box-none">
+                {/* desktop layout (Mac): a menu in the middle of the window, not a sheet from the bottom edge */}
+                <Animated.View entering={isDesktop ? FadeInDown.duration(160) : SlideInDown.springify().damping(22).stiffness(240).mass(0.8)} exiting={isDesktop ? FadeOut.duration(120) : SlideOutDown.duration(160)} style={isDesktop ? s.menu : [s.sheet, { paddingBottom: Math.max(insets.bottom, 12) + 4 }]}>
+                  {!isDesktop && <View style={s.grab} />}
                   {!!spec.title && <Text style={s.title} numberOfLines={2}>{spec.title}</Text>}
                   {!!spec.message && <Text style={s.message}>{spec.message}</Text>}
                   <View style={{ height: spec.title || spec.message ? 10 : 0 }} />
@@ -142,13 +146,13 @@ export function OverlayHost() {
                     return (
                       <Tap
                         key={a.label}
-                        style={s.action}
+                        style={[s.action, isDesktop && s.menuAction]}
                         disabled={a.disabled}
                         scale={0.98}
                         onPress={() => closeThen(a.onPress)}
                       >
-                        {Icon && <Icon size={20} color={a.danger ? t.colors.blocked : t.colors.muted} strokeWidth={2} />}
-                        <Text style={[s.actionText, { color }]} numberOfLines={1}>{a.label}</Text>
+                        {Icon && <Icon size={isDesktop ? 16 : 20} color={a.danger ? t.colors.blocked : t.colors.muted} strokeWidth={2} />}
+                        <Text style={[s.actionText, isDesktop && { fontSize: 13.5 }, { color }]} numberOfLines={1}>{a.label}</Text>
                         {!!a.hint && <Text style={s.actionHint}>{a.hint}</Text>}
                       </Tap>
                     );

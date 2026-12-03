@@ -1,18 +1,24 @@
 // One pane: an agent (or any terminal). Chat | Terminal, switched with the control under the header.
+// Desktop layout (Mac): the tabs are on top already, so the header is one dense row (title, the tab's other
+// panes, Chat | Terminal, the menu) with no back button.
 import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Ellipsis, FolderOpen, History, Search, TextSearch, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, StyleSheet, Text, View } from "react-native";
-import { ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
+import { ProgramIcon, ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
 import { ChatView } from "../ui/chat/ChatView";
 import { openResume } from "../ui/chat/commands";
 import { useChatKey } from "../ui/chat/context";
+import { Click, IconClick } from "../ui/desktop/click";
+import { leaves } from "../ui/desktop/state";
 import { setSearching } from "../ui/chat/store";
 import { useTerminalInserts } from "../ui/drafts";
 import { Button, Center, Header, IconButton, Screen, Segmented } from "../ui/kit";
 import { setLooking } from "../ui/looking";
+import { useNav } from "../ui/nav";
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
-import { useSession, useWorld } from "../ui/session-context";
+import { isDesktop } from "../ui/platform";
+import { useSession, useSessionControl, useWorld } from "../ui/session-context";
 import { TerminalSlot } from "../ui/terminal-slot";
 import { font, themed, useTheme } from "../ui/theme";
 
@@ -36,12 +42,19 @@ const useStyles = themed((t) => ({
   segWrap: { paddingHorizontal: 16, paddingTop: 2, paddingBottom: 10, backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
   gone: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 32 },
   goneText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15.5, textAlign: "center" },
+  deskBar: { height: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
+  deskTitle: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 13.5, flexShrink: 1 },
+  deskSub: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12, flexShrink: 2 },
+  paneChip: { height: 26, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, borderRadius: 6, maxWidth: 130 },
+  paneChipText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12, flexShrink: 1 },
 }));
 
 export default function PaneScreen() {
   const s = useStyles();
   const t = useTheme();
   const session = useSession();
+  const { profile } = useSessionControl();
+  const nav = useNav();
   const world = useWorld();
   const params = useLocalSearchParams<{ address: string; view?: ViewKind }>();
   const address = params.address ?? "";
@@ -127,30 +140,33 @@ export default function PaneScreen() {
     });
 
   const status = agent?.status ?? pane?.status;
+  const siblings = isDesktop && tab ? leaves(tab.root) : [];
   const where = [space?.name, tab && tab.name !== program?.key ? tab.name : "", agent?.machine].filter(Boolean).join(" · ");
 
   return (
     <Screen tone="background">
-      <Header
-        border={false}
-        middle={
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <ProgramTile program={program} size={34} />
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={s.title} numberOfLines={1}>{agent?.detail ?? pane?.title ?? "Pane"}</Text>
-              <View style={s.subRow}>
-                {status && <StatusDot status={status} size={7} />}
-                {status && <Text style={[s.sub, { color: status === "idle" ? t.colors.dim : statusColor(t, status) }]}>{STATUS_LABEL[status]}</Text>}
-                <Text style={s.subDim} numberOfLines={1}>{status && where ? "· " : ""}{where || pane?.cwd}</Text>
-              </View>
-            </View>
-          </View>
-        }
-        right={<IconButton icon={Ellipsis} label="More" onPress={menu} />}
-      />
-      <View style={s.segWrap}>
-        <Center style={{ maxWidth: 420 }}>
+      {isDesktop ? (
+        <View style={s.deskBar}>
+          <ProgramIcon program={program} size={16} />
+          <Text style={s.deskTitle} numberOfLines={1}>{agent?.detail ?? pane?.title ?? "Pane"}</Text>
+          {status && <StatusDot status={status} size={7} />}
+          {status && <Text style={[s.sub, { flexShrink: 0, color: status === "idle" ? t.colors.dim : statusColor(t, status) }]} numberOfLines={1}>{STATUS_LABEL[status]}</Text>}
+          {siblings.length < 2 && <Text style={s.deskSub} numberOfLines={1}>{where || pane?.cwd}</Text>}
+          <View style={{ flex: 1 }} />
+          {/* a split tab: its other panes, one click away */}
+          {siblings.length > 1 &&
+            siblings.map((id) => {
+              const p = world.panes.find((x) => x.id === id);
+              const on = id === address;
+              return (
+                <Click key={id} style={[s.paneChip, on && { backgroundColor: t.colors.selected }]} onPress={() => !on && profile && nav.pane(profile.id, id)} accessibilityRole="button" accessibilityLabel={p?.title ?? id}>
+                  <ProgramIcon program={p?.program} size={13} />
+                  <Text style={[s.paneChipText, on && { color: t.colors.foreground }]} numberOfLines={1}>{p?.title ?? id}</Text>
+                </Click>
+              );
+            })}
           <Segmented<ViewKind>
+            style={{ width: 210 }}
             value={view}
             onChange={setView}
             options={[
@@ -158,8 +174,41 @@ export default function PaneScreen() {
               { value: "terminal", label: "Terminal", icon: SquareTerminal },
             ]}
           />
-        </Center>
-      </View>
+          <IconClick icon={Ellipsis} label="More" size={17} box={30} onPress={menu} />
+        </View>
+      ) : (
+        <>
+          <Header
+            border={false}
+            middle={
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <ProgramTile program={program} size={34} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={s.title} numberOfLines={1}>{agent?.detail ?? pane?.title ?? "Pane"}</Text>
+                  <View style={s.subRow}>
+                    {status && <StatusDot status={status} size={7} />}
+                    {status && <Text style={[s.sub, { color: status === "idle" ? t.colors.dim : statusColor(t, status) }]}>{STATUS_LABEL[status]}</Text>}
+                    <Text style={s.subDim} numberOfLines={1}>{status && where ? "· " : ""}{where || pane?.cwd}</Text>
+                  </View>
+                </View>
+              </View>
+            }
+            right={<IconButton icon={Ellipsis} label="More" onPress={menu} />}
+          />
+          <View style={s.segWrap}>
+            <Center style={{ maxWidth: 420 }}>
+              <Segmented<ViewKind>
+                value={view}
+                onChange={setView}
+                options={[
+                  { value: "chat", label: "Chat", icon: MessagesSquare },
+                  { value: "terminal", label: "Terminal", icon: SquareTerminal },
+                ]}
+              />
+            </Center>
+          </View>
+        </>
+      )}
 
       {!pane && !agent && world.connected ? (
         <View style={s.gone}>

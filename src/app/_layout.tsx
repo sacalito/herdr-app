@@ -1,5 +1,7 @@
 // Root: fonts, theme, providers, the lock in front, and the stack every screen is pushed on.
 // On a wide window (iPad, a wide Stage Manager window) Home is a sidebar on the left of that stack.
+// On a Mac it is the desktop layout whatever the window's size (src/ui/desktop): a denser sidebar with
+// Settings at its bottom left, the space's tabs across the top, Settings as a pop-up.
 import { Geist_400Regular } from "@expo-google-fonts/geist/400Regular";
 import { Geist_500Medium } from "@expo-google-fonts/geist/500Medium";
 import { Geist_600SemiBold } from "@expo-google-fonts/geist/600SemiBold";
@@ -16,13 +18,17 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, StyleSheet, View, useWindowDimensions } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext, SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAgentAlerts } from "../ui/alerts";
 import { installCrashLog } from "../ui/crash-log";
 import { sendLastCrash } from "../ui/crash-report";
+import { SettingsDialog } from "../ui/desktop/SettingsDialog";
+import { DesktopSidebar } from "../ui/desktop/Sidebar";
+import { DesktopTabs } from "../ui/desktop/Tabs";
 import { HomeBody } from "../ui/home";
 import { LockGate } from "../ui/lock";
 import { OverlayHost } from "../ui/overlay";
+import { isDesktop } from "../ui/platform";
 import { loadPrefs } from "../ui/prefs";
 import { sidebarWidth, useWide } from "../ui/nav";
 import { loadProfiles } from "../ui/profiles";
@@ -84,6 +90,8 @@ export default function RootLayout() {
                 {/* the live terminals, drawn over the pane screen's slot; under the lock */}
                 <TerminalPool />
                 <WidgetSync />
+                {/* over the terminals too */}
+                {isDesktop && <SettingsDialog />}
               </LockGate>
               <OverlayHost />
             </SessionProvider>
@@ -99,6 +107,7 @@ export default function RootLayout() {
  * One column on a phone. Two on a wide window: Home on the left as a sidebar, the stack (the pane, space or
  * settings picked there) on the right. The stack is the same one either way, so resizing the window (Stage
  * Manager, Split View) keeps what is open; the terminal pool measures its slot in window coordinates.
+ * Desktop (Mac): the desktop sidebar instead of Home, and the tab strip over the stack.
  */
 function Columns({ children }: { children: ReactNode }) {
   const t = useTheme();
@@ -107,6 +116,24 @@ function Columns({ children }: { children: ReactNode }) {
   const { session } = useSessionControl();
   const path = usePathname();
   const side = wide && !!session && path !== "/welcome";
+  const insets = useSafeAreaInsets();
+  // the tab strip takes the top inset: the screens under it must not add it again
+  const under = useMemo(() => ({ ...insets, top: 0 }), [insets]);
+  if (isDesktop && side) {
+    return (
+      <View style={{ flex: 1, flexDirection: "row", backgroundColor: t.colors.chrome }}>
+        <View style={{ width: sidebarWidth(width), borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border }}>
+          <DesktopSidebar />
+        </View>
+        <View style={{ flex: 1 }}>
+          <DesktopTabs />
+          <SafeAreaInsetsContext.Provider value={under}>
+            <View style={{ flex: 1 }}>{children}</View>
+          </SafeAreaInsetsContext.Provider>
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={{ flex: 1, flexDirection: "row", backgroundColor: t.colors.chrome }}>
       {side && (

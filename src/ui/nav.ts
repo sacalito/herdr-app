@@ -5,19 +5,21 @@
 import { router, useGlobalSearchParams, usePathname, type Href } from "expo-router";
 import { useMemo } from "react";
 import { useWindowDimensions } from "react-native";
+import { isDesktop } from "./platform";
 import { useSessionControl } from "./session-context";
 
 /** Two columns from this window width up (and tall enough: a phone on its side stays one column). */
 export const WIDE_MIN_WIDTH = 900;
 const WIDE_MIN_HEIGHT = 520;
 
+/** A Mac is always two columns, however small its window (the desktop layout, src/ui/desktop). */
 export function useWide(): boolean {
   const { width, height } = useWindowDimensions();
-  return width >= WIDE_MIN_WIDTH && height >= WIDE_MIN_HEIGHT;
+  return isDesktop || (width >= WIDE_MIN_WIDTH && height >= WIDE_MIN_HEIGHT);
 }
 
-/** The sidebar's width for a window this wide. */
-export const sidebarWidth = (width: number) => (width >= 1280 ? 400 : width >= 1080 ? 372 : 340);
+/** The sidebar's width for a window this wide (desktop: the Herdr desktop app's narrow one). */
+export const sidebarWidth = (width: number) => (isDesktop ? (width >= 1100 ? 288 : width >= 700 ? 268 : 232) : width >= 1280 ? 400 : width >= 1080 ? 372 : 340);
 
 export type NewAgentAt = { machine?: string | null; space?: string };
 

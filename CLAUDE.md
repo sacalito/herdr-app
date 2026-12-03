@@ -7,6 +7,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Apple Silicon Macs** run the iOS build as an iPad app ("iPhone and iPad Apps on Apple Silicon Macs" is on in App
   Store Connect; no Mac target, same TestFlight / OTA / push). Mac-only behaviour goes through `isMac`
   (`src/ui/platform.ts`, from `expo-device`): JS only, ships by OTA.
+- **Mac = desktop layout** (`isDesktop`, `src/ui/desktop/`, 2026-12-03), whatever the window's size, laid out like the
+  Herdr desktop app: `Sidebar.tsx` (host, spaces by machine, agents, Settings bottom left), `Tabs.tsx` (the space's
+  tabs across the top; a space opens on its last tab), `SettingsDialog.tsx` (Settings as a pop-up; its content is
+  `src/ui/settings-body.tsx`, shared with the phone's page), menus in the middle of the window. iPhone, iPad and
+  Android never take these paths. Look at it without a Mac: `EXPO_PUBLIC_DESKTOP=1 npx expo start --web`.
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
