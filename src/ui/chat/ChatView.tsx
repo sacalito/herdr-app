@@ -29,11 +29,11 @@ import { dropOut, reconcile, resumeOutbox, retryOut, setSearching, useOutbox, us
 import { TodoStrip } from "./TodoStrip";
 
 /** desktop layout (Mac): the chat column is wider than a phone's reading width */
-const DESKTOP_CHAT_WIDTH = 940;
 
 const useStyles = themed((t) => ({
   list: { paddingHorizontal: t.d(16, 20), paddingTop: 10, paddingBottom: t.d(18, 12) },
-  item: { width: "100%", maxWidth: isDesktop ? DESKTOP_CHAT_WIDTH : MAX_WIDTH, alignSelf: "center" },
+  // desktop (Mac): the chat fills the pane, side to side
+  item: { width: "100%", maxWidth: isDesktop ? undefined : MAX_WIDTH, alignSelf: "center" },
   dock: { paddingHorizontal: t.d(10, 20), paddingTop: t.d(6, 4), gap: 8 },
   working: { alignSelf: "flex-start", maxWidth: "100%", gap: t.d(4, 2), paddingHorizontal: 2, paddingVertical: t.d(8, 3), marginBottom: t.d(4, 2) },
   workingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -263,9 +263,10 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
   // "translate" mode slides the whole view up over the header.)
   const keyboard = useReanimatedKeyboardAnimation();
   const restInset = Math.max(insets.bottom, 10);
-  const lift = useAnimatedStyle(() => ({ paddingBottom: Math.max(0, -keyboard.height.value) }));
+  // desktop (Mac): no on-screen keyboard, but UIKit may still report one (a strip at the bottom): ignored
+  const lift = useAnimatedStyle(() => ({ paddingBottom: isDesktop ? 0 : Math.max(0, -keyboard.height.value) }));
   // with the keyboard up there is no home indicator to clear: the box sits 8 px above the keys
-  const dockInset = useAnimatedStyle(() => ({ paddingBottom: interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
+  const dockInset = useAnimatedStyle(() => ({ paddingBottom: isDesktop ? restInset : interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
 
   const ctx = useMemo<ChatCtx>(() => ({ session, feed, address, key, machine: machineOf(address), folder }), [session, feed, address, key, folder]);
   const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} />, [now]);

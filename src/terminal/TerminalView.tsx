@@ -267,7 +267,8 @@ export function TerminalView({
   /** the most history this view loads: the last step that fits its scrollback */
   const lastStep = Math.max(0, HISTORY_STEPS.findLastIndex((n) => n <= scrollback));
 
-  const overlap = useKeyboardOverlap(box, active);
+  // no key bar = a hardware keyboard only (Mac): a keyboard frame reported there is not on screen
+  const overlap = useKeyboardOverlap(box, active && keyBar);
 
   const send = useCallback((m: ToPage) => {
     web.current?.injectJavaScript(`window.__sacherd&&window.__sacherd.recv(${JSON.stringify(m)});true;`);
