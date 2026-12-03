@@ -29,6 +29,7 @@ const useStyles = themed((t) => ({
   key: { width: 24, height: 24, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   keyText: { fontFamily: font.monoMedium, fontSize: 12.5 },
   optionText: { flex: 1, fontFamily: font.semibold, fontSize: 15, lineHeight: 20 },
+  optionNote: { fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   note: { color: t.colors.muted, fontFamily: font.regular, fontSize: 13.5, lineHeight: 19 },
   codeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   codeInput: { flex: 1, height: 46, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.chrome, paddingHorizontal: 12, color: t.colors.foreground, fontFamily: font.mono, fontSize: 14 },
@@ -201,7 +202,10 @@ export function PromptCard({ prompt, feed, session, address }: { prompt: ChatPro
                     <Text style={[s.keyText, { color: primary ? t.colors.solid_foreground : t.colors.dim }]}>{o.keys.length === 1 && o.keys[0]!.length === 1 ? o.keys[0] : i + 1}</Text>
                   </View>
                 )}
-                <Text style={[s.optionText, { color: fg }]}>{o.label}</Text>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[s.optionText, { color: fg }]}>{o.label}</Text>
+                  {!!o.description && <Text style={[s.optionNote, { color: primary ? alpha(t.colors.solid_foreground, 0.7) : t.colors.muted }]}>{o.description}</Text>}
+                </View>
               </Tap>
             );
           })}

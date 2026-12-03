@@ -22,6 +22,30 @@ function cleanLine(l: string): string {
   return l.replace(/\s+$/, "").replace(BORDER, "").trim();
 }
 
+/** a quote bar Claude Code draws left of a question */
+const QUOTE_BAR = /^[▎▍▌▏┃│|]\s*/;
+const indentOf = (l: string) => /^[\s│┃║|▎▍▌▏]*/.exec(l)![0].length;
+
+const rowEnd = (l: string) => l.replace(/[\s│┃║]+$/, "").length;
+
+/**
+ * The question ending at line `at`, with the rows it wrapped from joined back (the AskUserQuestion text wraps
+ * over several rows): a row straight above, same indent, that was full (its next word would not fit on it).
+ */
+function wrappedParagraph(lines: string[], raw: string[], at: number): string {
+  const parts = [lines[at]!.replace(QUOTE_BAR, "")];
+  const indent = indentOf(raw[at] ?? "");
+  const width = Math.max(...raw.map(rowEnd));
+  for (let i = at - 1; i >= Math.max(0, at - 8); i--) {
+    const l = lines[i]!;
+    if (!l || RULE.test(l) || OPTION.test(l) || /[?:]\s*$/.test(l) || indentOf(raw[i] ?? "") !== indent) break;
+    const next = parts[0]!.split(/\s/)[0] ?? "";
+    if (rowEnd(raw[i] ?? "") + 1 + next.length <= width) break;
+    parts.unshift(l.replace(QUOTE_BAR, ""));
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /** Drops hints like "(esc)" / "(y)" and checkbox marks from an option label. */
 function cleanLabel(l: string): string {
   // a table row (the /model picker: "Opus 5.5 ✔        For complex work…"): its first column
@@ -61,11 +85,12 @@ export function parsePrompt(screen: string, statusMsg?: string): ChatPrompt | nu
 
   let question = "";
   const first = menu[0]!.line;
+  const raw = screen.split("\n");
   for (let i = first - 1; i >= Math.max(0, first - 12); i--) {
     const l = lines[i]!;
     if (!l || RULE.test(l)) continue;
     if (/\?\s*$/.test(l)) {
-      question = l;
+      question = wrappedParagraph(lines, raw, i);
       break;
     }
   }
@@ -259,7 +284,14 @@ export function enrichPrompt(p: ChatPrompt, pending: ToolBlockT | null): ChatPro
   if (pending) out.tool = pending;
   const tell = out.options.find((o) => TELL_INSTEAD.test(o.label));
   if (tell) out.tellInsteadKeys = tell.keys;
-  const q = pending?.name === "AskUserQuestion" ? (pending.input as { questions?: { multiSelect?: boolean }[] } | null)?.questions?.[0] : undefined;
+  const q = pending?.name === "AskUserQuestion" ? askedQuestion(p, pending) : undefined;
+  if (q?.question) out.question = q.question.trim();
+  if (q?.options?.length) {
+    out.options = out.options.map((o) => {
+      const d = q.options!.find((x) => x.label?.trim() === o.label.replace(/\s*\(Recommended\)$/i, "").trim() || x.label?.trim() === o.label)?.description?.trim();
+      return d ? { ...o, description: d } : o;
+    });
+  }
   if (q?.multiSelect) {
     out.multiSelect = true;
     const submit = out.options.findIndex((o) => /^submit\b/i.test(o.label));
@@ -269,6 +301,22 @@ export function enrichPrompt(p: ChatPrompt, pending: ToolBlockT | null): ChatPro
     } else out.submitKeys = ["enter"];
   }
   return out;
+}
+
+type AskQ = { question?: string; header?: string; multiSelect?: boolean; options?: { label?: string; description?: string }[] };
+
+/**
+ * The AskUserQuestion question on screen now (a call can hold several, one tab each): the one whose text ends
+ * with the screen's question, else whose option labels match the menu, else the only one.
+ */
+function askedQuestion(p: ChatPrompt, pending: ToolBlockT): AskQ | undefined {
+  const qs = ((pending.input as { questions?: AskQ[] } | null)?.questions ?? []).filter(Boolean);
+  if (qs.length <= 1) return qs[0];
+  const screen = squash(p.question);
+  const byText = !screen ? undefined : qs.find((q) => q.question && squash(q.question).endsWith(screen));
+  if (byText) return byText;
+  const labels = new Set(p.options.map((o) => o.label.replace(/\s*\(Recommended\)$/i, "").trim()));
+  return qs.find((q) => q.options?.length && q.options.every((o) => labels.has((o.label ?? "").trim())));
 }
 
 /**

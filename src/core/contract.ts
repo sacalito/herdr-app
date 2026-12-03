@@ -139,7 +139,7 @@ export type ChatActivity = {
 export type ChatPrompt = {
   question: string;
   /** each option = the keys that pick it (terminal.keys names: "1", "enter", "esc", "down") */
-  options: { label: string; keys: string[] }[];
+  options: { label: string; keys: string[]; /** AskUserQuestion's option description, from the transcript */ description?: string }[];
   /** the pending tool call this prompt approves (Bash command, Edit diff, ExitPlanMode plan), from the transcript */
   tool?: Extract<ChatBlock, { kind: "tool" }>;
   /** AskUserQuestion with several answers allowed: options toggle with their keys, confirm with `submitKeys` */

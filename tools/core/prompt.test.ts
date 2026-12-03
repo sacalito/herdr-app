@@ -215,6 +215,49 @@ describe("enrichPrompt / keysOnScreen (items 3, 19, 24)", () => {
   });
 });
 
+describe("AskUserQuestion with a wrapped question (seen 2026-12-02)", () => {
+  const screen = `
+ +17869813611 None {'MMS': True, 'SMS': True, 'voice': True}
+────────────────────────────────────────────────────────────
+ ☐ Area code
+
+ ▎ The new MB office is in Fort Lauderdale (1 E Broward Blvd), not
+ ▎ Miami. Twilio has no 954 or 305 numbers left. Which area code
+ ▎ should I buy (about $1.15/month)?
+
+ ❯ 1. 754 Fort Lauderdale (Recommended)
+      Matches the office address. Example: +1 754 256 6671.
+   2. 786 Miami
+      Miami overlay. Example: +1 786 869 5799.
+   3. Type something.
+────────────────────────────────────────────────────────────
+   4. Chat about this
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel
+`;
+  const full = "The new MB office is in Fort Lauderdale (1 E Broward Blvd), not Miami. Twilio has no 954 or 305 numbers left. Which area code should I buy (about $1.15/month)?";
+  test("the whole question, not its last row", () => {
+    const p = parsePrompt(screen)!;
+    expect(p.question).toBe(full);
+    expect(p.options.map((o) => o.label)).toEqual(["754 Fort Lauderdale (Recommended)", "786 Miami", "Type something.", "Chat about this", "Cancel"]);
+  });
+  test("question text and option descriptions from the transcript", () => {
+    const tool = {
+      kind: "tool" as const, id: "q2", name: "AskUserQuestion", summary: "",
+      input: { questions: [
+        { header: "Other", question: "Something else?", options: [{ label: "X", description: "x" }] },
+        { header: "Area code", question: full, options: [{ label: "754 Fort Lauderdale (Recommended)", description: "Matches the office." }, { label: "786 Miami", description: "Miami overlay." }] },
+      ] },
+    };
+    const p = enrichPrompt(parsePrompt(screen)!, tool);
+    expect(p.question).toBe(full);
+    expect(p.options.map((o) => o.description)).toEqual(["Matches the office.", "Miami overlay.", undefined, undefined, undefined]);
+  });
+  test("a one-row question keeps the command above it out", () => {
+    expect(parsePrompt(boxed)!.question).toBe("Do you want to proceed?");
+  });
+});
+
 describe("first run / sign-in screens (parseSetup)", () => {
   const signIn = `
  Welcome to Claude Code v2.1.334
