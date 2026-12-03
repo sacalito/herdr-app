@@ -18,8 +18,12 @@ export function useWide(): boolean {
   return isDesktop || (width >= WIDE_MIN_WIDTH && height >= WIDE_MIN_HEIGHT);
 }
 
-/** The sidebar's width for a window this wide (desktop: the Herdr desktop app's narrow one). */
+/** The sidebar's width for a window this wide (desktop: the Herdr desktop app's narrow one, and only the default: its edge is dragged). */
 export const sidebarWidth = (width: number) => (isDesktop ? (width >= 1100 ? 288 : width >= 700 ? 268 : 232) : width >= 1280 ? 400 : width >= 1080 ? 372 : 340);
+
+/** Desktop layout: how narrow and how wide the sidebar can be dragged in a window this wide. */
+export const SIDEBAR_MIN = 200;
+export const sidebarMax = (width: number) => Math.max(SIDEBAR_MIN, Math.round(width * 0.45));
 
 export type NewAgentAt = { machine?: string | null; space?: string };
 

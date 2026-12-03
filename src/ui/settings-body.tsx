@@ -11,7 +11,7 @@ import { playSound } from "./alerts";
 import { clearCrash, lastCrash } from "./crash-log";
 import * as haptics from "./haptics";
 import { Card, IconButton, Row, SectionTitle, Separator, Tap } from "./kit";
-import { isMac } from "./platform";
+import { isDesktop, isMac } from "./platform";
 import { PRIVACY_URL, SUPPORT_URL, WEBSITE_URL, openLink } from "./links";
 import { authenticate, canLock } from "./lock";
 import { Logo } from "./logo";
@@ -21,7 +21,7 @@ import { fetchOta, otaLabel, restartIntoOta } from "./ota";
 import { setPrefs, usePrefs } from "./prefs";
 import { pushSummary, sendTestNotification, setPush, usePushStatus } from "./push";
 import { useHosts, useSession, useSessionControl, useSessionState, useWorld } from "./session-context";
-import { GUTTER, THEMES, font, themed, useTheme, type Theme } from "./theme";
+import { GUTTER, TEXT_SCALES, THEMES, font, themed, useTheme, type Theme } from "./theme";
 import { appVersion, checkForUpdate, openUpdate } from "./update";
 
 const useStyles = themed((t) => ({
@@ -35,6 +35,11 @@ const useStyles = themed((t) => ({
   play: { flexDirection: "row", alignItems: "center", gap: 5, height: 32, paddingHorizontal: 11, borderRadius: 9, backgroundColor: t.colors.hover },
   playText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.5 },
   dot: { width: 8, height: 8, borderRadius: 4, marginHorizontal: 5 },
+  sizes: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 12 },
+  sizesLabel: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 15.5 },
+  size: { minWidth: 58, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: t.colors.hover, borderWidth: 1, borderColor: "transparent" },
+  sizeOn: { borderColor: t.colors.accent },
+  sizeText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 13, fontVariant: ["tabular-nums"] },
 }));
 
 /** A theme as a tiny window: chrome bar, a pane, a line of "text", its accent and status colors. */
@@ -216,6 +221,22 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
         <>
           {!only && <SectionTitle>Theme</SectionTitle>}
           {only ? <View style={[s.themes, { flexDirection: "row", flexWrap: "wrap" }]}>{swatches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.themes}>{swatches}</ScrollView>}
+          {/* desktop layout (Mac) only: one factor for the chat, the sidebar and the tabs; the terminal has its own size */}
+          {isDesktop && (
+            <Card style={{ marginTop: 16 }}>
+              <View style={s.sizes}>
+                <Text style={s.sizesLabel}>Text size</Text>
+                {TEXT_SCALES.map((scale) => {
+                  const on = t.scale === scale;
+                  return (
+                    <Tap key={scale} style={[s.size, on && s.sizeOn]} onPress={() => setPrefs({ textScale: scale })} haptic={false} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={`Text size ${Math.round(scale * 100)} percent`}>
+                      <Text style={[s.sizeText, on && { color: t.colors.foreground }]}>{Math.round(scale * 100)}%</Text>
+                    </Tap>
+                  );
+                })}
+              </View>
+            </Card>
+          )}
         </>
       )}
 

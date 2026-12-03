@@ -43,10 +43,10 @@ function atToken(text: string): { dir: string; prefix: string; start: number } |
 type Suggestion = { key: string; name: string; hint?: string; badge?: string; dir?: boolean; fill: string };
 
 const useStyles = themed((t) => ({
-  box: { borderRadius: 26, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, paddingHorizontal: 6, paddingVertical: 6, shadowColor: "#000", shadowOpacity: t.light ? 0.08 : 0.28, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
+  box: { borderRadius: t.d(26, 10), borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, paddingHorizontal: t.d(6, 4), paddingVertical: t.d(6, 3), shadowColor: "#000", shadowOpacity: t.light ? 0.08 : 0.28, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
   row: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
-  input: { flex: 1, minHeight: 40, maxHeight: 148, color: t.colors.foreground, fontFamily: font.regular, fontSize: 16.5, lineHeight: 22, paddingHorizontal: 6, paddingTop: 9, paddingBottom: 9 },
-  round: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
+  input: { flex: 1, minHeight: t.d(40, 30), maxHeight: t.d(148, 190), color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(16.5, 13.5), lineHeight: t.d(22, 19), paddingHorizontal: 6, paddingTop: t.d(9, 5.5), paddingBottom: t.d(9, 5.5) },
+  round: { width: t.d(40, 30), height: t.d(40, 30), borderRadius: t.d(20, 8), alignItems: "center", justifyContent: "center" },
   chips: { gap: 8, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 8 },
   chip: { width: 64, height: 64, borderRadius: 14, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center" },
   chipFile: { width: 148, flexDirection: "row", gap: 8, paddingHorizontal: 10, justifyContent: "flex-start" },
@@ -54,15 +54,15 @@ const useStyles = themed((t) => ({
   chipBusy: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", backgroundColor: alpha(t.colors.chrome, 0.6) },
   chipPct: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 13, fontVariant: ["tabular-nums"] },
   chipX: { position: "absolute", top: 3, right: 3, width: 20, height: 20, borderRadius: 10, backgroundColor: alpha("#000000", 0.6), alignItems: "center", justifyContent: "center" },
-  suggest: { maxHeight: 222, marginBottom: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
-  suggestRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 13, paddingVertical: 7 },
-  suggestName: { color: t.colors.foreground, fontFamily: font.monoMedium, fontSize: 13.5 },
-  suggestHint: { flex: 1, color: t.colors.dim, fontFamily: font.regular, fontSize: 13 },
+  suggest: { maxHeight: t.d(222, 260), marginBottom: 8, borderRadius: t.d(16, 9), borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
+  suggestRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: t.d(44, 28), paddingHorizontal: t.d(13, 10), paddingVertical: t.d(7, 3) },
+  suggestName: { color: t.colors.foreground, fontFamily: font.monoMedium, fontSize: t.d(13.5, 12.5) },
+  suggestHint: { flex: 1, color: t.colors.dim, fontFamily: font.regular, fontSize: t.d(13, 12) },
   suggestBadge: { color: t.colors.dim, fontFamily: font.medium, fontSize: 10.5, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: t.colors.hover, overflow: "hidden" },
   suggestSep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 13 },
   instead: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
   paste: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
-  pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
+  pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: t.d(13.5, 12.5) },
 }));
 
 export function Composer({ session, feed, address, chatKey, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { session: HerdrSession; feed: ChatFeed; address: string; /** this host's agent (key.ts) */ chatKey: ChatKey; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
@@ -335,7 +335,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
         )}
         <View style={s.row}>
           <Tap style={s.round} onPress={more} scale={0.88} accessibilityLabel="Add: attachments, history, snippets">
-            <Plus size={23} color={t.colors.muted} strokeWidth={2.1} />
+            <Plus size={t.d(23, 17)} color={t.colors.muted} strokeWidth={2.1} />
           </Tap>
           <TextInput
             // On phones the box sizes itself: a multiline input grows with its text between the style's minHeight
@@ -344,7 +344,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             // scroll reports its own frame as its content size: each report made the box taller, until the max
             // turned scrolling on, the real (small) size came back, the box shrank, and round again.
             // Only the web preview needs the height worked out (a textarea does not grow by itself).
-            style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
+            style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(t.d(40, 30), Math.min(t.d(148, 190), height)) : t.d(40, 30), outlineStyle: "none" } as object)]}
             onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
             onChangeText={(v) => setDraft(chatKey, v)}
@@ -359,20 +359,20 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           />
           {!hasContent && !working && history.length > 0 && (
             <Tap style={s.round} onPress={() => setPicker("history")} scale={0.88} accessibilityLabel="Prompt history">
-              <History size={19} color={t.colors.dim} />
+              <History size={t.d(19, 15)} color={t.colors.dim} />
             </Tap>
           )}
           {working && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: hasContent ? t.colors.hover : t.colors.solid }, hasContent && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border }]} onPress={stop} scale={0.88} haptic={false} accessibilityLabel="Stop">
-                <Square size={14} color={hasContent ? t.colors.foreground : t.colors.solid_foreground} fill={hasContent ? t.colors.foreground : t.colors.solid_foreground} />
+                <Square size={t.d(14, 11)} color={hasContent ? t.colors.foreground : t.colors.solid_foreground} fill={hasContent ? t.colors.foreground : t.colors.solid_foreground} />
               </Tap>
             </Animated.View>
           )}
           {(!working || hasContent) && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: canSend ? t.colors.accent : t.colors.hover }]} onPress={send} disabled={!canSend} scale={0.88} haptic={false} accessibilityLabel={working ? "Queue message" : "Send"}>
-                {uploading ? <Spinner size={16} color={t.colors.muted} /> : <ArrowUp size={21} color={canSend ? t.colors.accent_foreground : t.colors.dim} strokeWidth={2.6} />}
+                {uploading ? <Spinner size={16} color={t.colors.muted} /> : <ArrowUp size={t.d(21, 16)} color={canSend ? t.colors.accent_foreground : t.colors.dim} strokeWidth={2.6} />}
               </Tap>
             </Animated.View>
           )}

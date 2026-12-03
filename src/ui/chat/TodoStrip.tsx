@@ -10,15 +10,15 @@ import { Tap } from "../kit";
 import { font, themed, useTheme } from "../theme";
 
 const useStyles = themed((t) => ({
-  box: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
-  head: { flexDirection: "row", alignItems: "center", gap: 9, height: 40, paddingHorizontal: 12 },
-  count: { color: t.colors.muted, fontFamily: font.semibold, fontSize: 13, fontVariant: ["tabular-nums"] },
-  now: { flex: 1, color: t.colors.foreground, fontFamily: font.regular, fontSize: 13.5 },
+  box: { borderRadius: t.d(16, 9), borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.popover, overflow: "hidden" },
+  head: { flexDirection: "row", alignItems: "center", gap: 9, height: t.d(40, 30), paddingHorizontal: 12 },
+  count: { color: t.colors.muted, fontFamily: font.semibold, fontSize: t.d(13, 12), fontVariant: ["tabular-nums"] },
+  now: { flex: 1, color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(13.5, 12.5) },
   bar: { height: 2, backgroundColor: t.colors.hover },
   fill: { height: 2, backgroundColor: t.colors.ansi2 },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 13, paddingVertical: 5 },
   box17: { width: 17, height: 17, borderRadius: 5, borderWidth: 1.5, borderColor: t.colors.dim, alignItems: "center", justifyContent: "center", marginTop: 2 },
-  text: { flex: 1, color: t.colors.foreground, fontFamily: font.regular, fontSize: 14, lineHeight: 21 },
+  text: { flex: 1, color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(14, 13), lineHeight: t.d(21, 19) },
 }));
 
 export function TodoStrip({ todos, working }: { todos: TodoItem[]; working: boolean }) {

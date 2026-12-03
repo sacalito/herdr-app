@@ -90,6 +90,11 @@ export type TerminalViewProps = {
   bottomInset?: number;
   /** default true */
   keyBar?: boolean;
+  /**
+   * A mouse wheel / trackpad scrolls the terminal (a Mac). The page itself never scrolls, but WKWebView only
+   * hands wheel events to it while its scroll view is enabled. Default false (touch scrolling is the page's own).
+   */
+  wheel?: boolean;
   /** key bar label font, once the app has loaded one */
   keyFont?: string;
   /** default true */
@@ -196,6 +201,7 @@ export function TerminalView({
   onPasteImage,
   bottomInset = 0,
   keyBar = true,
+  wheel = false,
   keyFont,
   haptics = true,
   style,
@@ -653,7 +659,7 @@ export function TerminalView({
           style={[styles.web, { backgroundColor: c.background }]}
           containerStyle={{ backgroundColor: c.background }}
           javaScriptEnabled
-          scrollEnabled={false}
+          scrollEnabled={wheel}
           bounces={false}
           overScrollMode="never"
           nestedScrollEnabled={false}

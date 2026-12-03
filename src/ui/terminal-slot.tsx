@@ -36,6 +36,7 @@ import { clipboardImage } from "./chat/attach";
 import { useChatKey } from "./chat/context";
 import { takeTerminalInserts, useTerminalInserts } from "./drafts";
 import { attempt, sheet, toast } from "./overlay";
+import { isDesktop } from "./platform";
 import { setPrefs, usePrefs } from "./prefs";
 import { useSession, useSessionControl, useWorld } from "./session-context";
 import { getJson, setJson } from "./storage";
@@ -52,6 +53,11 @@ export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly 
 const MACROS_KEY = "sacherd.terminal.macros";
 /** per host: t7 on one host is not t7 on another */
 const viewOnlyKey = (profile: string) => `sacherd.terminal.viewonly.${profile}`;
+
+// Desktop layout (Mac): there is no key bar (a Mac has its keys), so what its "more" key opened is opened
+// from the pane's own menu instead.
+const terminalMenus = new Map<string, () => void>();
+export const openTerminalMenu = (address: string) => terminalMenus.get(address)?.();
 
 /** A screen transition with no end event (no animation, an older navigator) counts as over after this. */
 const SETTLE_MS = 650;
@@ -183,10 +189,25 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
           hint: viewOnly ? "This phone sizes the terminal again" : "Never resize the terminal for the other viewers",
           onPress: () => setViewOnly(address, !viewOnly),
         },
-        { label: "Key bar macros", icon: KeyboardIcon, onPress: openMacroEditor },
+        ...(isDesktop ? [] : [{ label: "Key bar macros", icon: KeyboardIcon, onPress: openMacroEditor }]),
         { label: "Clear the scrollback", icon: Eraser, onPress: () => term.current?.clear() },
       ],
     });
+
+  const moreRef = useRef(more);
+  useEffect(() => {
+    moreRef.current = more;
+  });
+  useEffect(() => {
+    if (!isDesktop || !active) return;
+    terminalMenus.set(address, () => moreRef.current());
+    // no key bar to raise the keyboard with: the terminal shown takes the keys right away
+    const id = viewOnly ? undefined : setTimeout(() => term.current?.focus(), 350);
+    return () => {
+      clearTimeout(id);
+      terminalMenus.delete(address);
+    };
+  }, [address, active, viewOnly]);
 
   // a hardware keyboard: Cmd+1..9 = the pooled terminals, most recent first; Cmd+T = a new tab in this space
   const command = (c: TermCommand) => {
@@ -243,6 +264,8 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
       onFontSizeChange={(size, final) => final && setPrefs({ termFontSize: size })}
       onPasteImage={pasteImage}
       bottomInset={insets.bottom}
+      keyBar={!isDesktop}
+      wheel={isDesktop}
       keyFont={font.monoMedium}
       haptics={haptics}
       style={{ flex: 1 }}

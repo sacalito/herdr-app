@@ -508,6 +508,32 @@ function scrollBy(lines: number, x: number, y: number) {
   reportScroll();
 }
 
+// A mouse wheel or a trackpad (a Mac, an iPad with a pointer): the same scrolling as a drag. Whole lines for the
+// scrollback; a program in mouse mode or on the alternate screen gets wheel notches (scrollBy). Ours are sent to
+// xterm as untrusted events: only the real ones are taken here, before xterm sees them.
+let wheelAcc = 0;
+document.getElementById("wrap")!.addEventListener(
+  "wheel",
+  (e) => {
+    if (!e.isTrusted) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.ctrlKey || !e.deltaY) return; // a pinch on a trackpad
+    stopFling();
+    let lines: number;
+    if (e.deltaMode === 1) lines = e.deltaY;
+    else if (e.deltaMode === 2) lines = e.deltaY * t.rows;
+    else {
+      wheelAcc += e.deltaY;
+      const h = cellSize().h || 17;
+      lines = Math.trunc(wheelAcc / h);
+      wheelAcc -= lines * h;
+    }
+    scrollBy(Math.trunc(lines), e.clientX, e.clientY);
+  },
+  { capture: true, passive: false },
+);
+
 type Mode = "none" | "tap" | "scroll" | "select" | "pinch";
 let mode: Mode = "none";
 let startX = 0;

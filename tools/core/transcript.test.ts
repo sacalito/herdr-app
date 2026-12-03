@@ -173,10 +173,13 @@ describe("meta, todos, pending tool, subagents (items 10, 29, 3)", () => {
     expect(t.meta!.contextPct).toBe(40);
   });
 
-  test("Opus 5.5: a 400k window (as /context says)", () => {
+  test("Opus 5.5: a 1M window, the last answer's tokens only", () => {
     const t = new Transcript("claude");
     t.append(parseLines(utf8Encode(toLines([{ ...assistant("o1", { type: "text", text: "hi" }), message: { id: "o1", role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 48_000 }, content: [] } }])), 1_000_000).entries);
-    expect(t.meta!.contextPct).toBe(12);
+    expect(t.meta!.contextPct).toBe(5);
+    // the session of 2026-12-03: Claude Code's status line said 21%
+    t.append(parseLines(utf8Encode(toLines([{ ...assistant("o2", { type: "text", text: "hi" }), message: { id: "o2", role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 2, cache_creation_input_tokens: 749, cache_read_input_tokens: 215_191, output_tokens: 117 }, content: [] } }])), 2_000_000).entries);
+    expect(t.meta!.contextPct).toBe(22);
   });
 
   test("effort from the last answer", () => {

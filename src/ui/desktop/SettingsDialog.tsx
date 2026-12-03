@@ -17,12 +17,12 @@ const useStyles = themed((t) => ({
   wrap: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center", padding: 24 },
   card: { flexDirection: "row", backgroundColor: t.colors.chrome, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, overflow: "hidden", shadowColor: "#000", shadowOpacity: 0.4, shadowRadius: 30, shadowOffset: { width: 0, height: 12 } },
   nav: { paddingHorizontal: 8, paddingVertical: 12, gap: 2, backgroundColor: t.colors.background, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border },
-  navTitle: { color: t.colors.dim, fontFamily: font.medium, fontSize: 11.5, paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 },
-  item: { height: 30, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 8, borderRadius: 7 },
+  navTitle: { color: t.colors.dim, fontFamily: font.medium, fontSize: t.z(11.5), paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 },
+  item: { height: t.z(30), flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 8, borderRadius: 7 },
   itemOn: { backgroundColor: t.colors.selected },
-  itemText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 13 },
-  head: { height: 46, flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10 },
-  title: { flex: 1, color: t.colors.foreground, fontFamily: font.semibold, fontSize: 15 },
+  itemText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.z(13) },
+  head: { height: t.z(46), flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10 },
+  title: { flex: 1, color: t.colors.foreground, fontFamily: font.semibold, fontSize: t.z(15) },
 }));
 
 export function SettingsDialog() {

@@ -10,6 +10,12 @@ export type Prefs = {
   /** play the Needs you / Done sounds while the app is open */
   sound: boolean;
   haptics: boolean;
+  /** desktop layout (Mac): the size of the app's text, 1 = as designed (Settings > Theme) */
+  textScale: number;
+  /** desktop layout (Mac): the sidebar's width as dragged, null = the default for the window (nav.ts sidebarWidth) */
+  sidebarWidth: number | null;
+  /** Chat or Terminal, as each pane was left (chatKey -> view), so opening it again shows the same one; the last 300 */
+  paneViews: Record<string, "chat" | "terminal">;
   /** terminal font size (pinch to change) */
   termFontSize: number;
   /** remote machine names in the order shown, per profile id */
@@ -32,7 +38,7 @@ export type Prefs = {
 };
 
 const KEY = "sacherd.prefs";
-const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null, keepConnected: [], push: false, updateCheckedAt: 0, updateSkipped: null, updateFound: null };
+const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, textScale: 1, sidebarWidth: null, paneViews: {}, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null, keepConnected: [], push: false, updateCheckedAt: 0, updateSkipped: null, updateFound: null };
 
 let current: Prefs = DEFAULTS;
 let loaded = false;
@@ -53,6 +59,13 @@ export function setPrefs(patch: Partial<Prefs>) {
   current = { ...current, ...patch };
   for (const fn of listeners) fn();
   setJson(KEY, current).catch(() => {});
+}
+
+/** Remembers which view a pane was left on (a pane is one agent or terminal on one host: its chatKey). */
+export function rememberPaneView(key: string, view: "chat" | "terminal") {
+  if (current.paneViews[key] === view) return;
+  const kept = Object.entries(current.paneViews).filter(([k]) => k !== key).slice(-299);
+  setPrefs({ paneViews: Object.fromEntries([...kept, [key, view]]) });
 }
 
 const subscribe = (fn: () => void) => (listeners.add(fn), () => void listeners.delete(fn));

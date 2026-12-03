@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import { StyleSheet, useColorScheme, type ImageStyle, type TextStyle, type ViewStyle } from "react-native";
 import all from "./themes.json";
+import { isDesktop } from "./platform";
 import { usePrefs } from "./prefs";
 
 export type ThemeColors = {
@@ -19,6 +20,29 @@ export type ThemeColors = {
 
 export type Theme = { name: string; light: boolean; colors: ThemeColors };
 
+/**
+ * The theme a component draws with: the colors, plus the sizes of the desktop layout (Mac). There the text is
+ * smaller and tighter than on a phone and follows one factor, Settings > Theme > Text size:
+ * `t.d(16, 13.5)` = 16 on a phone, 13.5 x the factor on the desktop; `t.z(13)` = 13 x the factor, for what
+ * only the desktop draws. Phones, tablets: `d` gives the phone size, the factor is always 1.
+ */
+export type AppTheme = Theme & { scale: number; d: (phone: number, desktop: number) => number; z: (size: number) => number };
+
+/** The text sizes offered on the desktop layout. */
+export const TEXT_SCALES = [0.85, 1, 1.15, 1.3];
+
+const scaled = new Map<string, AppTheme>();
+function appTheme(theme: Theme, scale: number): AppTheme {
+  const key = `${theme.name}\n${scale}`;
+  let t = scaled.get(key);
+  if (!t) {
+    const z = (size: number) => Math.round(size * scale * 2) / 2;
+    t = { ...theme, scale, z, d: isDesktop ? (_phone, desktop) => z(desktop) : (phone) => phone };
+    scaled.set(key, t);
+  }
+  return t;
+}
+
 export const THEMES = all as Theme[];
 export const DEFAULT_THEME = "atom-one-dark";
 export const THEME_CHOICES = ["system", ...THEMES.map((t) => t.name)];
@@ -29,16 +53,17 @@ export function resolveTheme(choice: string, systemDark: boolean): Theme {
   return themeByName(choice === "system" ? (systemDark ? "graphite" : "paper") : choice);
 }
 
-export function useTheme(): Theme {
-  const { theme } = usePrefs();
+export function useTheme(): AppTheme {
+  const { theme, textScale } = usePrefs();
   const scheme = useColorScheme();
-  return useMemo(() => resolveTheme(theme, scheme !== "light"), [theme, scheme]);
+  // one object per theme and text size, so the styles made from it (themed) are made once
+  return useMemo(() => appTheme(resolveTheme(theme, scheme !== "light"), isDesktop && TEXT_SCALES.includes(textScale) ? textScale : 1), [theme, scheme, textScale]);
 }
 
 /** Styles that follow the theme: `const useStyles = themed((t) => ({ ... }))`, then `const s = useStyles()`. */
 type Styles = Record<string, ViewStyle | TextStyle | ImageStyle>;
-export function themed<T extends Styles>(make: (t: Theme) => T): () => T {
-  const cache = new WeakMap<Theme, T>();
+export function themed<T extends Styles>(make: (t: AppTheme) => T): () => T {
+  const cache = new WeakMap<AppTheme, T>();
   return () => {
     const t = useTheme();
     let s = cache.get(t);

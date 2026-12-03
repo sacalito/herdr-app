@@ -1,11 +1,14 @@
 // The tab strip across the top of the desktop layout (Mac), like the Herdr desktop app's: the tabs of the
 // space being looked at. Click = open it, double click = rename, x (or the menu) = close, + = new agent or tab.
+// Press a tab and drag it sideways to move it: the others slide out of its way, letting go saves the order
+// (tab.move). Held without moving and let go = its menu.
 import { ArrowLeft, ArrowRight, Bot, FolderOpen, LayoutGrid, Pencil, Plus, SquareTerminal, X } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Space, Tab } from "../../core/contract";
-import { ProgramIcon, SpaceAvatar, Spinner } from "../bits";
+import { ProgramIcon, Spinner } from "../bits";
 import { tabTitle } from "../names";
 import { useNav, useShown } from "../nav";
 import { attempt, confirm, prompt, sheet } from "../overlay";
@@ -16,18 +19,22 @@ import { leaves, paneOfTab, rememberPane } from "./state";
 
 export const TAB_STRIP_HEIGHT = 46;
 const DOUBLE_CLICK_MS = 350;
+const TAB_GAP = 3;
+/** the pointer moves this far sideways before a press becomes a drag (pt) */
+const DRAG_SLOP = 6;
+
+type Box = { x: number; width: number };
+/** A tab being dragged: where it came from, how far the pointer went, the slot it is over. */
+type Drag = { id: string; from: number; dx: number; to: number };
 
 const useStyles = themed((t) => ({
   bar: { backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
   row: { height: TAB_STRIP_HEIGHT, flexDirection: "row", alignItems: "center", paddingHorizontal: 10, gap: 3 },
-  space: { height: 29, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 8, borderRadius: 7, maxWidth: 190 },
-  spaceName: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 12.8, flexShrink: 1 },
-  divider: { width: StyleSheet.hairlineWidth, height: 18, backgroundColor: t.colors.border, marginHorizontal: 5 },
-  tab: { height: 29, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: "transparent" },
+  tab: { height: t.z(29), flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: "transparent" },
   tabOn: { backgroundColor: t.colors.raised, borderColor: t.colors.border },
-  tabText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.8, maxWidth: 170 },
+  tabText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.z(12.8), maxWidth: t.z(170) },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  none: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.8, paddingHorizontal: 6 },
+  none: { color: t.colors.dim, fontFamily: font.regular, fontSize: t.z(12.8), paddingHorizontal: 6 },
 }));
 
 export function DesktopTabs() {
@@ -37,7 +44,11 @@ export function DesktopTabs() {
   const shown = useShown();
   const nav = useNav();
   const scroll = useRef<ScrollViewInstance>(null);
-  const offsets = useRef(new Map<string, number>());
+  // where each tab is in the strip (measured), read while one is dragged
+  const [boxes] = useState(() => new Map<string, Box>());
+  const [drag, setDrag] = useState<Drag | null>(null);
+  // a dropped tab shows in its new place right away; the world's own order takes over once it agrees
+  const [pending, setPending] = useState<string[] | null>(null);
 
   const shownHost = hosts.find((h) => h.profile.id === shown.profile) ?? hosts.find((h) => h.active);
   const world = shownHost?.world;
@@ -51,15 +62,58 @@ export function DesktopTabs() {
   const space = host?.world.spaces.find((sp) => sp.id === (shownSpace ?? last?.space));
   const profileId = host?.profile.id;
 
+  const real = space?.tabs ?? [];
+  const realIds = real.map((x) => x.id).join("\n");
+  if (pending && (pending.join("\n") === realIds || pending.length !== real.length || pending.some((id) => !real.some((x) => x.id === id)))) setPending(null);
+  const tabs = pending ? pending.flatMap((id) => real.find((x) => x.id === id) ?? []) : real;
+
+  /** the slot a dragged tab is over: how many of the others have their middle left of its middle */
+  const slotOf = (id: string, dx: number) => {
+    const me = boxes.get(id);
+    if (!me) return 0;
+    const middle = me.x + me.width / 2 + dx;
+    return tabs.filter((x) => x.id !== id).filter((x) => {
+      const b = boxes.get(x.id);
+      return b ? b.x + b.width / 2 < middle : false;
+    }).length;
+  };
+  const dragTo = (id: string, dx: number | null) => {
+    if (dx === null) return setDrag(null); // the drag was called off
+    const from = tabs.findIndex((x) => x.id === id);
+    if (from >= 0) setDrag({ id, from, dx, to: slotOf(id, dx) });
+  };
+  const drop = (id: string) => {
+    const d = drag;
+    setDrag(null);
+    if (!host || !d || d.id !== id || d.to === d.from) return;
+    const ids = tabs.map((x) => x.id).filter((x) => x !== id);
+    ids.splice(d.to, 0, id);
+    setPending(ids);
+    void attempt("Move", () => host.session.do({ command: "tab.move", args: { id, to: d.to } }).then(() => true)).then((ok) => {
+      if (!ok) setPending(null);
+      // the world should agree within a refresh or two; if it never does, stop pretending
+      else setTimeout(() => setPending((p) => (p === ids ? null : p)), 8000);
+    });
+  };
+  /** how far a tab stands aside for the one being dragged */
+  const shiftOf = (index: number) => {
+    if (!drag) return 0;
+    if (index === drag.from) return drag.dx;
+    const step = (boxes.get(drag.id)?.width ?? 0) + TAB_GAP;
+    if (drag.from < drag.to && index > drag.from && index <= drag.to) return -step;
+    if (drag.from > drag.to && index >= drag.to && index < drag.from) return step;
+    return 0;
+  };
+
   useEffect(() => {
     if (profileId && shownSpace && shownTab && shown.address) rememberPane(profileId, shownSpace, shownTab, shown.address);
   }, [profileId, shownSpace, shownTab, shown.address]);
 
   // the tab picked stays in view
   useEffect(() => {
-    const x = shownTab ? offsets.current.get(shownTab) : undefined;
-    if (x !== undefined) scroll.current?.scrollTo({ x: Math.max(0, x - 60), animated: true });
-  }, [shownTab]);
+    const box = shownTab ? boxes.get(shownTab) : undefined;
+    if (box) scroll.current?.scrollTo({ x: Math.max(0, box.x - 60), animated: true });
+  }, [shownTab, boxes]);
 
   const add = () => {
     if (!host || !space) return;
@@ -68,6 +122,7 @@ export function DesktopTabs() {
       actions: [
         { label: "New agent", icon: Bot, onPress: () => nav.newAgent(host.profile.id, { machine: space.machine, space: space.id }) },
         { label: "New tab", icon: SquareTerminal, hint: "shell", onPress: () => attempt("New tab", () => host.session.do({ command: "tab.new", args: { space: space.id } })) },
+        { label: "Overview of the space", icon: LayoutGrid, hint: "all tabs, swap panes", onPress: () => nav.space(host.profile.id, space.id) },
       ],
     });
   };
@@ -77,16 +132,9 @@ export function DesktopTabs() {
       <View style={s.row}>
         {host && space ? (
           <>
-            <Click style={[s.space, shown.space === space.id && { backgroundColor: s.tabOn.backgroundColor }]} onPress={() => nav.space(host.profile.id, space.id)} accessibilityRole="button" accessibilityLabel={`Overview of ${space.name}`}>
-              <SpaceAvatar name={space.name} color={space.color} size={18} />
-              <Text style={s.spaceName} numberOfLines={1}>{space.name}</Text>
-            </Click>
-            <View style={s.divider} />
-            <ScrollView ref={scroll} horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: "center", gap: 3 }}>
-              {space.tabs.map((tab, i) => (
-                <View key={tab.id} onLayout={(e) => void offsets.current.set(tab.id, e.nativeEvent.layout.x)}>
-                  <TabChip tab={tab} index={i} space={space} host={host} on={tab.id === shownTab} />
-                </View>
+            <ScrollView ref={scroll} horizontal scrollEnabled={!drag} showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: "center", gap: TAB_GAP }}>
+              {tabs.map((tab, i) => (
+                <TabChip key={tab.id} tab={tab} index={i} count={tabs.length} space={space} host={host} on={tab.id === shownTab} shift={shiftOf(i)} lifted={drag?.id === tab.id} onBox={(box) => void boxes.set(tab.id, box)} onDrag={(dx) => dragTo(tab.id, dx)} onDrop={() => drop(tab.id)} />
               ))}
             </ScrollView>
             <IconClick icon={Plus} label="New agent or tab" size={16} onPress={add} />
@@ -100,7 +148,56 @@ export function DesktopTabs() {
   );
 }
 
-function TabChip({ tab, index, space, host, on }: { tab: Tab; index: number; space: Space; host: HostView; on: boolean }) {
+function makePan(start: () => void, update: (dx: number) => void, end: (dropped: boolean) => void) {
+  return Gesture.Pan()
+    .runOnJS(true)
+    .activeOffsetX([-DRAG_SLOP, DRAG_SLOP])
+    .onStart(() => start())
+    .onUpdate((e) => update(e.translationX))
+    .onFinalize((_e, success) => end(success));
+}
+
+/** One tab's press-and-drag: a sideways pan, and what tells a drag from a click or a hold. */
+class TabDrag {
+  private draggedAt = 0;
+  private held = false;
+  private onDrag: (dx: number | null) => void = () => {};
+  private onDrop: () => void = () => {};
+  // The gesture's own callbacks only pass plain values on to these: Reanimated copies what a gesture callback
+  // closes over, and a copy of `this` has no methods.
+  private start = () => {
+    this.draggedAt = Date.now();
+    this.held = false;
+  };
+  private update = (dx: number) => {
+    this.draggedAt = Date.now();
+    this.onDrag(dx);
+  };
+  private end = (dropped: boolean) => {
+    if (!this.draggedAt) return;
+    this.draggedAt = Date.now();
+    if (dropped) this.onDrop();
+    else this.onDrag(null);
+  };
+  readonly gesture = makePan(this.start, this.update, this.end);
+
+  listen(onDrag: (dx: number | null) => void, onDrop: () => void) {
+    this.onDrag = onDrag;
+    this.onDrop = onDrop;
+  }
+  /** a press that became a drag must not also count as a click or a hold */
+  justDragged() {
+    return Date.now() - this.draggedAt < 400;
+  }
+  /** sets "held long enough for the menu"; returns what it was */
+  hold(on: boolean) {
+    const was = this.held;
+    this.held = on;
+    return was;
+  }
+}
+
+function TabChip({ tab, index, count: tabCount, space, host, on, shift, lifted, onBox, onDrag, onDrop }: { tab: Tab; index: number; count: number; space: Space; host: HostView; on: boolean; /** px it is moved sideways now (dragged, or out of the dragged one's way) */ shift: number; lifted: boolean; onBox: (box: Box) => void; onDrag: (dx: number | null) => void; onDrop: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const nav = useNav();
@@ -109,6 +206,9 @@ function TabChip({ tab, index, space, host, on }: { tab: Tab; index: number; spa
   const name = tabTitle(tab, index);
   const count = leaves(tab.root).length;
   const lastClick = useRef(0);
+  // the drag: one object per tab, told about the newest callbacks after each render
+  const [dragger] = useState(() => new TabDrag());
+  useEffect(() => dragger.listen(onDrag, onDrop));
   // the status of its agent (the tab's own lags behind when the agent sits in a split)
   const agent = world.agents.filter((a) => a.tab === tab.id).sort((a, b) => b.since - a.since)[0];
   const status = agent?.status ?? tab.status;
@@ -123,7 +223,7 @@ function TabChip({ tab, index, space, host, on }: { tab: Tab; index: number; spa
     if (to && to !== tab.name) attempt("Rename", () => session.do({ command: "tab.rename", args: { id: tab.id, name: to } }));
   };
   const close = async () => {
-    const last = space.tabs.length === 1;
+    const last = tabCount === 1;
     if (!(await confirm({ title: `Close ${name}?`, message: `Its ${count === 1 ? "terminal is" : `${count} terminals are`} killed.${last ? " It is the last tab, so the space closes too." : ""}`, confirm: "Close tab", danger: true }))) return;
     if (!(await attempt("Close tab", () => session.do({ command: "tab.close", args: { id: tab.id } }).then(() => true))) || !on) return;
     // the tab on screen is gone: its neighbour takes its place
@@ -137,12 +237,13 @@ function TabChip({ tab, index, space, host, on }: { tab: Tab; index: number; spa
       actions: [
         { label: "Rename", icon: Pencil, onPress: rename },
         { label: "Move left", icon: ArrowLeft, disabled: index === 0, onPress: () => attempt("Move", () => session.do({ command: "tab.move", args: { id: tab.id, to: index - 1 } })) },
-        { label: "Move right", icon: ArrowRight, disabled: index === space.tabs.length - 1, onPress: () => attempt("Move", () => session.do({ command: "tab.move", args: { id: tab.id, to: index + 1 } })) },
+        { label: "Move right", icon: ArrowRight, disabled: index === tabCount - 1, onPress: () => attempt("Move", () => session.do({ command: "tab.move", args: { id: tab.id, to: index + 1 } })) },
         { label: "Overview of the space", icon: LayoutGrid, hint: count > 1 ? "swap panes" : undefined, onPress: () => nav.space(profileId, space.id) },
         { label: "Close tab", icon: X, danger: true, onPress: close },
       ],
     });
   const press = () => {
+    if (dragger.justDragged()) return;
     const now = Date.now();
     if (now - lastClick.current < DOUBLE_CLICK_MS) {
       lastClick.current = 0;
@@ -153,16 +254,32 @@ function TabChip({ tab, index, space, host, on }: { tab: Tab; index: number; spa
   };
 
   return (
-    <Click style={[s.tab, on && s.tabOn]} onPress={press} onLongPress={menu} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={name}>
+    <GestureDetector gesture={dragger.gesture}>
+      <View onLayout={(e) => onBox({ x: e.nativeEvent.layout.x, width: e.nativeEvent.layout.width })} style={[{ transform: [{ translateX: shift }] }, lifted && { zIndex: 2, opacity: 0.92 }]}>
+    <Click
+      style={[s.tab, on && s.tabOn, lifted && s.tabOn]}
+      onPress={press}
+      // held and let go without moving = the menu (a hold that turns into a drag moves the tab instead)
+      onLongPress={() => dragger.hold(true)}
+      onPressOut={() => {
+        if (!dragger.hold(false)) return;
+        setTimeout(() => !dragger.justDragged() && menu(), 60);
+      }}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: on }}
+      accessibilityLabel={name}
+    >
       {(hovered) => (
         <>
           <ProgramIcon program={program} size={14} />
           <Text style={[s.tabText, on && { color: t.colors.foreground }]} numberOfLines={1}>{name}</Text>
           {status === "working" && <Spinner size={12} />}
           {(status === "blocked" || status === "done") && <View style={[s.dot, { backgroundColor: status === "blocked" ? t.colors.blocked : t.colors.done }]} />}
-          {(on || hovered) && <IconClick icon={X} label={`Close ${name}`} box={16} size={12} color={t.colors.dim} onPress={close} />}
+          {(on || hovered) && !lifted && <IconClick icon={X} label={`Close ${name}`} box={16} size={12} color={t.colors.dim} onPress={close} />}
         </>
       )}
     </Click>
+      </View>
+    </GestureDetector>
   );
 }

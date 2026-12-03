@@ -9,4 +9,4 @@ export const isMac = Platform.OS === "ios" && Device.deviceType === Device.Devic
  * The desktop layout (sidebar always there, tabs on top, Settings as a pop-up): every Mac. The web preview
  * takes it with EXPO_PUBLIC_DESKTOP=1, to look at it without a Mac.
  */
-export const isDesktop = isMac || (Platform.OS === "web" && process.env.EXPO_PUBLIC_DESKTOP === "1");
+export const isDesktop: boolean = isMac || (Platform.OS === "web" && process.env.EXPO_PUBLIC_DESKTOP === "1");

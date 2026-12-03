@@ -22,6 +22,7 @@ import { SafeAreaInsetsContext, SafeAreaProvider, useSafeAreaInsets } from "reac
 import { useAgentAlerts } from "../ui/alerts";
 import { installCrashLog } from "../ui/crash-log";
 import { sendLastCrash } from "../ui/crash-report";
+import { SidebarResizer } from "../ui/desktop/Resizer";
 import { SettingsDialog } from "../ui/desktop/SettingsDialog";
 import { DesktopSidebar } from "../ui/desktop/Sidebar";
 import { DesktopTabs } from "../ui/desktop/Tabs";
@@ -29,8 +30,8 @@ import { HomeBody } from "../ui/home";
 import { LockGate } from "../ui/lock";
 import { OverlayHost } from "../ui/overlay";
 import { isDesktop } from "../ui/platform";
-import { loadPrefs } from "../ui/prefs";
-import { sidebarWidth, useWide } from "../ui/nav";
+import { loadPrefs, setPrefs, usePrefs } from "../ui/prefs";
+import { SIDEBAR_MIN, sidebarMax, sidebarWidth, useWide } from "../ui/nav";
 import { loadProfiles } from "../ui/profiles";
 import { PushBridge } from "../ui/push";
 import { SessionProvider, useHosts, useSessionControl } from "../ui/session-context";
@@ -119,11 +120,26 @@ function Columns({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();
   // the tab strip takes the top inset: the screens under it must not add it again
   const under = useMemo(() => ({ ...insets, top: 0 }), [insets]);
+  // desktop: the sidebar is as wide as it was dragged (kept), within what this window allows
+  const saved = usePrefs().sidebarWidth;
+  const [dragDx, setDragDx] = useState<number | null>(null);
   if (isDesktop && side) {
+    const fit = (w: number) => Math.round(Math.min(sidebarMax(width), Math.max(SIDEBAR_MIN, w)));
+    const base = fit(saved ?? sidebarWidth(width));
+    const shown = dragDx === null ? base : fit(base + dragDx);
     return (
       <View style={{ flex: 1, flexDirection: "row", backgroundColor: t.colors.chrome }}>
-        <View style={{ width: sidebarWidth(width), borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border }}>
+        <View style={{ width: shown, zIndex: 1, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border }}>
           <DesktopSidebar />
+          <SidebarResizer
+            active={dragDx !== null}
+            onDrag={setDragDx}
+            onDrop={() => {
+              setPrefs({ sidebarWidth: shown });
+              setDragDx(null);
+            }}
+            onReset={() => setPrefs({ sidebarWidth: null })}
+          />
         </View>
         <View style={{ flex: 1 }}>
           <DesktopTabs />

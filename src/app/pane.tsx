@@ -18,8 +18,9 @@ import { setLooking } from "../ui/looking";
 import { useNav } from "../ui/nav";
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
 import { isDesktop } from "../ui/platform";
+import { prefs, rememberPaneView } from "../ui/prefs";
 import { useSession, useSessionControl, useWorld } from "../ui/session-context";
-import { TerminalSlot } from "../ui/terminal-slot";
+import { TerminalSlot, openTerminalMenu } from "../ui/terminal-slot";
 import { font, themed, useTheme } from "../ui/theme";
 
 type ViewKind = "chat" | "terminal";
@@ -43,10 +44,10 @@ const useStyles = themed((t) => ({
   gone: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 32 },
   goneText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15.5, textAlign: "center" },
   deskBar: { height: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
-  deskTitle: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 13.5, flexShrink: 1 },
-  deskSub: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12, flexShrink: 2 },
+  deskTitle: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: t.z(13.5), flexShrink: 1 },
+  deskSub: { color: t.colors.dim, fontFamily: font.regular, fontSize: t.z(12), flexShrink: 2 },
   paneChip: { height: 26, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, borderRadius: 6, maxWidth: 130 },
-  paneChipText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12, flexShrink: 1 },
+  paneChipText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.z(12), flexShrink: 1 },
 }));
 
 export default function PaneScreen() {
@@ -68,13 +69,25 @@ export default function PaneScreen() {
   // drafts and in-chat search are kept per host + address
   const key = useChatKey(session, address);
 
-  const [view, setViewState] = useState<ViewKind>(params.view ?? (agent || !pane ? "chat" : "terminal"));
+  // a pane opens on the view it was left on (kept per host + address, also across restarts), unless the
+  // route asks for one; never seen before: Chat for an agent, Terminal for a plain terminal
+  const startView = (): ViewKind => params.view ?? prefs().paneViews[key] ?? (agent || !pane ? "chat" : "terminal");
+  const [view, setViewState] = useState<ViewKind>(startView);
   // the terminal is mounted on its first visit and kept, so coming back to it is instant
   const [terminalMounted, setTerminalMounted] = useState(view === "terminal");
   const setView = (v: ViewKind) => {
     setViewState(v);
     if (v === "terminal") setTerminalMounted(true);
+    rememberPaneView(key, v);
   };
+  // the same screen was given another pane (desktop: a click on a tab replaces the one shown): its own view
+  const [shownKey, setShownKey] = useState(key);
+  if (shownKey !== key) {
+    setShownKey(key);
+    const v = startView();
+    setViewState(v);
+    setTerminalMounted(v === "terminal");
+  }
   // another screen sent us back here asking for a view (Files: a path for the message or the terminal)
   const queued = useTerminalInserts(key);
   const [asked, setAsked] = useState({ view: params.view, queued });
@@ -113,6 +126,7 @@ export default function PaneScreen() {
             ]
           : []),
         ...(agent ? [{ label: "Resume a session…", icon: History, onPress: () => (setView("chat"), openResume(address)) }] : []),
+        ...(isDesktop && view === "terminal" ? [{ label: "Terminal: search, copy, view only…", icon: SquareTerminal, onPress: () => openTerminalMenu(address) }] : []),
         { label: "Files in this folder", icon: FolderOpen, onPress: () => router.push({ pathname: "/files", params: { address } }) },
         ...(tab
           ? [

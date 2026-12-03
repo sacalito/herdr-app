@@ -81,9 +81,9 @@ export function patchLines(patch: string): DiffLine[] {
 }
 
 const useStyles = themed((t) => ({
-  line: { fontFamily: font.mono, fontSize: 12.5, lineHeight: 19, paddingHorizontal: 12, color: t.colors.terminal_foreground },
-  hunk: { fontFamily: font.mono, fontSize: 11.5, lineHeight: 20, paddingHorizontal: 12, color: t.colors.dim, backgroundColor: t.colors.hover },
-  count: { fontFamily: font.mono, fontSize: 11.5 },
+  line: { fontFamily: font.mono, fontSize: t.d(12.5, 12), lineHeight: t.d(19, 17.5), paddingHorizontal: 12, color: t.colors.terminal_foreground },
+  hunk: { fontFamily: font.mono, fontSize: t.d(11.5, 11), lineHeight: t.d(20, 18), paddingHorizontal: 12, color: t.colors.dim, backgroundColor: t.colors.hover },
+  count: { fontFamily: font.mono, fontSize: t.d(11.5, 11) },
 }));
 
 export const DiffLines = memo(function DiffLines({ lines, max = 400 }: { lines: DiffLine[]; max?: number }) {

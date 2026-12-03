@@ -12,6 +12,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   tabs across the top; a space opens on its last tab), `SettingsDialog.tsx` (Settings as a pop-up; its content is
   `src/ui/settings-body.tsx`, shared with the phone's page), menus in the middle of the window. iPhone, iPad and
   Android never take these paths. Look at it without a Mac: `EXPO_PUBLIC_DESKTOP=1 npx expo start --web`.
+  Sizes: the chat and the sidebar are smaller there and follow one factor, Settings > Theme > Text size (`textScale`):
+  write `t.d(phoneSize, desktopSize)` in shared styles and `t.z(size)` in desktop-only ones (`src/ui/theme.ts`), never
+  a second hard-coded size. Terminal on a Mac: no key bar, its menu is in the pane's "...", the wheel / trackpad
+  scrolls (`wheel` handler in `tools/terminal/bridge.ts`; the WebView's scroll view is on only there). Tabs are
+  dragged in the strip (`tab.move`). Every pane reopens on Chat or Terminal as it was left (`paneViews`, all platforms).
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
