@@ -5,7 +5,8 @@ import * as Clipboard from "expo-clipboard";
 import { router, type Href } from "expo-router";
 import { ArrowDown, ArrowUp, Bell, BellRing, Bug, Check, Copy, Download, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Send, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN } from "../terminal";
 import type { Machine } from "../core/contract";
 import { playSound } from "./alerts";
 import { clearCrash, lastCrash } from "./crash-log";
@@ -21,7 +22,7 @@ import { fetchOta, otaLabel, restartIntoOta } from "./ota";
 import { setPrefs, usePrefs } from "./prefs";
 import { pushSummary, sendTestNotification, setPush, usePushStatus } from "./push";
 import { useHosts, useSession, useSessionControl, useSessionState, useWorld } from "./session-context";
-import { GUTTER, TEXT_SCALES, THEMES, font, themed, useTheme, type Theme } from "./theme";
+import { GUTTER, TEXT_SCALE_MAX, TEXT_SCALE_MIN, THEMES, font, themed, useTheme, type Theme } from "./theme";
 import { appVersion, checkForUpdate, openUpdate } from "./update";
 
 const useStyles = themed((t) => ({
@@ -221,19 +222,12 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
         <>
           {!only && <SectionTitle>Theme</SectionTitle>}
           {only ? <View style={[s.themes, { flexDirection: "row", flexWrap: "wrap" }]}>{swatches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.themes}>{swatches}</ScrollView>}
-          {/* desktop layout (Mac) only: one factor for the chat, the sidebar and the tabs; the terminal has its own size */}
+          {/* desktop layout (Mac) only: one percent for the chat, the sidebar, the tabs and the terminal's font */}
           {isDesktop && (
             <Card style={{ marginTop: 16 }}>
               <View style={s.sizes}>
                 <Text style={s.sizesLabel}>Text size</Text>
-                {TEXT_SCALES.map((scale) => {
-                  const on = t.scale === scale;
-                  return (
-                    <Tap key={scale} style={[s.size, on && s.sizeOn]} onPress={() => setPrefs({ textScale: scale })} haptic={false} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={`Text size ${Math.round(scale * 100)} percent`}>
-                      <Text style={[s.sizeText, on && { color: t.colors.foreground }]}>{Math.round(scale * 100)}%</Text>
-                    </Tap>
-                  );
-                })}
+                <TextSizeField />
               </View>
             </Card>
           )}
@@ -323,5 +317,35 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
         </>
       )}
     </>
+  );
+}
+
+/** Desktop: the text size typed as a percent; it sets the app's scale and the terminal's font (12 px at 100%). */
+function TextSizeField() {
+  const t = useTheme();
+  const [v, setV] = useState(String(Math.round(t.scale * 100)));
+  const apply = () => {
+    const n = Number(v.replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(n) || n <= 0) return setV(String(Math.round(t.scale * 100)));
+    const scale = Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, n / 100));
+    setV(String(Math.round(scale * 100)));
+    setPrefs({ textScale: scale, termFontSize: Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(FONT_SIZE_DEFAULT * scale))) });
+  };
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <TextInput
+        value={v}
+        onChangeText={setV}
+        onBlur={apply}
+        onSubmitEditing={apply}
+        keyboardType="number-pad"
+        returnKeyType="done"
+        selectTextOnFocus
+        maxLength={3}
+        accessibilityLabel="Text size in percent"
+        style={{ width: 64, height: 30, paddingHorizontal: 8, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.hover, color: t.colors.foreground, fontFamily: font.medium, fontSize: 14, textAlign: "right" }}
+      />
+      <Text style={{ color: t.colors.muted, fontFamily: font.medium, fontSize: 14 }}>%</Text>
+    </View>
   );
 }

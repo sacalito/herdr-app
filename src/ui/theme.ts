@@ -29,7 +29,9 @@ export type Theme = { name: string; light: boolean; colors: ThemeColors };
 export type AppTheme = Theme & { scale: number; d: (phone: number, desktop: number) => number; z: (size: number) => number };
 
 /** The text sizes offered on the desktop layout. */
-export const TEXT_SCALES = [0.85, 1, 1.15, 1.3];
+/** the desktop text size, typed in Settings as a percent (TEXT_SCALE_MIN..MAX) */
+export const TEXT_SCALE_MIN = 0.5;
+export const TEXT_SCALE_MAX = 2;
 
 const scaled = new Map<string, AppTheme>();
 function appTheme(theme: Theme, scale: number): AppTheme {
@@ -57,7 +59,7 @@ export function useTheme(): AppTheme {
   const { theme, textScale } = usePrefs();
   const scheme = useColorScheme();
   // one object per theme and text size, so the styles made from it (themed) are made once
-  return useMemo(() => appTheme(resolveTheme(theme, scheme !== "light"), isDesktop && TEXT_SCALES.includes(textScale) ? textScale : 1), [theme, scheme, textScale]);
+  return useMemo(() => appTheme(resolveTheme(theme, scheme !== "light"), isDesktop && textScale >= TEXT_SCALE_MIN && textScale <= TEXT_SCALE_MAX ? textScale : 1), [theme, scheme, textScale]);
 }
 
 /** Styles that follow the theme: `const useStyles = themed((t) => ({ ... }))`, then `const s = useStyles()`. */
