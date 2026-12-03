@@ -11,10 +11,14 @@ const ui = join(__dirname, "../../src/ui");
 // --- the Keychain ---
 const keychain = new Map<string, string>();
 let failKeychainWrite: ((key: string) => boolean) | null = null;
+let failKeychainRead = false;
 mock.module("expo-secure-store", () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
   canUseBiometricAuthentication: () => false,
-  getItemAsync: async (k: string) => keychain.get(k) ?? null,
+  getItemAsync: async (k: string) => {
+    if (failKeychainRead) throw new Error("User interaction is not allowed.");
+    return keychain.get(k) ?? null;
+  },
   setItemAsync: async (k: string, v: string) => {
     if (failKeychainWrite?.(k)) throw new Error("keychain write failed");
     keychain.set(k, v);
@@ -22,7 +26,7 @@ mock.module("expo-secure-store", () => ({
   deleteItemAsync: async (k: string) => void keychain.delete(k),
 }));
 mock.module("expo-local-authentication", () => ({ SecurityLevel: { NONE: 0 }, getEnrolledLevelAsync: async () => 0, authenticateAsync: async () => ({ success: true }) }));
-mock.module("react-native", () => ({ Platform: { OS: "ios" } }));
+mock.module("react-native", () => ({ Platform: { OS: "ios" }, AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) } }));
 
 // --- the file system ---
 const files = new Map<string, string>();
@@ -181,6 +185,21 @@ describe("replacing a host's key never loses the old one (hardening item 8)", ()
     expect(await profiles.keyMeta("pc")).toEqual(meta);
     expect(keychain.has(`sacherd.secrets.pc.${(meta?.slot ?? 0) + 1}`)).toBe(false);
     expect((await profiles.loadSecrets("pc")).privateKey).toBe("K1");
+  });
+
+  test("a Keychain read that fails (phone locked) is a retryable failure, never 'gone' (2026-12-03)", async () => {
+    const { profiles } = await load();
+    await profiles.saveProfile(profile("pl"), { privateKey: "KEY" }, false);
+    failKeychainRead = true;
+    try {
+      await profiles.loadSecrets("pl");
+      throw new Error("should have thrown");
+    } catch (e: any) {
+      expect(e.kind).toBe("failed");
+    } finally {
+      failKeychainRead = false;
+    }
+    expect((await profiles.loadSecrets("pl")).privateKey).toBe("KEY");
   });
 
   test("deleting a profile removes its slot, meta and list entry", async () => {

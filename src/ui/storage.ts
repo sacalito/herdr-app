@@ -4,7 +4,7 @@
 // its file the first time it is read. The web build is only a preview: it uses localStorage, nothing secret belongs there.
 import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import { readState, removeState, writeState } from "./state-files";
 
 const web = Platform.OS === "web";
@@ -19,6 +19,32 @@ async function secureGet(key: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * A protected item as it is: null only when it is really not there. A read that fails (the phone locked, the app
+ * woken in the background: the item is kept "when unlocked") throws a "failed" ProtectedReadError, never "gone".
+ * 2026-12-03: a failed read used to come back as null and the app said the key was gone from the phone.
+ */
+async function secureGetOrThrow(key: string): Promise<string | null> {
+  if (web) return globalThis.localStorage?.getItem(key) ?? null;
+  try {
+    return await SecureStore.getItemAsync(key, OPTS);
+  } catch (e) {
+    throw new ProtectedReadError("failed", `The key could not be read just now (${e instanceof Error ? e.message : String(e)}). It is still saved: try again with the phone unlocked.`);
+  }
+}
+
+/** Resolves once the app is in front: a key is never read in the background (locked phone, a push waking the app). */
+export function inFront(): Promise<void> {
+  if (web || AppState.currentState !== "background") return Promise.resolve();
+  return new Promise((resolve) => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st !== "active") return;
+      sub.remove();
+      resolve();
+    });
+  });
 }
 
 async function secureSet(key: string, value: string): Promise<void> {
@@ -153,8 +179,9 @@ export async function setProtected(key: string, value: string, prompt: string, g
 
 /** Reads a protected item, asking first. Throws ProtectedReadError when it cannot be had. */
 export async function getProtected(key: string, mode: Protection, prompt: string): Promise<string> {
+  await inFront();
   if (web || mode === "none") {
-    const v = await secureGet(key);
+    const v = await secureGetOrThrow(key);
     if (v === null) throw new ProtectedReadError("invalidated", "The saved key is gone from this phone.");
     return v;
   }
@@ -165,7 +192,7 @@ export async function getProtected(key: string, mode: Protection, prompt: string
       const gone = r && !r.success && (r.error === "not_enrolled" || r.error === "passcode_not_set" || r.error === "not_available");
       if (!gone) throw new ProtectedReadError("cancelled", "The key stays locked until you confirm it is you.");
     }
-    const v = await secureGet(key);
+    const v = await secureGetOrThrow(key);
     if (v === null) throw new ProtectedReadError("invalidated", "The saved key is gone from this phone.");
     return v;
   }

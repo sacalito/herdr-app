@@ -12,7 +12,7 @@ import { deleteChatCopies } from "./chat-copies";
 import { deleteFileCache } from "./files/io";
 import { deleteSnapshot } from "./snapshots";
 import { keyRead } from "./unlock";
-import { ProtectedReadError, getJson, getProtected, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
+import { ProtectedReadError, getJson, getProtected, inFront, removeItem, removeProtected, setJson, setProtected, type Protection } from "./storage";
 
 const LIST_KEY = "sacherd.profiles";
 const secretKey = (id: string) => `sacherd.secrets.${id}`;
@@ -123,6 +123,8 @@ export async function deleteProfile(id: string): Promise<void> {
  */
 export async function loadSecrets(id: string): Promise<ProfileSecrets> {
   if (id === DEMO_PROFILE.id) return { privateKey: "" };
+  // never in the background: files and Keychain items can be out of reach there, and read as missing
+  await inFront();
   const meta = await keyMeta(id);
   if (!meta) throw new ProtectedReadError("invalidated", "No key is saved for this host.");
   // the system's own prompt counts as the app's unlock (lock.tsx): tell it how the read went
