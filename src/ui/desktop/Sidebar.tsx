@@ -1,6 +1,9 @@
 // The desktop sidebar (Mac): what Home shows on a phone, laid out like the Herdr desktop app's sidebar.
 // Host on top, Spaces by machine, Agents by priority, Settings at the bottom left. Dense rows that light up
 // under the pointer; every menu is also behind a "..." button, nothing needs a swipe or a pull.
+// Nothing moves by itself: the machine blocks keep one order across all hosts (prefs.sidebarOrder), whichever
+// host is the active one. Press a machine header and drag = move its block; press a space and drag = move it
+// among its machine's spaces (space.move).
 import { router } from "expo-router";
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronsUpDown, Ellipsis, FolderOpen, GitBranch, LayoutGrid, Pencil, Plus, RotateCw, Search, Settings, SquareTerminal, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -10,10 +13,12 @@ import type { Agent, HerdrSession, Machine, MachineLoad, SessionState, Space, St
 import { ProgramIcon, SpaceAvatar, Spinner, STATUS_LABEL, StatusDot, StatusMark, statusColor } from "../bits";
 import { duration, gitTail, useNow } from "../format";
 import { Logo } from "../logo";
-import { machineLabel, moveMachine, orderedMachines, renameInOrder } from "../machines";
+import { machineLabel, orderedMachines, renameInOrder } from "../machines";
 import { useNav, useShown } from "../nav";
 import { attempt, confirm, prompt, sheet } from "../overlay";
 import { setPrefs, usePrefs } from "../prefs";
+import { useProfiles } from "../profiles";
+import { ReorderList, type Grip } from "../reorder";
 import { useHosts, useSessionControl, type HostView } from "../session-context";
 import { alpha, font, themed, useTheme } from "../theme";
 import { Click, IconClick } from "./click";
@@ -57,6 +62,17 @@ const useStyles = themed((t) => ({
   settingsText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.z(12.5) },
 }));
 
+const blockKey = (host: HostView, machine: Machine) => `${host.profile.id}\n${machine.name ?? ""}`;
+
+// A press that became a drag must not also open the row or its menu.
+let dragging = false;
+let draggedAt = 0;
+const onDragging = (on: boolean) => {
+  dragging = on;
+  draggedAt = Date.now();
+};
+const justDragged = () => dragging || Date.now() - draggedAt < 400;
+
 const hasContent = (w: World) => w.machines.length > 0 || w.agents.length > 0 || w.spaces.length > 0;
 const updating = (h: HostView) => h.state.kind === "connecting" && hasContent(h.world);
 const lost = (state: SessionState) => state.kind === "failed" || state.kind === "closed";
@@ -67,7 +83,8 @@ export function DesktopSidebar() {
   const insets = useSafeAreaInsets();
   const hosts = useHosts();
   const { profile, reconnect } = useSessionControl();
-  const { machineOrder, agentsCollapsed } = usePrefs();
+  const { machineOrder, agentsCollapsed, sidebarOrder } = usePrefs();
+  const saved = useProfiles();
   const nav = useNav();
   const shown = useShown();
   const now = useNow();
@@ -75,7 +92,25 @@ export function DesktopSidebar() {
   const multi = hosts.length > 1;
 
   const sorted = useMemo(() => hosts.flatMap((host) => host.world.agents.map((agent) => ({ agent, host }))).sort((a, b) => RANK[b.agent.status] - RANK[a.agent.status] || b.agent.since - a.agent.since), [hosts]);
-  const blocks = useMemo(() => hosts.flatMap((host) => orderedMachines(host.world, machineOrder[host.profile.id]).map((machine, _, all) => ({ host, machine, remoteCount: all.filter((x) => x.name).length }))), [hosts, machineOrder]);
+  const blocks = useMemo(() => {
+    // useHosts() puts the active host first: here the hosts stand in the order of the saved list, always
+    const at = (h: HostView) => {
+      const i = saved.findIndex((p) => p.id === h.profile.id);
+      return i < 0 ? saved.length : i;
+    };
+    const all = [...hosts].sort((a, b) => at(a) - at(b)).flatMap((host) => orderedMachines(host.world, machineOrder[host.profile.id]).map((machine) => ({ key: blockKey(host, machine), host, machine })));
+    // then the order they were dragged to; a block never placed keeps its natural place after those
+    const placed = (key: string) => {
+      const i = sidebarOrder.indexOf(key);
+      return i < 0 ? sidebarOrder.length : i;
+    };
+    return all.map((b, i) => ({ b, i })).sort((x, y) => placed(x.b.key) - placed(y.b.key) || x.i - y.i).map((x) => x.b);
+  }, [hosts, saved, machineOrder, sidebarOrder]);
+  const placeBlock = (key: string, to: number) => {
+    const keys = blocks.map((b) => b.key).filter((k) => k !== key);
+    keys.splice(to, 0, key);
+    setPrefs({ sidebarOrder: keys });
+  };
   const needs = sorted.filter((x) => x.agent.status === "blocked").length;
   const working = sorted.filter((x) => x.agent.status === "working").length;
   const anyConnected = hosts.some((h) => h.state.kind === "connected");
@@ -123,9 +158,17 @@ export function DesktopSidebar() {
         <View style={s.section}>
           <Text style={s.sectionText}>Spaces</Text>
         </View>
-        {blocks.map(({ host, machine, remoteCount }) => (
-          <MachineBlock key={`${host.profile.id}\n${machine.name ?? ""}`} machine={machine} host={host} hostChip={multi} remoteCount={remoteCount} shownSpace={shownHost?.profile.id === host.profile.id ? shownSpace : undefined} />
-        ))}
+        <ReorderList
+          press
+          ids={blocks.map((b) => b.key)}
+          background={t.colors.chrome}
+          onMove={placeBlock}
+          onDragging={onDragging}
+          renderRow={(_, i, grip) => {
+            const b = blocks[i];
+            return b ? <MachineBlock machine={b.machine} host={b.host} hostChip={multi} shownSpace={shownHost?.profile.id === b.host.profile.id ? shownSpace : undefined} grip={grip} /> : null;
+          }}
+        />
         {anyConnected && blocks.length === 0 && <Text style={s.empty}>No machines yet. Add one in Settings.</Text>}
 
         {(sorted.length > 0 || anyLive) && (
@@ -242,14 +285,28 @@ function useLoad(session: HerdrSession, machine: Machine): MachineLoad | null {
   return machine.connected ? load : null;
 }
 
-function MachineBlock({ machine: m, host, hostChip, remoteCount, shownSpace }: { machine: Machine; host: HostView; hostChip: boolean; remoteCount: number; shownSpace?: string }) {
+function MachineBlock({ machine: m, host, hostChip, shownSpace, grip }: { machine: Machine; host: HostView; hostChip: boolean; shownSpace?: string; /** the header is what the block is dragged by */ grip: Grip }) {
   const s = useStyles();
   const t = useTheme();
   const nav = useNav();
   const { session, world } = host;
   const profileId = host.profile.id;
   const load = useLoad(session, m);
-  const spaces = world.spaces.filter((x) => x.machine === m.name);
+  const real = world.spaces.filter((x) => x.machine === m.name);
+  // a dropped space shows in its new place right away; the world's own order takes over once it agrees
+  // (or the move failed: then it snaps back)
+  const [pending, setPending] = useState<string[] | null>(null);
+  const realIds = real.map((x) => x.id).join("\n");
+  if (pending && (pending.join("\n") === realIds || pending.length !== real.length)) setPending(null);
+  const spaces = pending ? pending.flatMap((id) => real.find((x) => x.id === id) ?? []) : real;
+  const move = async (id: string, to: number) => {
+    const ids = real.map((x) => x.id).filter((x) => x !== id);
+    ids.splice(to, 0, id);
+    setPending(ids);
+    const ok = await attempt("Move", () => session.do({ command: "space.move", args: { id, to } }).then(() => true));
+    if (!ok) setPending(null);
+    else setTimeout(() => setPending((p) => (p === ids ? null : p)), 8000);
+  };
   const label = machineLabel(m);
   const hot = (v: number) => (v >= 90 ? t.colors.blocked : v >= 75 ? t.colors.working : t.colors.dim);
 
@@ -279,12 +336,6 @@ function MachineBlock({ machine: m, host, hostChip, remoteCount, shownSpace }: {
                   if (to && to !== m.name && (await attempt("Rename", () => session.machineRename(m.name!, to).then(() => true)))) renameInOrder(profileId, m.name!, to);
                 },
               },
-              ...(remoteCount > 1
-                ? [
-                    { label: "Move up", icon: ArrowUp, onPress: () => moveMachine(profileId, world, m.name!, -1) },
-                    { label: "Move down", icon: ArrowDown, onPress: () => moveMachine(profileId, world, m.name!, 1) },
-                  ]
-                : []),
               {
                 label: "Remove",
                 icon: Trash2,
@@ -300,6 +351,7 @@ function MachineBlock({ machine: m, host, hostChip, remoteCount, shownSpace }: {
 
   return (
     <View style={!m.connected && { opacity: 0.6 }}>
+      {grip(
       <View style={s.machine}>
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: m.connected ? t.colors.ansi2 : t.colors.idle }} />
         <Text style={s.machineName} numberOfLines={1}>{label}</Text>
@@ -313,16 +365,26 @@ function MachineBlock({ machine: m, host, hostChip, remoteCount, shownSpace }: {
         <View style={{ flex: 1 }} />
         <IconClick icon={Ellipsis} label={`More for ${label}`} box={22} size={14} color={t.colors.dim} onPress={menu} />
         {m.connected && <IconClick icon={Plus} label={`New on ${label}`} box={22} size={14} color={t.colors.dim} onPress={add} />}
-      </View>
+      </View>,
+      )}
       {spaces.length === 0 && <Text style={[s.empty, { paddingVertical: 4 }]}>{m.connected ? "No spaces here yet." : "Its spaces come back when it is online."}</Text>}
-      {spaces.map((sp, i) => (
-        <SpaceRow key={sp.id} space={sp} index={i} count={spaces.length} host={host} picked={shownSpace === sp.id} />
-      ))}
+      {/* press a space and drag it to move it among this machine's spaces */}
+      <ReorderList
+        press
+        ids={spaces.map((x) => x.id)}
+        background={t.colors.chrome}
+        onMove={move}
+        onDragging={onDragging}
+        renderRow={(_, i, rowGrip) => {
+          const sp = spaces[i];
+          return sp ? <SpaceRow space={sp} index={i} count={spaces.length} host={host} picked={shownSpace === sp.id} grip={rowGrip} /> : null;
+        }}
+      />
     </View>
   );
 }
 
-function SpaceRow({ space: sp, index, count, host, picked }: { space: Space; index: number; count: number; host: HostView; picked: boolean }) {
+function SpaceRow({ space: sp, index, count, host, picked, grip }: { space: Space; index: number; count: number; host: HostView; picked: boolean; /** the whole row is what it is dragged by */ grip: Grip }) {
   const s = useStyles();
   const t = useTheme();
   const nav = useNav();
@@ -332,6 +394,7 @@ function SpaceRow({ space: sp, index, count, host, picked }: { space: Space; ind
   const statuses = sp.tabs.flatMap((x) => (x.status ? [x.status] : [])).sort((a, b) => RANK[b] - RANK[a]);
   // like the desktop app: a space opens on the tab looked at last, its tabs go on top
   const openIt = () => {
+    if (justDragged()) return;
     const address = paneOfSpace(world, profileId, sp.id);
     if (address) nav.pane(profileId, address);
     else nav.space(profileId, sp.id);
@@ -355,8 +418,8 @@ function SpaceRow({ space: sp, index, count, host, picked }: { space: Space; ind
         { label: "Move down", icon: ArrowDown, disabled: index === count - 1, onPress: () => attempt("Move", () => session.do({ command: "space.move", args: { id: sp.id, to: index + 1 } })) },
       ],
     });
-  return (
-    <Click style={[s.row, picked && s.picked]} onPress={openIt} onLongPress={menu} accessibilityRole="button">
+  return grip(
+    <Click style={[s.row, picked && s.picked]} onPress={openIt} onLongPress={() => !justDragged() && menu()} accessibilityRole="button">
       {(hovered) => (
         <>
           <SpaceAvatar name={sp.name} color={sp.color} size={18} />
@@ -375,7 +438,7 @@ function SpaceRow({ space: sp, index, count, host, picked }: { space: Space; ind
           {hovered ? <IconClick icon={Ellipsis} label={`More for ${sp.name}`} box={20} size={14} onPress={menu} /> : <Text style={[s.count, { minWidth: 20, textAlign: "right" }]}>{sp.tabs.length}</Text>}
         </>
       )}
-    </Click>
+    </Click>,
   );
 }
 

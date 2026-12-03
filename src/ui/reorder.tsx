@@ -31,6 +31,8 @@ type Api = {
   end: (index: number) => boolean;
 };
 
+/** `press` (a mouse): the pointer moves this far with the button down before the row lifts (pt) */
+const PRESS_SLOP = 4;
 /** how long a row is held before it lifts (ms) */
 const HOLD = 450;
 /** how far the finger moves after the lift before it is a drag, not a hold (pt) */
@@ -45,7 +47,7 @@ const topOf = (h: number[], i: number) => {
   return y;
 };
 
-export function ReorderList({ ids, renderRow, onMove, onDragging, scroll, background }: { ids: string[]; renderRow: (id: string, index: number, grip: Grip) => ReactNode; onMove: (id: string, to: number) => void; onDragging?: (on: boolean) => void; scroll?: ReorderScroll; /** row background while lifted (default: the card colour) */ background?: string }) {
+export function ReorderList({ ids, renderRow, onMove, onDragging, scroll, background, press }: { ids: string[]; renderRow: (id: string, index: number, grip: Grip) => ReactNode; onMove: (id: string, to: number) => void; onDragging?: (on: boolean) => void; scroll?: ReorderScroll; /** row background while lifted (default: the card colour) */ background?: string; /** desktop (a mouse): press and drag lifts the row at once, no still hold first (then `onHold` never fires) */ press?: boolean }) {
   const active = useSharedValue(-1);
   const target = useSharedValue(-1);
   const moved = useSharedValue(false);
@@ -159,7 +161,7 @@ export function ReorderList({ ids, renderRow, onMove, onDragging, scroll, backgr
       {ids.map((id, i) => (
         <Row key={id} index={i} shared={shared} background={background} onLayout={onLayout(id)}>
           {renderRow(id, i, (node, onHold) => (
-            <Hold index={i} api={api} onHold={onHold}>
+            <Hold index={i} api={api} onHold={onHold} press={press}>
               {node}
             </Hold>
           ))}
@@ -170,9 +172,8 @@ export function ReorderList({ ids, renderRow, onMove, onDragging, scroll, backgr
 }
 
 /** the held part of a row: a pan that starts only after a still hold, so taps and scrolling pass through */
-function Hold({ index, api, onHold, children }: { index: number; api: Api; onHold?: () => void; children: ReactNode }) {
-  const pan = Gesture.Pan()
-    .activateAfterLongPress(HOLD)
+function Hold({ index, api, onHold, press, children }: { index: number; api: Api; onHold?: () => void; press?: boolean; children: ReactNode }) {
+  const pan = (press ? Gesture.Pan().minDistance(PRESS_SLOP) : Gesture.Pan().activateAfterLongPress(HOLD))
     .onStart((e) => api.begin(index, e.translationX, e.translationY, e.absoluteY))
     .onUpdate((e) => api.move(index, e.translationX, e.translationY, e.absoluteY))
     .onFinalize(() => {
