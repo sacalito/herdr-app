@@ -144,6 +144,17 @@ t.attachCustomKeyEventHandler((e) => {
     if (e.type === "keydown") sendKeys("\x1b\r");
     return false;
   }
+  // Ctrl+letter (and Ctrl+@ [ \ ] ^ _ Space) from a hardware keyboard: its control code, worked out here from
+  // e.key. xterm uses e.keyCode for it, which WebKit on an iPad / a Mac ("Designed for iPad") can leave at 0:
+  // Ctrl+C did nothing there (2026-12-03).
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+    const c = e.key === " " ? 64 : e.key.toUpperCase().charCodeAt(0);
+    if (c >= 64 && c <= 95) {
+      if (e.type === "keydown") sendKeys(String.fromCharCode(c - 64));
+      e.preventDefault();
+      return false;
+    }
+  }
   if (e.metaKey && !e.ctrlKey && !e.altKey) {
     const k = e.key.toLowerCase();
     const down = e.type === "keydown";
