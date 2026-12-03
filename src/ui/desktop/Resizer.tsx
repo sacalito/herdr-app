@@ -6,7 +6,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useTheme } from "../theme";
 
 /** how wide the strip that takes the pointer is (the line drawn is thinner) */
-const GRAB = 9;
+const GRAB = 13;
 
 // The gesture callbacks only pass plain values on: Reanimated copies what they close over.
 function makeGesture(hover: (on: boolean) => void, move: (dx: number) => void, end: (dropped: boolean) => void, reset: () => void) {
@@ -56,10 +56,14 @@ export function SidebarResizer({ onDrag, onDrop, onReset, active }: { onDrag: (d
   const [hovered, setHovered] = useState(false);
   const [edge] = useState(() => new EdgeDrag());
   useEffect(() => edge.listen({ hover: setHovered, drag: onDrag, drop: onDrop, reset: onReset }), [edge, onDrag, onDrop, onReset]);
+  const on = active || hovered;
   return (
     <GestureDetector gesture={edge.gesture}>
-      <View accessibilityLabel="Resize the sidebar" style={{ position: "absolute", top: 0, bottom: 0, right: -Math.floor(GRAB / 2), width: GRAB, zIndex: 5, alignItems: "center" }}>
-        <View style={{ flex: 1, width: active || hovered ? 2 : 0, backgroundColor: t.colors.accent, opacity: active ? 1 : 0.7 }} />
+      <View accessibilityLabel="Resize the sidebar" style={{ position: "absolute", top: 0, bottom: 0, right: -Math.floor(GRAB / 2), width: GRAB, zIndex: 5, alignItems: "center", justifyContent: "center" }}>
+        {/* an iPad app on a Mac cannot show the Mac's resize cursor: the edge shows itself instead */}
+        <View style={{ position: "absolute", top: 0, bottom: 0, width: on ? 3 : 0, backgroundColor: t.colors.accent, opacity: active ? 1 : 0.75 }} />
+        {/* the grip, always there: where to take the edge */}
+        <View style={{ width: 5, height: 36, borderRadius: 3, backgroundColor: on ? t.colors.accent : t.colors.border }} />
       </View>
     </GestureDetector>
   );
