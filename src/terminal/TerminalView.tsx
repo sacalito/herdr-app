@@ -241,6 +241,7 @@ export function TerminalView({
   const [ready, setReady] = useState(false);
   /** focus() came before the page was ready */
   const focusWanted = useRef(false);
+  const focusTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [status, setStatus] = useState<Status>({ kind: "busy", text: "Starting" });
   const [focused, setFocused] = useState(false);
   const [ctrl, setCtrl] = useState(false);
@@ -271,6 +272,24 @@ export function TerminalView({
   const send = useCallback((m: ToPage) => {
     web.current?.injectJavaScript(`window.__sacherd&&window.__sacherd.recv(${JSON.stringify(m)});true;`);
   }, []);
+
+  /**
+   * The WebView takes the keys (becomes first responder) and its terminal the focus, now and a few more times over
+   * 1.5 s while it stays shown: a WebView just put on screen (a tab opened for the first time on the Mac) is not in
+   * its window yet and refuses the first try, and the page then has the focus while the keys go elsewhere.
+   */
+  const pushFocus = useCallback(() => {
+    focusTimers.current.forEach(clearTimeout);
+    const go = () => {
+      if (!activeRef.current) return;
+      // Android: the WebView itself must hold the focus before its input can raise the keyboard
+      web.current?.requestFocus();
+      send({ t: "focus" });
+    };
+    go();
+    focusTimers.current = [150, 400, 800, 1500].map((ms) => setTimeout(go, ms));
+  }, [send]);
+  useEffect(() => () => focusTimers.current.forEach(clearTimeout), []);
 
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const say = useCallback((text: string) => {
@@ -424,15 +443,14 @@ export function TerminalView({
       // asked to focus before the page was ready (a new tab on the Mac takes the keys at once)
       if (focusWanted.current) {
         focusWanted.current = false;
-        web.current?.requestFocus();
-        send({ t: "focus" });
+        pushFocus();
       }
     } else {
       focusWanted.current = false;
       send({ t: "blur" });
       send({ t: "searchEnd" });
     }
-  }, [active, ready, send, applySize]);
+  }, [active, ready, send, applySize, pushFocus]);
 
   // In the background every stream is closed (no bytes for a screen nobody sees). Back in the foreground the
   // shown terminal attaches at once (this viewer is here again, its size counts again); hidden ones follow
@@ -631,11 +649,10 @@ export function TerminalView({
       focusWanted.current = true;
       return;
     }
-    // Android: the WebView itself must hold the focus before its input can raise the keyboard
-    web.current?.requestFocus();
-    send({ t: "focus" });
-  }, [send]);
+    pushFocus();
+  }, [pushFocus]);
   const blur = useCallback(() => {
+    focusTimers.current.forEach(clearTimeout);
     send({ t: "blur" });
     Keyboard.dismiss();
   }, [send]);
