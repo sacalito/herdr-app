@@ -28,8 +28,10 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   TypeScript (`server/hc/connection.ts`, `server/herdr.ts`, `server/layout.ts`) instead of rewriting them.
 
 ## Releases (how a change reaches the phones)
-- **JS-only change**: push to `main` -> `ota.yml` publishes an OTA update -> every installed build (TestFlight, APK,
-  Play) gets it on its next launch (section below).
+- **JS-only change**: commit on `main`, then `tools/deploy.sh` (checks + bundle, publish the OTA from this checkout,
+  then `git push`; since 2026-12-03, no runner) -> every installed build (TestFlight, APK, Play) gets it on its next
+  launch, sees "Update ready · Restart" when it comes to the front (`src/ui/update-banner.tsx`), and gets a push.
+  A plain push publishes nothing.
 - **iOS native build**: `git push origin main:testflight` -> `testflight.yml` on the Mac mini runner: version =
   `app.json` `expo.version`, build number = App Store Connect's last + 1, upload, tag `testflight/<v>-<b>`, internal
   testers, then external group "Testers" + Beta App Review submission (`tools/ios/add-to-external-testing.mjs`, like MB). `git push origin testflight:release` -> `release.yml` submits the newest TestFlight build for App Review
@@ -57,10 +59,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   package with native code, Expo SDK, `app.json` (plugins, permissions, icons; not `version`), `plugins/`,
   `modules/`, `package.json` scripts, `.gitignore`. `targets/` (widget, share extension) is NOT in the fingerprint:
   an OTA does not reach the widget or the extension; ship those changes in a native build.
-- **Publishing**: `.github/workflows/ota.yml` (runner `sacherd-android` since 2026-12-01, two runners: runs next to
-  CI's Android build) on every push to `main` (and after each TestFlight / Android release):
-  typecheck, lint, tests and `expo export` side by side (~1 min less than in a row), then
-  `tools/ota/ota.mjs publish --if-native-build --skip-unchanged --no-export`: only to runtimes that have a
+- **Publishing**: `tools/deploy.sh` from a checkout (env `OTA_PUBLISH_TOKEN` + `EXPO_PUBLIC_SACHERD_CRASH_TOKEN`, or
+  `OTA_ENV_FILE`); `.github/workflows/ota.yml` (runner `sacherd-android`) only after each TestFlight / Android
+  release and by hand. Both: typecheck, lint, tests and `expo export` side by side, then
+  `tools/ota/ota.mjs publish --if-native-build --skip-unchanged --no-export` (`--runtime R` = to an older installed
+  build, when the JS does not need the native change): only to runtimes that have a
   registered native build. Otherwise it prints "native change: needs a TestFlight/APK build" and ships nothing.
   `testflight.yml` / `android-release.yml` pin the runtime into the binary (`EXPO_UPDATES_FINGERPRINT_OVERRIDE`,
   also `tools/android/release.sh`) and register it after the upload. Actions secret: `OTA_PUBLISH_TOKEN`.

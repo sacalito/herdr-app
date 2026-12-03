@@ -3,16 +3,15 @@
 # For each platform: runtime version (fingerprint) of main -> if a native build with that runtime is registered
 # on sacherd.sacal.dev/updates (testflight.yml / android-release.yml do it), checks pass, and main is not already
 # what it runs: expo export + publish. Otherwise prints why ("native change: needs a TestFlight/APK build").
-# Runs on every push to main, after every successful TestFlight / Android release (main's JS reaches the new
-# binary when the runtime matches) and by hand. Talks only to the Worker: secret OTA_PUBLISH_TOKEN, nothing else.
+# Runs after every successful TestFlight / Android release (main's JS reaches the new binary when the runtime
+# matches) and by hand. NOT on push (2026-12-03): a JS change is deployed from a checkout with tools/deploy.sh
+# (publish, then push), so it never waits for a runner. Talks only to the Worker: secret OTA_PUBLISH_TOKEN, nothing else.
 # Never add pull_request triggers here (public repo, the token publishes to every phone).
 # Slack via n8n slack-notify: a published update -> dev-logs, a failed run -> dev-warnings. Nothing when skipped.
 
 name: OTA update
 
 on:
-  push:
-    branches: [main]
   workflow_run:
     workflows: [TestFlight upload, Android release]
     types: [completed]

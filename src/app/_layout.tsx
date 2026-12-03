@@ -38,6 +38,7 @@ import { SessionProvider, useHosts, useSessionControl } from "../ui/session-cont
 import { watchShares } from "../ui/share";
 import { useLooking } from "../ui/looking";
 import { TerminalPool } from "../ui/terminal-slot";
+import { UpdateBanner } from "../ui/update-banner";
 import { WidgetSync } from "../ui/widget-sync";
 import { useTheme } from "../ui/theme";
 import { checkForUpdateDaily } from "../ui/update";
@@ -95,6 +96,7 @@ export default function RootLayout() {
                 {isDesktop && <SettingsDialog />}
               </LockGate>
               <OverlayHost />
+              <UpdateBanner />
             </SessionProvider>
           </ThemeProvider>
         </KeyboardProvider>
