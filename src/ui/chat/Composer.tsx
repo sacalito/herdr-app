@@ -17,7 +17,7 @@ import { quote } from "../format";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
-import { isMac } from "../platform";
+import { isDesktop, isMac } from "../platform";
 import { clearAgent } from "../push-clear";
 import { alpha, font, themed, useTheme } from "../theme";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
@@ -354,6 +354,9 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             selectionColor={t.colors.accent}
             keyboardAppearance={t.light ? "light" : "dark"}
             multiline
+            // Mac: Return sends (a native key command turns Shift+Return into a new line, modules/sacherd-keys)
+            submitBehavior={isDesktop ? "submit" : undefined}
+            onSubmitEditing={isDesktop ? send : undefined}
             textAlignVertical="center"
             accessibilityLabel="Message"
           />

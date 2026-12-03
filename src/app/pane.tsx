@@ -71,7 +71,8 @@ export default function PaneScreen() {
 
   // a pane opens on the view it was left on (kept per host + address, also across restarts), unless the
   // route asks for one; never seen before: Chat for an agent, Terminal for a plain terminal
-  const startView = (): ViewKind => params.view ?? prefs().paneViews[key] ?? (agent || !pane ? "chat" : "terminal");
+  // a Mac opens a pane on its terminal unless it was left on the chat; phones open an agent on its chat
+  const startView = (): ViewKind => params.view ?? prefs().paneViews[key] ?? (!isDesktop && (agent || !pane) ? "chat" : "terminal");
   const [view, setViewState] = useState<ViewKind>(startView);
   // the terminal is mounted on its first visit and kept, so coming back to it is instant
   const [terminalMounted, setTerminalMounted] = useState(view === "terminal");
