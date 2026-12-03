@@ -1,13 +1,14 @@
 // The saved hosts: switch to one, edit or delete it, add another, or open the demo. "Keep connected" holds a
 // host open next to the one in use; Home then shows them together.
 import { router } from "expo-router";
-import { Check, FlaskConical, Pencil, Plus, Server, Trash2 } from "lucide-react-native";
+import { Check, FlaskConical, Laptop, Pencil, Plus, Server, Trash2 } from "lucide-react-native";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Profile } from "../core/contract";
 import * as haptics from "../ui/haptics";
 import { Button, Card, Center, Header, Hint, IconButton, Row, Screen, SectionTitle, Separator, Tap } from "../ui/kit";
 import { attempt, confirm, sheet } from "../ui/overlay";
+import { isDesktop } from "../ui/platform";
 import { usePrefs } from "../ui/prefs";
 import { DEMO_PROFILE, deleteProfile, useProfiles } from "../ui/profiles";
 import { useHosts, useSessionControl } from "../ui/session-context";
@@ -88,6 +89,13 @@ export default function Hosts() {
             ))}
           </Card>
           <Button label="Add a host" icon={Plus} kind="ghost" onPress={() => router.push("/profile")} style={{ marginHorizontal: GUTTER, marginTop: 12, height: 48 }} />
+          {/* Mac: its own terminals, as one more host (SSH to itself: an iPad app cannot start a shell) */}
+          {isDesktop && !saved.some((p) => p.host === "127.0.0.1" || p.host === "localhost") && (
+            <>
+              <Button label="Add this Mac" icon={Laptop} kind="ghost" onPress={() => router.push({ pathname: "/profile", params: { preset: "this-mac" } })} style={{ marginHorizontal: GUTTER, marginTop: 8, height: 48 }} />
+              <Hint style={{ marginHorizontal: GUTTER + 4 }}>Its own spaces and terminals, next to your other hosts and not shared with them. On this Mac: System Settings &gt; General &gt; Sharing &gt; Remote Login on, and herdr-core installed.</Hint>
+            </>
+          )}
           {saved.length > 1 && (
             <>
               <SectionTitle>Keep connected</SectionTitle>

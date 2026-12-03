@@ -2,7 +2,7 @@
 // Everything is kept on this phone only (profiles.ts); secrets in the Keychain / Keystore.
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
-import { File } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 import { router, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardPaste, Copy, FileKey2, Fingerprint, KeyRound, ShieldCheck, Sparkles, X } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
@@ -16,6 +16,7 @@ import { authorizedKeysLine, generateKey, looksLikePrivateKey, publicKeyOf } fro
 import { Button, Card, Center, Field, Header, Hint, IconButton, Row, Screen, Segmented } from "../ui/kit";
 import { CopyBox } from "../ui/copy-box";
 import { toast } from "../ui/overlay";
+import { prefs, setPrefs } from "../ui/prefs";
 import { blankProfile, keyMeta, loadSecrets, profileById, saveProfile, type KeyMeta } from "../ui/profiles";
 import { ProtectedReadError, bestProtection, type Protection } from "../ui/storage";
 import { useSessionControl } from "../ui/session-context";
@@ -33,17 +34,24 @@ const useStyles = themed((t) => ({
   warn: { color: t.colors.working, fontFamily: font.regular, fontSize: 12.5, lineHeight: 18, marginTop: 2, marginBottom: 12 },
 }));
 
+/** The Mac the app runs on, reached over SSH (Remote Login): an iPad app on a Mac cannot start a shell itself. */
+function thisMac(): Profile {
+  // the app's container sits in the user's home: /Users/<name>/Library/Containers/...
+  const user = /\/Users\/([^/]+)\//.exec(decodeURIComponent(Paths.document.uri))?.[1] ?? "";
+  return { ...blankProfile(), name: "This Mac", host: "127.0.0.1", user, command: "zsh -lc 'herdr-core connect'" };
+}
+
 export default function ProfileForm() {
   const s = useStyles();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, preset } = useLocalSearchParams<{ id?: string; preset?: string }>();
   const existing = useMemo(() => (id ? profileById(id) : undefined), [id]);
   const { open, profile: active, locked } = useSessionControl();
   // sent here because this host's key can no longer be read: straight to a new key
   const keyGone = !!existing && locked?.profile.id === existing.id && locked.kind === "invalidated";
 
-  const [p, setP] = useState<Profile>(() => existing ?? blankProfile());
+  const [p, setP] = useState<Profile>(() => existing ?? (preset === "this-mac" ? thisMac() : blankProfile()));
   const [port, setPort] = useState(String(p.port));
   const [keyMode, setKeyMode] = useState<KeyMode>("generate");
   const [replaceKey, setReplaceKey] = useState(!existing || keyGone);
@@ -172,6 +180,8 @@ export default function ProfileForm() {
         };
       }
       await saveProfile(profile, secrets, askBio);
+      // This Mac sits next to the host already open: both stay connected (Hosts > Keep connected)
+      if (!existing && preset === "this-mac") setPrefs({ keepConnected: [...new Set([...prefs().keepConnected, ...(active ? [active.id] : []), profile.id])] });
       haptics.success();
       if (!existing || active?.id === profile.id || locked?.profile.id === profile.id) {
         await open(profile);
