@@ -9,6 +9,8 @@
 // The rules for the buttons (src/core/push-answer.ts): no hub / turn, wrong hub, moved on = nothing is sent.
 // The categories and action ids are the native side's (targets/notifications.ts). Everything here also works
 // with a local notification: Settings > Notifications > "Send a test notification".
+// The same token also goes to the update server (src/ui/update-push.ts) for "Sac Herd update ready" pushes
+// (data {kind: "ota"}): a tap on one only opens the app.
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
@@ -24,9 +26,14 @@ import { toast } from "./overlay";
 import { setPrefs, usePrefs } from "./prefs";
 import { DEMO_PROFILE } from "./profiles";
 import { useHosts, type HostView } from "./session-context";
+import { syncUpdatePush } from "./update-push";
 
 export const pushSupported = Platform.OS === "ios" || Platform.OS === "android";
 const CHANNEL = "agents";
+/** the Android channel of "Sac Herd update ready" (sent by the site repo's workers/push.ts) */
+const UPDATES_CHANNEL = "updates";
+/** Notifications.AndroidImportance.DEFAULT (sound, no heads-up) */
+const IMPORTANCE_DEFAULT = 5 as Notifications.AndroidImportance;
 /** Notifications.AndroidImportance.HIGH (heads-up, with sound) */
 const IMPORTANCE_HIGH = 6 as Notifications.AndroidImportance;
 
@@ -99,6 +106,7 @@ async function register(host: HostView, token: string) {
 export async function setPush(on: boolean): Promise<boolean> {
   if (!on) {
     setPrefs({ push: false });
+    syncUpdatePush(false, null);
     return true;
   }
   if (!pushSupported) {
@@ -226,7 +234,10 @@ export function PushBridge() {
   useEffect(() => {
     if (!pushSupported) return;
     registerNotificationCategories().catch(() => {});
-    if (Platform.OS === "android") Notifications.setNotificationChannelAsync(CHANNEL, { name: "Agents", description: "An agent needs you or is done", importance: IMPORTANCE_HIGH }).catch(() => {});
+    if (Platform.OS === "android") {
+      Notifications.setNotificationChannelAsync(CHANNEL, { name: "Agents", description: "An agent needs you or is done", importance: IMPORTANCE_HIGH }).catch(() => {});
+      Notifications.setNotificationChannelAsync(UPDATES_CHANNEL, { name: "App updates", description: "A new version of Sac Herd is ready", importance: IMPORTANCE_DEFAULT }).catch(() => {});
+    }
     // in the app: its own sounds already say it (alerts.ts), and the pane on screen needs no banner
     Notifications.setNotificationHandler({
       handleNotification: async (n) => {
@@ -280,6 +291,14 @@ export function PushBridge() {
       if (ok) void readToken();
     });
   }, [push]);
+
+  // the update server knows this phone's token while push is on (and forgets it when off); checked again on foreground
+  useEffect(() => {
+    if (!pushSupported) return;
+    syncUpdatePush(push, token);
+    const sub = AppState.addEventListener("change", (s) => s === "active" && syncUpdatePush(push, token));
+    return () => sub.remove();
+  }, [push, token]);
 
   // every connected host knows this phone's token (again after a reconnect: a new session)
   useEffect(() => {

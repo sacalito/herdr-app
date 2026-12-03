@@ -21,7 +21,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
 - No bloat. The app talks to herdr-core only (SSH -> `hc connect`); no server of its own. Only exceptions: it asks
-  `sacherd.sacal.dev/updates` for JS updates and sends crash reports to `sacherd.sacal.dev/crashes` (both below).
+  `sacherd.sacal.dev/updates` for JS updates, registers its push token there for "update ready" pushes, and sends
+  crash reports to `sacherd.sacal.dev/crashes` (all below).
 - Built to work with herdr-web (`~/github/sacalito/herdr-web`) on one hub: same core, same spaces/tabs, push sent by
   herdr-web (below). A change to either side of that = check the other repo.
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
@@ -45,7 +46,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   runner on pushes, hosted on pull requests) and native iOS build (Mac mini runner, pushes only). Public repo: a
   self-hosted runner never takes a `pull_request` job. Two runners with that label on one box (2026-12-01): two jobs at once, a third waits.
 - **Push notifications** are sent by herdr-web on the hub (APNs + FCM), not by this repo; the app only registers its
-  device token in the hub's `sacherd-push` document.
+  device token in the hub's `sacherd-push` document. One exception: "Sac Herd update ready" (below, OTA updates).
 - **Actions secrets** (values in the owner's private secrets repo): App Store Connect key/ids, Apple team id, Mac login
   password, Android keystore + password, `SACHERD_GOOGLE_SERVICES_JSON_B64`, `PLAY_SERVICE_ACCOUNT_JSON`,
   `OTA_PUBLISH_TOKEN`, `SACHERD_CRASH_TOKEN`, n8n Slack webhook.
@@ -79,6 +80,12 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   node tools/ota/ota.mjs rollback ios <update-id>     # back to an older update (re-served as a new one)
   ```
   The next `ota.yml` run on `main` publishes again: roll back, then fix or revert on `main`.
+- **"Update ready" pushes** (2026-12-03): while Settings > Notify me is on, `src/ui/update-push.ts` sends the push
+  token + platform + runtime + channel to `sacherd.sacal.dev/updates/devices` (again on token / runtime change and
+  weekly; `DELETE` when turned off; rules in `src/core/update-push.ts`). Same token as crash reports
+  (`EXPO_PUBLIC_SACHERD_CRASH_TOKEN`): none = nothing sent. Every publish then pushes "Sac Herd update ready" (site
+  `workers/push.ts`) with data `{kind: "ota", updateId}`: a tap only opens the app, never an agent alert
+  (`readAnswer`, the clear task and the sweep ignore it). Android channel `updates` (made in `PushBridge`).
 
 ## Crash reports (since 2026-12-02)
 - `src/ui/crash-log.ts` saves the last fatal JS error (and iOS native exception); at the next launch

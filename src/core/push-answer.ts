@@ -8,6 +8,7 @@
 //   - Approve only on an option that reads like yes; none = the agent opens instead (never option 0).
 // A push without hub / turn (an older herdr-web) only opens the agent.
 import type { ChatFeed, HerdrSession } from "./contract";
+import { isUpdatePush } from "./update-push";
 
 export type PushAction = "open" | "approve" | "deny" | "reply";
 
@@ -51,8 +52,10 @@ export function deliveredAt(date: unknown, now = Date.now()): number {
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : undefined);
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
-/** A notification's data + the button pressed -> an Answer (null = not about an agent). */
+/** A notification's data + the button pressed -> an Answer (null = not about an agent: an "update ready" push
+ *  only opens the app). */
 export function readAnswer(data: unknown, action: PushAction | null, text: string | undefined | null, date: unknown, now = Date.now()): Answer | null {
+  if (isUpdatePush(data)) return null;
   const d = (data ?? {}) as Record<string, unknown>;
   const address = str(d.address);
   if (!address || !action) return null;
