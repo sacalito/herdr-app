@@ -32,8 +32,8 @@ const rowEnd = (l: string) => l.replace(/[\s│┃║]+$/, "").length;
  * The question ending at line `at`, with the rows it wrapped from joined back (the AskUserQuestion text wraps
  * over several rows): a row straight above, same indent, that was full (its next word would not fit on it).
  */
-function wrappedParagraph(lines: string[], raw: string[], at: number): string {
-  const parts = [lines[at]!.replace(QUOTE_BAR, "")];
+function wrappedParagraph(lines: string[], raw: string[], at: number, last = lines[at]!): string {
+  const parts = [last.replace(QUOTE_BAR, "")];
   const indent = indentOf(raw[at] ?? "");
   const width = Math.max(...raw.map(rowEnd));
   for (let i = at - 1; i >= Math.max(0, at - 8); i--) {
@@ -98,12 +98,23 @@ export function parsePrompt(screen: string, statusMsg?: string): ChatPrompt | nu
     for (let i = first - 1; i >= Math.max(0, first - 4); i--) {
       const l = lines[i]!;
       if (l && !RULE.test(l)) {
-        question = l;
+        question = wrappedParagraph(lines, raw, i);
         break;
       }
     }
   }
   if (!question) question = statusMsg?.trim() || "The agent is waiting";
+
+  // an option label that wrapped: its full row goes on with the row under it (not a description under a short label)
+  const width = Math.max(...raw.map(rowEnd));
+  for (const o of menu) {
+    for (let i = o.line + 1; i < Math.min(lines.length, o.line + 4); i++) {
+      const l = lines[i]!;
+      if (!l || RULE.test(l) || OPTION.test(l) || MENU_HINT.test(l)) break;
+      if (rowEnd(raw[i - 1] ?? "") + 1 + (l.split(/\s/)[0] ?? "").length <= width) break;
+      o.label += " " + l;
+    }
+  }
 
   const selectedIdx = Math.max(0, menu.findIndex((o) => o.selected));
   const options = menu.map((o, idx) => {
@@ -439,9 +450,10 @@ export function parseSelectMenu(screen: string, statusMsg?: string): ChatPrompt 
     return { label: cleanLabel(label), keys: [...Array(Math.abs(d)).fill(d > 0 ? "down" : "up"), "enter"] };
   });
   let question = "";
+  const raw = screen.split("\n");
   for (let i = top - 1; i >= Math.max(0, top - 12) && !question; i--) {
     const q = lines[i]!.indexOf("?");
-    if (q >= 0) question = lines[i]!.slice(0, q + 1).trim();
+    if (q >= 0) question = wrappedParagraph(lines, raw, i, lines[i]!.slice(0, q + 1));
   }
   if (!question) question = statusMsg?.trim() || "The agent is waiting";
   if (!options.some((o) => /^(no\b|cancel|exit)/i.test(o.label))) options.push({ label: "Cancel", keys: ["esc"] });

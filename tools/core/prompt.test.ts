@@ -258,6 +258,49 @@ describe("AskUserQuestion with a wrapped question (seen 2026-12-02)", () => {
   });
 });
 
+describe("wrapped rows on a narrow screen", () => {
+  test("a long option label keeps its wrapped row, (esc) included", () => {
+    const perm = `
+ Bash command
+
+   npm test --workspace packages/api
+   Run the API tests
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for npm test
+      commands in /root/github/sacalito/app
+   3. No, and tell Claude what to do
+      differently (esc)
+`;
+    const p = parsePrompt(perm)!;
+    expect(p.options.map((o) => o.label)).toEqual(["Yes", "Yes, and don't ask again for npm test commands in /root/github/sacalito/app", "No, and tell Claude what to do differently"]);
+  });
+  test("a menu without numbers: the whole question", () => {
+    const trust = `
+ Quick safety check: Is this a project you created
+ or one you trust? (Like your own code, a well-known
+ open source project, or work from your team)
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+`;
+    expect(parseSelectMenu(trust)!.question).toBe("Quick safety check: Is this a project you created or one you trust?");
+  });
+  test("a question with no ? mark: every row of it", () => {
+    const noq = `
+ Claude wants to run this command and it needs your
+ approval before it goes ahead
+
+ ❯ 1. Yes
+   2. No
+`;
+    expect(parsePrompt(noq)!.question).toBe("Claude wants to run this command and it needs your approval before it goes ahead");
+  });
+});
+
 describe("first run / sign-in screens (parseSetup)", () => {
   const signIn = `
  Welcome to Claude Code v2.1.334
