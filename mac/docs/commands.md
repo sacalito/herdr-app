@@ -151,7 +151,7 @@ Take a terminal's pane away and disable core keep; it keeps running (a sub-agent
 
 ## `terminal.right_click`
 
-Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: "program" or "menu" (Herdr's, the default). Shift+right-click is always the menu.
+Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: "program" or "menu" (Sac Herd's, the default). Shift+right-click is always the menu.
 
 | Argument | Required |
 |---|---|
@@ -348,7 +348,7 @@ No arguments.
 
 ## `terminal.scroll`
 
-Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: "top" (oldest history) or "bottom" (the live screen). This scrolls Herdr's view, not the program.
+Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: "top" (oldest history) or "bottom" (the live screen). This scrolls Sac Herd's view, not the program.
 
 | Argument | Required |
 |---|---|
@@ -556,7 +556,7 @@ Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboa
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Sac Herd and herdr-core now.
 
 No arguments.
 
@@ -600,13 +600,13 @@ No arguments.
 
 ## `app.update`
 
-Restart into the update Herdr downloaded (your terminals keep running).
+Restart into the update Sac Herd downloaded (your terminals keep running).
 
 No arguments.
 
 ## `app.restart`
 
-Restart Herdr without requiring a downloaded update (your terminals keep running).
+Restart Sac Herd without requiring a downloaded update (your terminals keep running).
 
 No arguments.
 

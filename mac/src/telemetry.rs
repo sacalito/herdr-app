@@ -25,7 +25,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: u32 = 1;
-const ENDPOINT: &str = "https://telemetry.herdr.dev/v1/report";
+// TODO(sacherd): no telemetry server of ours. Empty = nothing is sent.
+const ENDPOINT: &str = "";
 /// Frozen reports older than this are dropped unsent.
 const KEEP_DAYS: i64 = 7;
 const TICK: Duration = Duration::from_secs(30);
@@ -86,6 +87,10 @@ fn env_off() -> Option<&'static str> {
 
 fn read_env_off() -> Option<&'static str> {
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    // Sac Herd: off by default. Nothing is collected unless a run names a server.
+    if set("HERDR_TELEMETRY_URL").is_none() {
+        return Some("sacherd");
+    }
     let truthy = |v: String| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
     if set("DO_NOT_TRACK").is_some_and(truthy) {
         return Some("DO_NOT_TRACK");
@@ -101,7 +106,7 @@ fn read_env_off() -> Option<&'static str> {
 fn endpoint() -> Option<String> {
     match std::env::var("HERDR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
         Some(url) => Some(url),
-        None => option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),
+        None => option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()).filter(|u| !u.is_empty()),
     }
 }
 
