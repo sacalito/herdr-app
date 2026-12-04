@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, home, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, home, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -11,7 +11,6 @@ const SECTIONS = [
   { id: "machines", title: "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
-  { id: "privacy", title: "Privacy", icon: "shield" },
 ];
 
 const LOOKS = { sacherd: "Sac Herd" };
@@ -36,11 +35,12 @@ export default class Settings extends View {
     this.renameInput = InputState.new();
     this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
     this.renameInput.on("blur", (_e, cx) => { this.renameFocused = false; cx.notify(); });
-    this.renameInput.on("change", (_e, cx) => { if (this.machineEdit?.action === "rename") this.machineEdit.name = this.renameInput.value(); cx.notify(); });
-    this.renameInput.on("submit", (_e, cx) => {
+    this.renameInput.on("change", (_e, cx) => {
       const edit = this.machineEdit;
-      if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
+      if (edit && ["rename", "rename-host", "host-name"].includes(edit.action)) { edit.name = this.renameInput.value(); edit.error = null; }
+      cx.notify();
     });
+    this.renameInput.on("submit", (_e, cx) => this.submitRename(cx));
     // Sac Herd: sizes typed in, like its Mac layout: the app's text as a percent (zoom), the terminal's font in px.
     this.sizeInputs = {};
     for (const key of ["zoom", "font_size"]) {
@@ -51,7 +51,6 @@ export default class Settings extends View {
     }
     this.person = {};
     this.raw = null;
-    this.showData = false;
     this.machineList = null;
     this.machineLoading = false;
     this.machineError = null;
@@ -74,7 +73,7 @@ export default class Settings extends View {
     this.addForm = null; // { where: "host" | "mac", busy, error }
     this.fields = {};
     for (const [key, placeholder] of [
-      ["hostTarget", "user@host"], ["hostContainer", "none (herdr-core runs on the host itself)"], ["hostKey", "~/.ssh/id_ed25519 (empty: ssh's own keys)"],
+      ["hostName", "a name for it, like Office hub (empty: user@host)"], ["hostTarget", "user@host"], ["hostContainer", "none (herdr-core runs on the host itself)"], ["hostKey", "~/.ssh/id_ed25519 (empty: ssh's own keys)"],
       ["addTarget", "user@host, user@host:port or a Host from ~/.ssh/config"], ["addName", "name (empty: the host's name)"],
     ]) {
       const f = (this.fields[key] = { state: InputState.new({ placeholder }), focused: false });
@@ -656,7 +655,12 @@ export default class Settings extends View {
 
   machineAction(machine, action, cx, name) {
     if (this.machineBusy[machine]) return;
-    if (action === "rename" && (!name?.trim() || name.trim() === machine)) return;
+    if (action === "rename") {
+      const edit = this.machineEdit?.machine === machine ? this.machineEdit : null;
+      if (name?.trim() === machine) { this.machineEdit = null; this.handle.focus(); cx.notify(); return; }
+      const error = this.nameError(name, (this.machineList ?? []).map((m) => m.name));
+      if (error) { if (edit) edit.error = error; cx.notify(); return; }
+    }
     this.machineBusy[machine] = action;
     delete this.machineResults[machine];
     this.machineEdit = null;
@@ -665,7 +669,7 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       try {
         const args = ["machine", action, machine];
-        if (action === "rename") args.push(name.trim());
+        if (action === "rename") args.push(name.trim(), "--json");
         const r = await hc(args);
         let payload = null;
         try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
@@ -681,6 +685,121 @@ export default class Settings extends View {
         delete this.machineBusy[machine];
       }
       await this.loadMachines();
+      cx.notify();
+    });
+  }
+
+  // A machine's name as hc takes it: one word of letters, digits, dots, dashes and underscores, at most
+  // 32 long, not the name of another machine in that list. Null when fine, else what to tell the person.
+  nameError(name, taken = []) {
+    name = String(name ?? "").trim();
+    if (!name) return "Type a name.";
+    if (name.length > 32) return "A name is at most 32 characters.";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return "A name is letters, digits, dots, dashes and underscores (no spaces), starting with a letter or digit.";
+    if (taken.includes(name)) return `${name} is already a machine there.`;
+    return null;
+  }
+
+  // Opens the one rename field for `machine`: "rename" (this Mac's core), "rename-host" (the host's list,
+  // then this Mac), "host-name" (the host's own display name in hub.env).
+  openRename(machine, action, value, cx) {
+    this.machineEdit = { machine, action, name: value, error: null };
+    this.renameInput.set_value(value);
+    this.renameInput.set_selected_range({ start: 0, end: encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, "_").length });
+    this.renameFocused = true;
+    this.renameInput.focus();
+    cx.notify();
+  }
+
+  submitRename(cx) {
+    const edit = this.machineEdit;
+    if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
+    else if (edit?.action === "rename-host") {
+      const m = (this.hostList ?? []).find((x) => x.name === edit.machine);
+      if (m) this.renameOnHost(m, edit.name, cx);
+    } else if (edit?.action === "host-name") this.saveHostName(edit.name, cx);
+  }
+
+  renameField(t) {
+    return Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground);
+  }
+
+  // Rename a host machine: on the host first (its list is the phone app's and herdr-web's too), then on
+  // this Mac's own core when it has it, so the two lists keep the same name and nothing is added twice.
+  renameOnHost(m, name, cx) {
+    if (this.machineBusy[m.name]) return;
+    const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
+    name = String(name ?? "").trim();
+    if (name === m.name) { this.machineEdit = null; this.handle?.focus(); cx.notify(); return; }
+    const local = this.localFor(m);
+    const error = this.nameError(name, (this.hostList ?? []).map((x) => x.name))
+      ?? (local && (this.machineList ?? []).some((l) => l.name === name && l !== local) ? `${name} is already another machine on this Mac.` : null);
+    if (error) { if (edit) edit.error = error; cx.notify(); return; }
+    this.machineBusy[m.name] = "host-rename";
+    delete this.machineResults[m.name];
+    this.machineEdit = null;
+    this.handle?.focus();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.onHost(["machine", "rename", m.name, name, "--json"]);
+      delete this.machineBusy[m.name];
+      if (!r.ok) {
+        this.machineResults[m.name] = { message: `The host didn't rename it: ${r.error}`, ok: false };
+        cx.notify();
+        return;
+      }
+      this.hostList = (this.hostList ?? []).map((x) => (x.name === m.name ? { ...x, name } : x));
+      if (this.here[m.name]) { this.here[name] = this.here[m.name]; delete this.here[m.name]; }
+      const swap = (list) => [...new Set(list.map((n) => (n === m.name ? name : n)))];
+      await this.saveHubNotes((n) => { n.from_host = swap(n.from_host); n.skip_here = swap(n.skip_here); });
+      let here = null;
+      if (local && local.name !== name) {
+        try {
+          const l = await hc(["machine", "rename", local.name, name, "--json"]);
+          if (l.code !== 0) here = this.failure(l);
+        } catch (e) { here = String(e?.message ?? e); }
+      }
+      this.machineNotice = !local
+        ? `Renamed ${m.name} to ${name} on the host.`
+        : here
+          ? `Renamed ${m.name} to ${name} on the host. This Mac still calls it ${local.name}: ${here}`
+          : `Renamed ${m.name} to ${name} on the host and on this Mac.`;
+      cx.notify();
+      await this.loadMachines();
+      await this.loadHost(true);
+      cx.notify();
+    });
+  }
+
+  // The host's own name ("Office hub"): SACHERD_HUB_NAME in hub.env, for people only. Empty removes it.
+  hostNameError(name) {
+    name = String(name ?? "").trim();
+    if (name.length > 40) return "A name is at most 40 characters.";
+    // hub.env is read by sh, the name inside single quotes: nothing in it may end them.
+    if (/['"\\$`\n\r]/.test(name)) return "A name has no quotes, backslashes, $ or backticks.";
+    return null;
+  }
+
+  saveHostName(name, cx) {
+    const edit = this.machineEdit?.action === "host-name" ? this.machineEdit : null;
+    name = String(name ?? "").trim();
+    const error = this.hostNameError(name);
+    if (error) { if (edit) edit.error = error; cx.notify(); return; }
+    cx.spawn(async (cx) => {
+      try {
+        const file = this.hubEnvFile();
+        const now = await readTextFile(file);
+        const kept = String(now ?? "").split("\n").filter((line) => !/^\s*(?:export\s+)?SACHERD_HUB_NAME=/.test(line));
+        while (kept.length && kept[kept.length - 1] === "") kept.pop();
+        if (name) kept.push(`SACHERD_HUB_NAME='${name}'`);
+        const text = kept.join("\n") + "\n";
+        if (text !== now) await writeTextFile(file, text, now);
+        this.hub = { ...this.hub, raw: text, ...this.parseHubEnv(text) };
+        this.machineEdit = null;
+        this.handle?.focus();
+      } catch (e) {
+        if (edit) edit.error = `Couldn't write hub.env: ${String(e?.message ?? e)}`;
+      }
       cx.notify();
     });
   }
@@ -702,14 +821,14 @@ export default class Settings extends View {
   parseHubEnv(raw) {
     const got = {};
     for (const line of String(raw ?? "").split("\n")) {
-      const m = /^\s*(?:export\s+)?(SACHERD_HUB(?:_KEY|_CONTAINER|_SSH_OPTS)?)=(.*)$/.exec(line);
+      const m = /^\s*(?:export\s+)?(SACHERD_HUB(?:_KEY|_CONTAINER|_SSH_OPTS|_NAME)?)=(.*)$/.exec(line);
       if (m) got[m[1]] = m[2].trim().replace(/^(["'])(.*)\1$/, "$2");
     }
-    return { host: got.SACHERD_HUB || null, key: got.SACHERD_HUB_KEY || "", container: got.SACHERD_HUB_CONTAINER || "", opts: got.SACHERD_HUB_SSH_OPTS ?? null };
+    return { host: got.SACHERD_HUB || null, key: got.SACHERD_HUB_KEY || "", container: got.SACHERD_HUB_CONTAINER || "", opts: got.SACHERD_HUB_SSH_OPTS ?? null, name: got.SACHERD_HUB_NAME || "" };
   }
 
   // hub.env for these answers, or { error }. The file is read by sh: nothing in it may break out of a value.
-  hubEnvText({ host, container, key }, opts) {
+  hubEnvText({ host, container, key, name }, opts) {
     host = String(host ?? "").trim();
     container = String(container ?? "").trim();
     key = String(key ?? "").trim();
@@ -723,6 +842,9 @@ export default class Settings extends View {
     if (key) lines.push(`SACHERD_HUB_KEY='${key}'`);
     if (container) lines.push(`SACHERD_HUB_CONTAINER=${container}`);
     lines.push(`SACHERD_HUB_SSH_OPTS="${opts}"`);
+    // The host's display name (people only; sacherd-hub-core never reads it).
+    name = String(name ?? "").trim();
+    if (name && !this.hostNameError(name)) lines.push(`SACHERD_HUB_NAME='${name}'`);
     return { text: lines.join("\n") + "\n", host };
   }
 
@@ -1008,7 +1130,8 @@ export default class Settings extends View {
   // Writes hub.env (never `core` in settings.json), then asks the host for its version.
   saveHost(answers, cx) {
     const form = this.hostForm ?? (this.hostForm = {});
-    const next = this.hubEnvText(answers, this.hub?.opts ?? null);
+    const nameError = this.hostNameError(answers.name);
+    const next = nameError ? { error: nameError } : this.hubEnvText(answers, this.hub?.opts ?? null);
     if (next.error) {
       form.error = next.error;
       cx.notify();
@@ -1041,7 +1164,7 @@ export default class Settings extends View {
   submitHost(cx) {
     if (!this.hostForm) return;
     const f = this.fields;
-    this.saveHost({ host: f.hostTarget.state.value(), container: f.hostContainer.state.value(), key: f.hostKey.state.value() }, cx);
+    this.saveHost({ host: f.hostTarget.state.value(), container: f.hostContainer.state.value(), key: f.hostKey.state.value(), name: f.hostName.state.value() }, cx);
   }
 
   async testHost(cx) {
@@ -1058,7 +1181,9 @@ export default class Settings extends View {
     f.hostTarget.state.set_value(this.hub?.host ?? "");
     f.hostContainer.state.set_value(this.hub?.host ? this.hub.container : "herdr-web");
     f.hostKey.state.set_value(this.hub?.key ?? "");
+    f.hostName.state.set_value(this.hub?.host ? this.hub.name ?? "" : "");
     this.hostForm = {};
+    this.machineEdit = null;
     this.addForm = null;
     f.hostTarget.focused = true;
     f.hostTarget.state.focus();
@@ -1103,12 +1228,13 @@ export default class Settings extends View {
     const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
     const color = here.kind === "connected" ? t.ansi2 : ["connecting", "adding"].includes(here.kind) ? t.working : here.kind === "unreachable" ? t.blocked : t.dim;
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
-    if (busy) controls.child(this.spinner(t, busy === "host-rm" ? "Removing from the host…" : busy === "update" ? "Updating…" : "Removing…"));
+    if (busy) controls.child(this.spinner(t, busy === "host-rm" ? "Removing from the host…" : busy === "host-rename" ? "Renaming on the host…" : busy === "rename" ? "Renaming…" : busy === "update" ? "Updating…" : "Removing…"));
     else if (here.kind === "adding") controls.child(this.spinner(t, "Adding here…"));
     else {
       if (here.retry) controls.child(this.button(t, `st-h-retry-${m.name}`, "Try again", (_e, cx) => this.retryHere(m, cx)));
       if (here.kind === "skipped" || here.kind === "missing") controls.child(this.button(t, `st-h-here-${m.name}`, "Add here", (_e, cx) => this.retryHere(m, cx)));
       if (local && this.olderCore(local.version, localVersion)) controls.child(this.button(t, `st-m-update-${local.name}`, "Update", (_e, cx) => this.machineAction(local.name, "update", cx)));
+      controls.child(this.button(t, `st-h-rename-${m.name}`, "Rename", (_e, cx) => this.openRename(m.name, "rename-host", m.name, cx)));
       controls.child(this.button(t, `st-h-rm-${m.name}`, "Remove", (_e, cx) => { this.machineEdit = { machine: m.name, action: "rm-where" }; cx.notify(); }));
     }
     const row = v_flex().id(`st-h-${m.name}`).w_full().min_h(52).px(16).py(12).gap(8)
@@ -1122,7 +1248,15 @@ export default class Settings extends View {
             .child(`this Mac: ${here.text}${local && local.name !== m.name ? ` (as ${local.name})` : ""}`))
           .when(Boolean(here.reason), (el) => el.child(div().id(`st-h-reason-${m.name}`).text_size(12).line_height("17px").text_color(t.dim).child(here.reason))))
         .child(controls.flex_none()));
-    if (edit && !busy) {
+    if (edit?.action === "rename-host" && !busy) {
+      row.child(v_flex().id(`st-h-rename-form-${m.name}`).gap(6)
+        .child(div().text_size(12).line_height("17px").text_color(t.dim).child(`New name, on the host${local ? " and on this Mac" : ""}: the phone app and herdr-web show it too. Addresses using the old name stop working.`))
+        .child(h_flex().gap(6).items_center()
+          .child(this.renameField(t))
+          .child(this.button(t, `st-h-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); }))
+          .child(this.button(t, `st-h-save-${m.name}`, "Save", (_e, cx) => this.renameOnHost(m, edit.name, cx))))
+        .when(Boolean(edit.error), (el) => el.child(div().id(`st-h-rename-error-${m.name}`).text_size(12).line_height("17px").text_color(t.blocked).child(edit.error))));
+    } else if (edit && !busy) {
       const cancel = this.button(t, `st-h-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
       const buttons = h_flex().gap(6).flex_wrap().child(cancel);
       if (local) buttons.child(this.button(t, `st-h-rm-mac-${m.name}`, "From this Mac", (_e, cx) => this.removeFromMac(m, cx)));
@@ -1162,6 +1296,7 @@ export default class Settings extends View {
     }
     if (this.hostForm) {
       foot.child(v_flex().id("st-host-form").w_full().gap(8)
+        .child(this.labelled(t, "Name", "hostName"))
         .child(this.labelled(t, "Host", "hostTarget"))
         .child(this.labelled(t, "Container", "hostContainer"))
         .child(this.labelled(t, "ssh key", "hostKey"))
@@ -1175,8 +1310,27 @@ export default class Settings extends View {
         .child(this.button(t, "st-host-refresh", this.hostLoading ? "Reading…" : "Refresh", (_e, cx) => this.refreshMachines(cx, true)))
         .child(this.button(t, "st-host-change", "Change host", (_e, cx) => this.openHostForm(cx))));
     }
-    return this.group(t, hub.host ? `Host ${hub.host}` : "Host", [...rows, foot],
-      hub.host ? `The host's machine list${hub.container ? ` (herdr-core in ${hub.container})` : ""}: the phone app and herdr-web use it. This Mac adds each of them directly, with its own ssh keys.` : null);
+    const caption = hub.host ? `The host's machine list${hub.container ? ` (herdr-core in ${hub.container})` : ""}: the phone app and herdr-web use it. This Mac adds each of them directly, with its own ssh keys.` : null;
+    if (!hub.host) return this.group(t, "Host", [...rows, foot], caption);
+    // The host's own name (hub.env SACHERD_HUB_NAME), user@host beside it; click the name or Rename to change it.
+    const naming = this.machineEdit?.action === "host-name" ? this.machineEdit : null;
+    const rename = (_e, cx) => this.openRename("", "host-name", hub.name ?? "", cx);
+    const title = naming
+      ? v_flex().id("st-host-name-form").w_full().gap(6).font_normal()
+          .child(h_flex().gap(6).items_center()
+            .child(this.renameField(t))
+            .child(this.button(t, "st-host-name-cancel", "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); }))
+            .child(this.button(t, "st-host-name-save", "Save", (_e, cx) => this.saveHostName(naming.name, cx))))
+          .child(div().text_size(12).line_height("17px").text_color(naming.error ? t.blocked : t.dim)
+            .child(naming.error ?? `A name for ${hub.host}, shown here only. Empty: no name.`))
+      : h_flex().id("st-host-title").w_full().gap(8).items_center().flex_wrap()
+          .child(div().id("st-host-name").cursor_pointer().tooltip("Rename the host").hover((s) => s.text_color(t.foreground)).on_click(rename)
+            .child(hub.name ? hub.name : `Host ${hub.host}`))
+          .when(Boolean(hub.name), (el) => el.child(div().id("st-host-target").text_size(12).font_normal().text_color(t.dim).child(`Host ${hub.host}`)))
+          .child(div().flex_1())
+          .child(div().id("st-host-rename").text_size(12).font_normal().text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8)).on_click(rename)
+            .child(hub.name ? "Rename" : "Name it"));
+    return this.group(t, title, [...rows, foot], caption);
   }
 
   // "Add a machine", when there is a host: where does it go? Shown in place of the button, where it was clicked.
@@ -1237,13 +1391,8 @@ export default class Settings extends View {
       if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
       for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
         controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
+          if (action === "rename") return this.openRename(m.name, "rename", m.name, cx);
           this.machineEdit = { machine: m.name, action, name: m.name };
-          if (action === "rename") {
-            this.renameInput.set_value(m.name);
-            this.renameInput.set_selected_range({ start: 0, end: encodeURIComponent(m.name).replace(/%[0-9A-F]{2}/g, "_").length });
-            this.renameFocused = true;
-            this.renameInput.focus();
-          }
           cx.notify();
         }));
       }
@@ -1280,8 +1429,9 @@ export default class Settings extends View {
       else row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
-          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
+          .child(this.renameField(t))
+          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name))))
+        .when(Boolean(edit.error), (el) => el.child(div().id(`st-m-rename-error-${m.name}`).text_size(12).line_height("17px").text_color(t.blocked).child(edit.error))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
     return row;
@@ -1497,71 +1647,9 @@ export default class Settings extends View {
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], u.hub ? "Sac Herd never installs, updates, stops or restarts the hub's herdr-core." : "Sac Herd looks for herdr-core updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      ], u.hub ? "Sac Herd never installs, updates, stops or restarts the hub's herdr-core." : "Sac Herd looks for herdr-core updates every 30 minutes and tells you in the top bar. herdr-core runs your terminals, so they keep running through its updates."));
   }
 
-
-  // Privacy --------------------------------------------------------------
-
-  // A report as it goes out, one line per line of JSON.
-  report(t, id, title, about, report) {
-    const lines = JSON.stringify(report, null, 2).split("\n");
-    return v_flex()
-      .w_full()
-      .px(16)
-      .py(12)
-      .gap(4)
-      .child(div().text_size(13.5).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
-      .child(
-        v_flex()
-          .id(id)
-          .mt(4)
-          .w_full()
-          .min_w(0)
-          .p(10)
-          .rounded(8)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(12).line_height("17px").text_color(t.muted).child(l || " "))),
-      );
-  }
-
-  privacy(t) {
-    const s = telemetry();
-    const on = s ? s.setting : this.person.telemetry !== false;
-    const at = (secs) => new Date(secs * 1000).toLocaleString();
-    const why = s?.off_because === "sacherd" ? "Off: Sac Herd collects no usage data and sends nothing." : s?.off_because ? `Off for now: ${s.off_because} is set where Sac Herd started.` : null;
-    const rows = [
-      this.row(
-          t,
-          "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many spaces and tabs, your system and Sac Herd's version. Never what's in your terminals, never names of files, folders or projects.",
-          this.toggle(t, "st-telemetry", on, (_e, cx) =>
-            this.change((p) => {
-              if (on) p.telemetry = false;
-              else delete p.telemetry;
-            }, cx),
-          ),
-      ),
-      this.row(
-          t,
-          "What we send",
-          s && !s.sends ? "This build never sends." : "Exactly what leaves your computer, word for word.",
-          this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
-            this.showData = !this.showData;
-            cx.notify();
-          }),
-      ),
-    ];
-    if (!this.showData) return this.group(t, "Usage data", rows);
-    if (!s?.enabled) return this.group(t, "Usage data", rows, "Nothing is collected or sent while it's off.");
-    rows.push(...s.queued.map((r, i) => this.report(t, `st-tq-${i}`, `Waiting to send: ${r.day}`, "Sent as is, soon.", r)));
-    if (s.draft) rows.push(this.report(t, "st-td", "Today so far", "A draft: it changes until the day ends (UTC), then goes out once.", s.draft));
-    if (s.last_sent) rows.push(this.report(t, "st-tl", `Last sent: ${s.last_sent.report.day}`, `Sent ${at(s.last_sent.at)}.`, s.last_sent.report));
-    return this.group(t, "Usage data", rows);
-  }
 
   // ----------------------------------------------------------------------
 
@@ -1674,9 +1762,7 @@ export default class Settings extends View {
                         ? this.machines(t)
                       : this.section === "alerts"
                         ? this.alerts(t)
-                        : this.section === "privacy"
-                          ? this.privacy(t)
-                          : this.updates(t),
+                        : this.updates(t),
                   ),
               ),
           )

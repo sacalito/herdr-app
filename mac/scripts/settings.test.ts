@@ -437,6 +437,15 @@ function makeHubWorld({ host = [] as M[], mac = [] as M[], unreachable = {} as R
       list.push({ name, target: c, state: "connected", version: "0.1.23" });
       return { code: 0, stdout: "{}", stderr: "" };
     }
+    if (b === "rename") {
+      const [, , from, to] = args;
+      const m = list.find((x) => x.name === from);
+      if (!m) return { code: 1, stdout: JSON.stringify({ error: { message: `no machine ${from}` } }), stderr: "" };
+      if (fail[`rename:${from}`]) return { code: 1, stdout: JSON.stringify({ error: { message: fail[`rename:${from}`] } }), stderr: "" };
+      if (list.some((x) => x.name === to)) return { code: 1, stdout: JSON.stringify({ error: { message: `${to} is already a machine here` } }), stderr: "" };
+      m.name = to;
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
     if (b === "rm") {
       const i = list.findIndex((m) => m.name === c);
       if (i < 0) return { code: 1, stdout: JSON.stringify({ error: { message: `no machine ${c}` } }), stderr: "" };
@@ -483,7 +492,8 @@ function machinesView(world: ReturnType<typeof makeHubWorld>) {
     section: "machines", person: {}, handle: { focus() {} }, machineList: null, machineBusy: {}, machineResults: {}, machineEdit: null, machineNotice: null,
     hub: null, hostList: null, hostError: null, hostAt: 0, here: {}, hubNotes: { from_host: [], skip_here: [] }, hubNotesRaw: null,
     hostForm: null, hostTest: null, hostAsk: null, addForm: null, wslDistros: [],
-    fields: { hostTarget: field(), hostContainer: field(), hostKey: field(), addTarget: field(), addName: field() },
+    fields: { hostName: field(), hostTarget: field(), hostContainer: field(), hostKey: field(), addTarget: field(), addName: field() },
+    renameInput: { value: () => "", set_value() {}, set_selected_range() {}, focus() {} },
   });
   const idle = async () => { while (tasks.length) await tasks.shift(); };
   const open = async (force = true) => { view.refreshMachines(cx, force); await idle(); };
@@ -779,7 +789,7 @@ test("machines: the host form writes hub.env only, and Test asks the host for it
     expect(s.view.hostTest).toEqual({ ok: true, message: "The host answers: hc 0.1.23" });
     expect(s.texts().strings).toContain("Host user@host");
     // What it wrote reads back the same, and a change keeps the ssh options the file had.
-    expect(s.view.parseHubEnv(world.files[HUB_ENV])).toEqual({ host: "user@host", key: "/Users/me/.ssh/my key", container: "herdr-web", opts: "-o StrictHostKeyChecking=accept-new" });
+    expect(s.view.parseHubEnv(world.files[HUB_ENV])).toEqual({ host: "user@host", key: "/Users/me/.ssh/my key", container: "herdr-web", opts: "-o StrictHostKeyChecking=accept-new", name: "" });
     expect(s.view.hubEnvText({ host: "box", container: "-", key: "" }, "-o Port=2222").text).toBe("SACHERD_HUB=box\nSACHERD_HUB_SSH_OPTS=\"-o Port=2222\"\n");
     for (const bad of [{ host: "user@host", container: "a b", key: "" }, { host: "user@host", container: "", key: "/k'; x" }]) expect(s.view.hubEnvText(bad, null).error).toBeDefined();
     world.hostDown = "Permission denied (publickey)";
@@ -803,4 +813,148 @@ test("machines: when the app runs on the host itself (hub mode) nothing changes:
     await s.click("st-m-add");
     expect(commands).toContain("mod.open");
   } finally { hubWorld = null; commands.length = 0; }
+});
+
+test("machines: Rename on a host machine renames it on the host, then on this Mac; bad names say why", async () => {
+  const world = makeHubWorld({
+    host: hostMachines().slice(0, 3),
+    mac: [
+      { name: "alpha", target: "user@alpha", state: "connected", version: "0.1.23" },
+      { name: "beta", target: "user@beta", state: "connected", version: "0.1.23" },
+      { name: "laptop", target: "me@laptop", state: "connected", version: "0.1.23" },
+    ],
+    unreachable: { "user@gamma": "Permission denied (publickey)" },
+  });
+  world.files[NOTES] = JSON.stringify({ from_host: ["alpha", "beta", "gamma"], skip_here: ["gamma"] });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    world.hostCalls.length = 0; world.macCalls.length = 0;
+    // Every host row has Rename; the form opens in the row and Cancel changes nothing.
+    for (const name of ["alpha", "beta", "gamma"]) expect(control(s.texts().tree, `st-h-rename-${name}`)?.click).toBeFunction();
+    await s.click("st-h-rename-alpha");
+    expect(s.view.machineEdit).toEqual({ machine: "alpha", action: "rename-host", name: "alpha", error: null });
+    expect(control(s.texts().tree, "st-h-rename-form-alpha")).toBeDefined();
+    await s.click("st-h-cancel-alpha");
+    expect(s.view.machineEdit).toBeNull();
+    // Names hc would refuse never leave this Mac: the reason shows under the field.
+    await s.click("st-h-rename-alpha");
+    for (const [bad, why] of [["", "Type a name."], ["office box", "no spaces"], ["a/b", "letters, digits"], ["-x", "starting with"], ["x".repeat(33), "at most 32"], ["beta", "already a machine there"], ["laptop", "already another machine on this Mac"]]) {
+      s.view.machineEdit.name = bad;
+      await s.click("st-h-save-alpha");
+      expect(s.view.machineEdit?.error, bad).toContain(why);
+      expect([...renderedItems(control(s.texts().tree, "st-h-rename-error-alpha")!)].filter((i) => typeof i === "string").join(" ")).toContain(why);
+    }
+    expect(world.hostCalls).toEqual([]);
+    expect(world.macCalls).toEqual([]);
+    // A good name: the host first, then this Mac's own core, so the host list doesn't add it again.
+    s.view.machineEdit.name = " office ";
+    await s.click("st-h-save-alpha");
+    expect(world.hostCalls[0]).toEqual(["machine", "rename", "alpha", "office", "--json"]);
+    expect(world.macCalls[0]).toEqual(["machine", "rename", "alpha", "office", "--json"]);
+    expect(world.macCalls.some((c) => c[1] === "add")).toBe(false);
+    expect(world.host.map((m) => m.name)).toEqual(["office", "beta", "gamma"]);
+    expect(world.mac.map((m) => m.name)).toEqual(["office", "beta", "laptop"]);
+    expect(s.view.machineNotice).toBe("Renamed alpha to office on the host and on this Mac.");
+    expect(JSON.parse(world.files[NOTES]!).from_host.sort()).toEqual(["beta", "gamma", "office"]);
+    expect(s.view.machineEdit).toBeNull();
+    // A machine this Mac doesn't have (removed from it on purpose): the host only, and it stays skipped.
+    await s.click("st-h-rename-gamma");
+    s.view.machineEdit.name = "attic";
+    world.hostCalls.length = 0; world.macCalls.length = 0;
+    s.view.renameInput.value = () => "attic";
+    s.view.submitRename(s.cx);
+    await s.idle();
+    expect(world.hostCalls[0]).toEqual(["machine", "rename", "gamma", "attic", "--json"]);
+    expect(world.macCalls.filter((c) => c[1] !== "ls")).toEqual([]);
+    expect(JSON.parse(world.files[NOTES]!).skip_here).toEqual(["attic"]);
+    expect(s.view.machineNotice).toBe("Renamed gamma to attic on the host.");
+    // The host refuses: nothing changes here, its words show in the row.
+    world.hostDown = "Permission denied (publickey)";
+    world.macCalls.length = 0;
+    await s.click("st-h-rename-beta");
+    s.view.machineEdit.name = "cellar";
+    await s.click("st-h-save-beta");
+    expect(s.view.machineResults.beta).toEqual({ message: "The host didn't rename it: Permission denied (publickey)", ok: false });
+    expect(world.macCalls.filter((c) => c[1] === "rename")).toEqual([]);
+    expect(world.mac.map((m) => m.name)).toEqual(["office", "beta", "laptop"]);
+  } finally { hubWorld = null; }
+});
+
+test("machines: a machine only this Mac has is renamed here only; this Mac's refusal shows after a host rename", async () => {
+  const world = makeHubWorld({
+    host: hostMachines().slice(0, 1),
+    mac: [{ name: "alpha", target: "user@alpha", state: "connected" }, { name: "laptop", target: "me@laptop", state: "connected" }],
+    unreachable: { "rename:alpha": "a live terminal is already named office" },
+  });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    world.hostCalls.length = 0; world.macCalls.length = 0;
+    await s.click("st-m-rename-laptop");
+    expect(s.view.machineEdit.action).toBe("rename");
+    for (const [bad, why] of [["my laptop", "no spaces"], ["alpha", "already a machine there"]]) {
+      s.view.machineEdit.name = bad;
+      await s.click("st-m-save-laptop");
+      expect([...renderedItems(control(s.texts().tree, "st-m-rename-error-laptop")!)].filter((i) => typeof i === "string").join(" ")).toContain(why);
+    }
+    expect(world.macCalls).toEqual([]);
+    s.view.machineEdit.name = "air";
+    await s.click("st-m-save-laptop");
+    expect(world.macCalls[0]).toEqual(["machine", "rename", "laptop", "air", "--json"]);
+    expect(world.hostCalls).toEqual([]);
+    expect(s.view.machineNotice).toBe("Renamed laptop to air.");
+    // Renamed on the host, refused on this Mac: said plainly; the same target keeps it from being added twice.
+    await s.click("st-h-rename-alpha");
+    s.view.machineEdit.name = "office";
+    await s.click("st-h-save-alpha");
+    expect(s.view.machineNotice).toBe("Renamed alpha to office on the host. This Mac still calls it alpha: a live terminal is already named office");
+    expect(world.macCalls.some((c) => c[1] === "add")).toBe(false);
+    expect(s.texts().strings).toContain("this Mac: connected here (as alpha)");
+  } finally { hubWorld = null; }
+});
+
+test("machines: the host has a name of its own, kept in hub.env as SACHERD_HUB_NAME", async () => {
+  const world = makeHubWorld({ host: hostMachines().slice(0, 1), mac: [{ name: "alpha", target: "user@alpha", state: "connected" }] });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    // No name yet: the title is user@host, and "Name it" (or a click on the title) opens the field in place.
+    expect(s.texts().strings).toContain("Host user@host");
+    expect(s.texts().strings).toContain("Name it");
+    await s.click("st-host-name");
+    expect(s.view.machineEdit).toEqual({ machine: "", action: "host-name", name: "", error: null });
+    for (const bad of ["it's mine", "a$b", "x`y`", 'say "hub"', "back\\slash", "x".repeat(41)]) {
+      s.view.machineEdit.name = bad;
+      await s.click("st-host-name-save");
+      expect(s.view.machineEdit?.error, bad).toBeTruthy();
+    }
+    expect(world.written.filter((p) => p !== NOTES)).toEqual([]);
+    s.view.machineEdit.name = " Office hub ";
+    await s.click("st-host-name-save");
+    expect(world.files[HUB_ENV]).toBe("SACHERD_HUB=user@host\nSACHERD_HUB_CONTAINER=herdr-web\nSACHERD_HUB_NAME='Office hub'\n");
+    expect(s.view.machineEdit).toBeNull();
+    // The name is the title, user@host beside it; the host itself was not asked anything.
+    const { strings, tree } = s.texts();
+    expect(strings).toContain("Office hub");
+    expect([...renderedItems(control(tree, "st-host-target")!)]).toContain("Host user@host");
+    expect(strings).toContain("Rename");
+    expect(world.hostCalls).toEqual([["machine", "ls", "--json"]]);
+    // Change host keeps the name (its field is in the form); an emptied name leaves hub.env without the line.
+    await s.click("st-host-change");
+    expect(s.view.fields.hostName.state.value()).toBe("Office hub");
+    await s.click("st-host-save");
+    expect(world.files[HUB_ENV]).toBe("SACHERD_HUB=user@host\nSACHERD_HUB_CONTAINER=herdr-web\nSACHERD_HUB_SSH_OPTS=\"-o StrictHostKeyChecking=accept-new\"\nSACHERD_HUB_NAME='Office hub'\n");
+    await s.click("st-host-rename");
+    s.view.machineEdit.name = "";
+    await s.click("st-host-name-save");
+    expect(world.files[HUB_ENV]).toBe("SACHERD_HUB=user@host\nSACHERD_HUB_CONTAINER=herdr-web\nSACHERD_HUB_SSH_OPTS=\"-o StrictHostKeyChecking=accept-new\"\n");
+    expect(s.texts().strings).toContain("Host user@host");
+  } finally { hubWorld = null; }
+});
+
+test("Settings has no Privacy section", async () => {
+  expect(source).not.toContain("privacy");
+  expect(source).not.toContain("telemetry(");
+  expect(await Bun.file(new URL("../defaults/frame/settings/shield.svg", import.meta.url)).exists()).toBe(false);
 });

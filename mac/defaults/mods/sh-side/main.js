@@ -1,10 +1,10 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, props, run, spaces, theme, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -36,21 +36,21 @@ export default class SheetSide extends View {
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
 
+  // No fold button here (Sac Herd): cmd-b hides and shows the sidebar. A sidebar that is folded
+  // to the rail (dragged or from older state) keeps its way back.
   top(t, narrow, mac, width) {
-    const label = narrow ? "Expand sidebar" : sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
-    const toggle = this.button(t, "sheet-sidebar-toggle", "sidebar", label,
-      toggleSidebar);
     const hasLights = mac && !window()?.fullscreen;
     if (narrow) {
       // The bottom expand button stays clear of the native title bar at any zoom.
       const rail = h_flex().size_full().justify_center();
-      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
+      return hasLights && window()?.titlebar === "none" ? rail
+        : rail.pt(11).items_center().child(this.button(t, "sheet-sidebar-toggle", "sidebar", "Expand sidebar", toggleSidebar));
     }
 
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
-    if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    if (hasLights) return h_flex().size_full();
+    return h_flex().size_full().pt(11).pl(10).pr(8).items_center().child(this.search(t, mac, width));
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no
@@ -66,17 +66,6 @@ export default class SheetSide extends View {
   heading(t, title) {
     return h_flex().h(30).flex_none().px(8).items_center().justify_between()
       .text_size(11.5).font_medium().text_color(t.dim).child(title);
-  }
-
-  // Settings only: machines are listed and added in Settings > Machines.
-  footer(t, narrow) {
-    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
-      .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    if (narrow) return h_flex().size_full().items_center().justify_center().child(settings.w(22));
-
-    // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    // Bottom left (the folded rail keeps it centered).
-    return h_flex().size_full().px(8).items_center().justify_start().border_t(1).border_color(t.border).child(settings);
   }
 
   revealSpace() {
@@ -142,7 +131,8 @@ export default class SheetSide extends View {
     if (this.part === "top") rememberWidth(root, node);
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
-      case "foot": return this.footer(t, narrow);
+      // "foot": gone (the Settings gear is in the tab row); a saved layout that still has the block gets nothing.
+      case "foot": return div().size_full();
       case "agents": return this.agents ? this.agentList(t, narrow) : div().size_full();
       default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
     }

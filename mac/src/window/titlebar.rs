@@ -95,6 +95,8 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            // Sac Herd: the frame's update pill is showing in the top bar; the tab row keeps room for it.
+            "update_pill": self.update_pill_shown(),
         })
     }
 

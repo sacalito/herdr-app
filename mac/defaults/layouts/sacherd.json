@@ -278,19 +278,6 @@
               }
             }
           ]
-        },
-        {
-          "id": "sidebar-footer",
-          "type": "block",
-          "size": {
-            "px": 32
-          },
-          "content": {
-            "mod": "sh-side",
-            "props": {
-              "part": "foot"
-            }
-          }
         }
       ]
     },
@@ -387,7 +374,7 @@
                           "id": "files",
                           "type": "block",
                           "content": {
-                            "mod": "files",
+                            "mod": "sh-files",
                             "props": {
                               "bare": true
                             }

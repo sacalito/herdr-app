@@ -1,6 +1,6 @@
 //! The app's own updates. An installed app (Linux: `~/.local/share/herdr-app`,
-//! macOS: `Herdr.app`) checks `sacherd.sacal.dev/mac/app/latest.json` a little
-//! after it opens and every hour, downloads a newer build for this
+//! macOS: `Herdr.app`) checks `sacherd.sacal.dev/mac/app/latest.json`
+//! right when it opens and every 30 minutes, downloads a newer build for this
 //! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
 //! The frame then shows "Restart"; the swap happens on restart or the next
 //! quit, or before opening the next window after a crash. The first start
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-const EVERY: Duration = Duration::from_secs(60 * 60);
+const EVERY: Duration = Duration::from_secs(30 * 60);
 /// After a failed check or download (offline, a damaged file).
 const RETRY: Duration = Duration::from_secs(30 * 60);
 
@@ -676,6 +676,13 @@ fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sac Herd: at launch, then every 30 minutes (a failed check is tried again as soon).
+    #[test]
+    fn checks_every_thirty_minutes() {
+        assert_eq!(EVERY, Duration::from_secs(30 * 60));
+        assert_eq!(RETRY, Duration::from_secs(30 * 60));
+    }
 
     #[test]
     fn plain_restart_reopens_source_build_but_update_requires_installation() {

@@ -734,7 +734,7 @@ pub struct Snapshot {
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
-    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
+    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible, update_pill }.
     pub window: Value,
 }
 
@@ -1629,6 +1629,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
         });
+    // Sac Herd: the files pane's calls (mods/sh-files).
+    let module = crate::sh_files::add(module);
     if settings_frame {
         module
             .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))

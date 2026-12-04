@@ -232,16 +232,23 @@ across machines: press a space and drag it onto another (the line shows where
 it lands), or run `sh-side.space-up` / `sh-side.space-down` for the shown
 space. That order is this computer's own, in shared `"sacherd.spaces.order"`
 (space ids; a new space follows at the end, a gone one drops out, a worktree
-stays under its checkout); no core's own order changes. Its footer holds
-the Settings button only, at the bottom left (centered on the folded rail): no machine menu (machines are listed and added in
-Settings > Machines).
+stays under its checkout); no core's own order changes. It has no footer and
+no fold button: the Settings gear is the last button of the `sh-tabs` row, right of Files / Changes, and cmd-b
+(`layout.toggle:sidebar`) hides and shows the sidebar (machines are listed and added in Settings > Machines).
+The frame's update pill ("Sac Herd <v> is ready · Restart · What changed · ×", `render_update_pill` in
+`src/window.rs`, still the frame's so no layout can hide it) sits in that row too, left of Files: while it shows
+(`window().update_pill`) `sh-tabs` keeps room for it and writes where that room ends to shared
+`"sacherd.topbar.pill"` (window px from the right edge), which the frame reads. Updates are looked for at launch
+and every 30 minutes.
 
 Settings > Machines with a host. `~/.config/sacherd/hub.env` (`SACHERD_HUB=user@host`, optional
-`SACHERD_HUB_KEY`, `SACHERD_HUB_CONTAINER`, `SACHERD_HUB_SSH_OPTS`) names a host whose herdr-core keeps the
+`SACHERD_HUB_KEY`, `SACHERD_HUB_CONTAINER`, `SACHERD_HUB_SSH_OPTS`, `SACHERD_HUB_NAME='Office hub'`: a name for
+people, shown as the Host group's title, never read by `sacherd-hub-core`) names a host whose herdr-core keeps the
 machine list the phone app and herdr-web use; `sacherd-hub-core <args>` runs `herdr-core <args>` there over ssh
 (the copy inside the app, `Sac Herd.app/Contents/Resources/sacherd-hub-core`, else `~/.local/bin/`; its path is
 `updates().hub_shim`). When the app runs on this Mac's own core, the page has two groups:
-- **Host user@host**: the host's list (`machine ls --json` through the shim, read when the page opens, on
+- **Host user@host** (or the host's name, with "Host user@host" beside it; click the title or Rename / Name it
+  to change the name in place, the host form has it too): the host's list (`machine ls --json` through the shim, read when the page opens, on
   Refresh and at most every 30 s; 20 s timeout), each machine with its state on the host and on this Mac:
   "connected here", "connecting", "not reachable from this Mac" (with the reason), "not added here". Below it:
   Test (`sacherd-hub-core --version`), Refresh, Change host (the form writes hub.env, never `core`).
@@ -255,6 +262,10 @@ removed from this Mac by itself, and the host's list is written only by Add / Re
 "Add a machine" asks where: **On the host** (`machine add` on the host, then here directly) or **Only on this
 Mac**. Remove on a host machine asks from where: the host (then whether this Mac drops it too) or this Mac only
 (remembered in `hub-machines.json` `skip_here`, so the list doesn't add it back; "Add here" undoes it).
+Rename: on a host machine it runs `machine rename <old> <new>` on the host (the phone app and herdr-web see the
+new name), then on this Mac's own core when it has that machine, and carries the name over in
+`hub-machines.json`; a machine only this Mac has is renamed here only. Names are checked first (one word of
+letters, digits, `.`, `-`, `_`, at most 32, not another machine's) and what hc refuses shows in the row.
 Without a host, or when `core` is the shim (the app runs on the host itself, `updates().hub`), the page is the
 one list it always was.
 
@@ -287,6 +298,27 @@ It asks about every 10 s while the window is visible, one request per
 machine at a time, and keeps each machine's last answer so switching tabs
 shows it at once. A machine that can't be asked shows its name and "stats
 unavailable"; no notification. The parsing is `mods/sh-stats/stats.js`.
+
+The Files panel is `sh-files`, the shipped `files` tree with a file manager on top. It works where
+the shown tab's folder is: this Mac, a machine (`on`), or the core's own computer when the core is
+a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFetch` / `fileSend`
+(`herdr.d.ts`, `src/sh_files.rs`: exact bytes, 4 MiB pieces through `hc exec`). Rules in
+`mods/sh-files/logic.js`.
+- Path bar: the folder shown as clickable parts, an up arrow, and a click on it to type a path
+  (Enter goes there, `~` and names relative to the folder work, a file opens in its folder; an
+  error stays under the bar). The target button returns to the tab's folder; the pane follows the
+  focused pane's folder again whenever that changes.
+- Upload (the arrow button, or files dropped on the pane): the macOS picker, any number of files,
+  into the folder shown. A taken name becomes `name-2.ext`: nothing is overwritten.
+- A row's `⋯` or right click opens its menu in the middle of the window: Open, Download, Delete.
+  Downloads land in `~/Downloads` on this Mac (`name-2.ext` when taken), with "Show" to reveal
+  the file in Finder. A folder downloads as a `.zip` made in a temporary folder on its machine
+  (`zip`, else python3; a `.tar.gz` when the machine has neither) and removed after.
+- Delete asks first, takes a folder with everything in it, and refuses `/` and top-level folders.
+- A text file (UTF-8, up to 400 KB) opens editable: Save (also cmd-s) writes it back only if the
+  file still holds what was opened, Cancel puts the opened text back, and leaving with unsaved
+  edits asks first; while edits are unsaved the pane stays on that file. Larger text (to 1 MiB)
+  is read-only; binary and bigger files show a note and the Download button.
 
 Settings has no Keyboard section and no layout picker (Look keeps the
 layout's own options). `terminals` and `main` are not shipped.
@@ -971,7 +1003,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `machines`, `alerts`, `updates`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1140,8 +1172,8 @@ What's about the user, never a look:
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
-  sent (on when absent; Settings → Privacy shows each report word for
-  word, and `telemetry()` in mods). Once a day the app sends counts:
+  sent (on when absent upstream; Sac Herd collects and sends nothing, so Settings has no Privacy
+  page; `telemetry()` in mods). Once a day the app sends counts:
   version, OS, which known agents ran, how many spaces, tabs and
   terminals, which layouts, shipped mods and commands were used. Never
   terminal content, names of files, folders, spaces or the person's own

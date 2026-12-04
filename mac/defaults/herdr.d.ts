@@ -343,6 +343,8 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** Sac Herd: the frame's "update is ready" pill is showing in the top bar (the tab row keeps room for it). */
+  update_pill?: boolean;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
@@ -558,3 +560,32 @@ export interface FolderWatch extends Promise<string[]> {
   /** Resolves with [] and releases this call's watch. Safe to call again or after settlement. */
   cancel(): void;
 }
+
+/** Sac Herd, the files pane (`mods/sh-files`): where a file call runs. `on`: that machine, through
+ *  herdr-core. `core: true`: the computer the core itself runs on, which is not this Mac when the
+ *  core is a hub's (`updates().hub`). Neither: this Mac, directly. */
+export interface FilePlace { on?: string | null; core?: boolean }
+
+/** Runs a program there (`argv`, no shell) and resolves with its exit code and output as text.
+ *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000. Rejects when it can't run. */
+export function fileRun(argv: string[], options?: FilePlace & { timeout?: number }): Promise<ExecResult>;
+
+/** Reads a file there for the viewer. `text` only for UTF-8 text of at most 1 MiB; `binary`
+ *  (a NUL byte, or not UTF-8) and `large` carry the size in bytes. */
+export function fileText(path: string, place?: FilePlace): Promise<
+  | { state: "text"; text: string; size: number }
+  | { state: "binary" | "large" | "missing" | "folder"; size: number }
+>;
+
+/** Saves text over a file there only if it still holds `expected`; rejects on a stale snapshot.
+ *  The file's mode, owner and links are kept. */
+export function fileSave(path: string, text: string, expected: string, place?: FilePlace): Promise<null>;
+
+/** Download, one 4 MiB piece per call: piece `index` (from 0) of `path` on a machine or the
+ *  core's computer, appended to `dest` on this Mac (piece 0 starts `dest` over). Resolves with
+ *  the bytes moved, exact; fewer than 4 MiB means that was the last piece. */
+export function fileFetch(path: string, dest: string, index: number, place: FilePlace): Promise<number>;
+
+/** Upload, one 4 MiB piece per call: piece `index` of `src` on this Mac, written to `path` there
+ *  (piece 0 replaces it, later ones are appended). Resolves with the bytes moved, exact. */
+export function fileSend(src: string, path: string, index: number, place: FilePlace): Promise<number>;

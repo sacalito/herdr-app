@@ -49,8 +49,8 @@ Reports include app and core versions, OS and architecture, bucketed usage time 
 Custom layout names become `custom`; custom mod names are not sent.
 Terminal text, prompts, file contents, folder paths and free-text names are not included.
 
-Turn it off in **Settings → Privacy**. That page also lets you inspect the report.
-Or set this field in your existing `settings.json`:
+Sac Herd sends none of it (telemetry is off in every build), so Settings has no Privacy page.
+Upstream builds turn it off with this field in `settings.json`:
 
 ```json
 {

@@ -3,7 +3,7 @@
 # Set as "core" in ~/.config/sacherd/settings.json; every call (connect, exec --on, doc, ...) runs on the hub:
 #   ssh <hub> docker exec -i <container> herdr-core <args>   (no container: ssh <hub> herdr-core <args>)
 # Config: ~/.config/sacherd/hub.env with SACHERD_HUB=user@host, optional SACHERD_HUB_KEY (ssh key file),
-# SACHERD_HUB_CONTAINER (e.g. herdr-web). stdin/stdout pass through untouched (hc connect is a framed protocol).
+# SACHERD_HUB_CONTAINER (e.g. herdr-web). SACHERD_HUB_NAME (the host's name in Settings) is the app's: not used here. stdin/stdout pass through untouched (hc connect is a framed protocol).
 conf=${SACHERD_HUB_ENV:-$HOME/.config/sacherd/hub.env}
 [ -f "$conf" ] && . "$conf"
 [ -n "${SACHERD_HUB:-}" ] || { echo "sacherd-hub-core: set SACHERD_HUB in $conf" >&2; exit 2; }

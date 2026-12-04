@@ -29,6 +29,7 @@ mod process_cwd;
 mod programs;
 mod remote_shell;
 mod settings;
+mod sh_files;
 mod setup;
 mod sound;
 mod spawn;

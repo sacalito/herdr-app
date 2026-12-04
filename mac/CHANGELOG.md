@@ -3,6 +3,19 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [Unreleased]
+
+### New
+- **Files: upload, download, delete, edit.** Upload files into the folder you see, download a file to Downloads or a
+  folder as a .zip, delete with a confirmation, and edit text files with Save and Cancel.
+- **Files: a path bar.** See where you are, click a part to go there, or type a path.
+- **Rename a machine and name your host** in Settings > Machines.
+
+### Changed
+- Settings and the update button sit in the top bar, right and left of Files.
+- Updates are checked when Sac Herd opens and every 30 minutes.
+- No fold button on the sidebar (Cmd+B still folds it) and no Privacy page in Settings.
+
 ## [1.0.10] - 2026-12-04
 
 ### Changed

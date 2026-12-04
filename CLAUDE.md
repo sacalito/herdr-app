@@ -36,7 +36,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   directly, same target and name, at app start (`mac/src/hub_sync.rs`) and when that page opens (failures shown, one
   try, new host keys accepted with `accept-new`); nothing is removed from the Mac by itself. "Add a machine" asks
   where: on the host (then here too) or only on this Mac; the host's list is written only by those Add / Remove
-  clicks. The shim ships in the app (`Contents/Resources/sacherd-hub-core`, `scripts/package`), `~/.local/bin` is
+  clicks, and by Rename (host machine: renamed on the host, then on this Mac). `SACHERD_HUB_NAME='Office hub'` in
+  `hub.env` = the host's display name (Host group title; the shim ignores it). The shim ships in the app (`Contents/Resources/sacherd-hub-core`, `scripts/package`), `~/.local/bin` is
   the fallback. Details: `mac/defaults/AGENTS.md` -> "Settings > Machines with a host".
 - The core doc stays `herdr-app` (same as herdr-web and the phone): that is how the three share spaces and tabs.
 - 🚨 It never touches the iPhone / iPad / Android app: excluded from `tsc` and eslint; never edit root `package.json`,
@@ -53,7 +54,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
   `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
-  right at launch (an update found then is installed and restarted into at once, since 1.0.9) and hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
+  right at launch (an update found then is installed and restarted into at once, since 1.0.9) and every 30 minutes (`EVERY`, `app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
   `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh --dmg <Sac-Herd.dmg> dist/herdr-app-macos-aarch64.tar.gz`
   (`--dmg` = the disk image for first installs: uploaded next to the tarball, `"dmg"` in latest.json, served by
   `sacherd.sacal.dev/mac/download`, the website's "Download for Mac"; without it that link 404s, so pass it every release).

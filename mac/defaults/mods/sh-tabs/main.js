@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, updates } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 // Sac Herd's tab row: the shipped sheet-tabs with two changes.
@@ -8,10 +8,17 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 //    is on the +'s right click.
 // 2. Its menus open in the middle of the window: `sh-tabs.new` (the agents menu) and
 //    `sh-tabs.menu` (the shown tab's menu) open them from a key.
+// 3. The Settings gear is the last button on the right, after Files / Changes (the sidebar has no
+//    footer). The frame draws its "Sac Herd <v> is ready · Restart" pill left of Files: while it
+//    shows (`window().update_pill`) this row keeps PILL_ROOM free there and says in shared
+//    "sacherd.topbar.pill" where that room ends, so the pill lands in it.
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
+// Room for the frame's update pill (window.rs UPDATE_PILL_MAX_WIDTH) and a gap.
+const PILL_ROOM = 348;
+export const PILL_KEY = "sacherd.topbar.pill";
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -203,7 +210,12 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+    // The gear is always there; the pill's room only while the frame shows the pill.
+    const gear = 28 + 2;
+    // Kept only while the tabs still have room beside it; in a narrow window the pill lies over them.
+    const freeRoom = rowWidth - left - right - restore - captionWidth - 28 - gear;
+    const pill = w?.update_pill && freeRoom - PILL_ROOM >= 110 + 64 ? PILL_ROOM : 0;
+    const tabRoom = freeRoom - pill;
     // Keep room for the active tab before giving any of it to the panels.
     const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
@@ -294,9 +306,19 @@ export default class Tabs extends View {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New terminal tab", () => run("tab.new", space ? { space: space.id } : {}))
           .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.newMenu(); })))
       .child(div().flex_1())
-      .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+      // The pill's room: the tabs scroll in what is left of it (the pill is the frame's and stays on top).
+      .when(pill > 0, el => el.child(div().id("update-pill-room").h(TAB_HEIGHT).self_end().w(pill).flex_none()))
+      .child(h_flex().id("tab-row-right").h(TAB_HEIGHT).self_end().flex_none().items_center()
+        // Where the pill ends: this group's width and the row's right padding, in window px.
+        .on_size_change(({ width }) => {
+          const at = Math.round(width + right * settings().zoom);
+          if (!checking() && shared(PILL_KEY) !== at) setShared(PILL_KEY, at);
+        })
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+        // Settings: right of Files / Changes, the last button of the row (same command as the old sidebar gear).
+        .child(button("top-settings", svg("mods/workspace-chrome/settings.svg").size(15), "Settings", () => run("app.settings")).ml(2).relative()
+          .when(Boolean(updates()?.app?.ready), el => el.child(div().absolute().top(4).right(4).size(5).rounded_full().bg(t.accent))))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

@@ -232,6 +232,15 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
+    // Sac Herd: the files pane (sh-files) lists its folder through fileRun; nothing else runs unasked.
+    module = module.async_function("fileRun", |a| {
+        let listing = a.get(0).map(from_host).and_then(|v| v.get(3).cloned()) == Some(json!("sh-files-list"));
+        let reply = if listing { json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}) } else { json!({"code":1,"stdout":"","stderr":"fixture: not run"}) };
+        Ok(std::future::ready(Ok(to_host(&reply))))
+    });
+    for name in ["fileText", "fileSave", "fileFetch", "fileSend"] {
+        module = module.async_function(name, |_| Ok(async { Err(HostError::new("fixture: no file calls")) }));
+    }
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
@@ -1367,17 +1376,42 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
     assert!(tree.contains("Agents") && !tree.contains("sheet-agent-sort"), "{tree}");
 
-    // The footer: Settings only, expanded or folded; no machine menu.
-    for width in [280, 44] {
-        let mut values = fixture(true, json!({"part":"foot"}), hub());
+    // No footer and no fold button: the Settings gear is in the tab row (sh-tabs), cmd-b hides the
+    // sidebar. A sidebar already folded to the rail keeps its way back.
+    for (part, width, platform) in [("foot", 280, "linux"), ("foot", 44, "linux"), ("top", 280, "linux"), ("top", 280, "macos")] {
+        let mut values = fixture(true, json!({"part":part}), hub());
         values.insert("checking".into(), json!(true));
         values.insert("layout".into(), json!({"id":"sidebar","type":"column","size":{"px":width},"children":[]}));
+        values.get_mut("window").unwrap()["platform"] = json!(platform);
         let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
-        assert!(tree.contains("sheet-settings"), "{width}: {tree}");
-        // Bottom left when open, centered on the folded rail.
-        assert!(tree.contains(if width == 280 { ".justify_start" } else { ".justify_center" }) && !tree.contains(".justify_end"), "{width}: {tree}");
-        for gone in ["sheet-machines", "This computer", "remote"] {
-            assert!(!tree.contains(gone), "{width} {gone}: {tree}");
+        for gone in ["sheet-settings", "sheet-sidebar-toggle", "sidebar.svg", "settings.svg", "sheet-machines", "This computer", "remote"] {
+            assert!(!tree.contains(gone), "{part} {width} {platform} {gone}: {tree}");
+        }
+    }
+    let mut values = fixture(true, json!({"part":"top"}), hub());
+    values.insert("checking".into(), json!(true));
+    values.insert("layout".into(), json!({"id":"sidebar","type":"column","size":{"px":44},"children":[]}));
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+    assert!(tree.contains("sheet-sidebar-toggle") && tree.contains("Expand sidebar"), "{tree}");
+    let layout: Value = serde_json::from_str(include_str!("../../defaults/layouts/sacherd.json")).unwrap();
+    assert!(!layout.to_string().contains("sidebar-footer") && !layout.to_string().contains("\"foot\""), "the sidebar has no footer block");
+
+    // The tab row's right end: Files, Changes, then the Settings gear (a hand, a tooltip, app.settings).
+    // While the frame shows its update pill, the row keeps room for it left of Files.
+    for pill in [false, true] {
+        let mut values = fixture(true, json!({}), hub());
+        values.insert("checking".into(), json!(true));
+        values.insert("layout".into(), layout.clone());
+        values.get_mut("window").unwrap()["update_pill"] = json!(pill);
+        let tree = describe_with_values(cx, &staged, "mods/sh-tabs", values, None).unwrap();
+        let at = |id: &str| tree.find(&format!("Str(\"{id}\")")).unwrap_or_else(|| panic!("{id}: {tree}"));
+        assert!(at("panel-files") < at("panel-changes") && at("panel-changes") < at("top-settings"), "{tree}");
+        let gear = tree.lines().find(|line| line.contains("Str(\"top-settings\")")).unwrap();
+        assert!(gear.contains(".cursor_pointer") && gear.contains("Settings"), "{gear}");
+        assert!(tree.contains("mods/workspace-chrome/settings.svg"), "{tree}");
+        assert_eq!(tree.contains("update-pill-room"), pill, "{tree}");
+        if pill {
+            assert!(at("update-pill-room") < at("panel-files"), "{tree}");
         }
     }
 
@@ -1710,7 +1744,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "privacy", "updates"] {
+    for section in ["look", "alerts", "updates"] {
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();

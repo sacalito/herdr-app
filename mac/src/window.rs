@@ -5534,9 +5534,15 @@ impl AppWindow {
                         .flex().flex_col().items_end().gap(gap)
                         .children(toasts.into_iter().rev()),
                 ))
-                .children(update_pill_slot)
                 .into_any_element(),
         );
+        // Sac Herd: the update pill sits in the top bar, left of the Files button (see update_pill_right).
+        if let Some(slot) = update_pill_slot {
+            windows.push(
+                div().absolute().top(settings::z(UPDATE_PILL_TOP)).right(Self::update_pill_right(viewport))
+                    .h(settings::z(UPDATE_PILL_HEIGHT)).flex().items_center().child(slot).into_any_element(),
+            );
+        }
         windows.extend(overlays);
         windows.extend(update_error);
         windows.extend(update_pill);
@@ -5619,7 +5625,15 @@ impl Element for OverlaySlot {
     ) {}
 }
 
-const UPDATE_PILL_HEIGHT: f32 = 34.0;
+// Sac Herd: the pill lives in the top bar (the 46 px tab row, whose buttons fill its lower 35 px),
+// compact enough for it.
+const UPDATE_PILL_HEIGHT: f32 = 26.0;
+const UPDATE_PILL_TOP: f32 = 11.0 + (35.0 - UPDATE_PILL_HEIGHT) / 2.0;
+/// The widest the pill gets (its words are cut first): the tab row keeps this much room for it
+/// (`PILL_ROOM` in mods/sh-tabs).
+const UPDATE_PILL_MAX_WIDTH: f32 = 340.0;
+/// Shared value the tab row writes: window px from the window's right edge to the Files button's left.
+const UPDATE_PILL_AT: &str = "sacherd.topbar.pill";
 
 impl AppWindow {
     /// "Herdr 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
@@ -5635,36 +5649,57 @@ impl AppWindow {
         }
     }
 
-    /// The pill for an update that is ready ("Sac Herd <v> is ready · Restart"). Nothing is
-    /// shown after an update was installed: no "Updated to <v>" pill.
-    fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The pill to show now: its words, the name its × dismisses it under, and whether the app
+    /// itself is ready (Restart). None when nothing waits or it was dismissed.
+    fn update_pill_state(&self) -> Option<(String, String, bool)> {
         let app_version = crate::update::ready();
         let app_ready = app_version.is_some();
         let label = self.update_ready.clone()?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
-        if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
+        (self.update_dismissed.as_ref() != Some(&dismissal)).then_some((label, dismissal, app_ready))
+    }
+
+    /// `window().update_pill`: the tab row keeps room for the pill while it shows.
+    pub(crate) fn update_pill_shown(&self) -> bool {
+        self.update_pill_state().is_some()
+    }
+
+    /// How far from the window's right edge the pill ends: just left of the Files button, where
+    /// the tab row (mods/sh-tabs) says that is; with no such row, the top right corner.
+    fn update_pill_right(viewport: Size<Pixels>) -> Pixels {
+        let told = mods::shared(UPDATE_PILL_AT).and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
+        let right = told.map_or(settings::z(12.0), |v| px(v as f32) + settings::z(8.0));
+        right.min((viewport.width - settings::z(UPDATE_PILL_MAX_WIDTH)).max(settings::z(12.0)))
+    }
+
+    /// The pill for an update that is ready ("Sac Herd <v> is ready · Restart"). Nothing is
+    /// shown after an update was installed: no "Updated to <v>" pill.
+    fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (label, dismissal, app_ready) = self.update_pill_state()?;
         let pill = div()
             .flex_none()
             .h(settings::z(UPDATE_PILL_HEIGHT))
-            .pl(settings::z(14.0))
-            .pr(settings::z(6.0))
+            .max_w(settings::z(UPDATE_PILL_MAX_WIDTH))
+            .pl(settings::z(11.0))
+            .pr(settings::z(3.0))
             .flex()
             .items_center()
-            .gap(settings::z(10.0))
+            .gap(settings::z(7.0))
             .bg(c("popover"))
             .border_1()
             .border_color(c("border"))
             .rounded_full()
-            .shadow_lg()
+            .shadow_sm()
             .occlude()
-            .text_size(settings::z(13.0))
-            .child(div().text_color(c("foreground")).child(label.clone()))
+            .text_size(settings::z(12.0))
+            .child(div().min_w_0().flex_shrink(1.0).truncate().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
                 div()
                     .id("update-restart")
-                    .h(settings::z(24.0))
-                    .px(settings::z(10.0))
+                    .h(settings::z(20.0))
+                    .px(settings::z(9.0))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .rounded_full()
                     .cursor_pointer()
@@ -5675,14 +5710,15 @@ impl AppWindow {
                     .child("Restart")
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
+            .child(div().id("update-notes").flex_none().px(settings::z(3.0)).cursor_pointer().text_color(c("accent"))
                 .child(if app_ready { "What changed" } else { "Open Updates" })
                 .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx))))
             .child(
                 div()
                     .id("update-dismiss")
-                    .size(settings::z(24.0))
+                    .size(settings::z(20.0))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
                     .rounded_full()
@@ -5695,6 +5731,8 @@ impl AppWindow {
                         cx.notify();
                     })),
             );
+        #[cfg(test)]
+        let pill = pill.debug_selector(|| "update-pill".into());
         Some(pill.into_any_element())
     }
 }
@@ -10117,6 +10155,45 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
 
+
+    #[test]
+    fn update_pill_sits_in_the_top_bar() {
+        in_own_process("update_pill_in_top_bar");
+    }
+
+    /// Sac Herd: the "is ready" pill is drawn in the tab row, compact, ending just left of where
+    /// the row says its Files button starts; mods learn it shows from `window().update_pill`.
+    #[gpui::test]
+    fn update_pill_in_top_bar(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("update_pill_in_top_bar") { return; }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"test","type":"row","children":[]}));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("update-pill").is_none());
+        assert_eq!(view.update_in(cx, |this, window, _| this.window_json(window)["update_pill"].clone()), json!(false));
+        let width = cx.update(|window, _| window.viewport_size().width);
+        for (told, right) in [(Some(210.0), 218.0), (None, 12.0)] {
+            crate::mods::set_shared(super::UPDATE_PILL_AT.into(), told.map_or(serde_json::Value::Null, |v: f64| json!(v)));
+            view.update(cx, |this, cx| {
+                this.update_ready = Some("Sac Herd 9.9.9 is ready".into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let pill = cx.debug_bounds("update-pill").unwrap_or_else(|| panic!("no pill ({told:?})"));
+            assert!((pill.right() - (width - px(right))).abs() < px(1.0), "{told:?}: {pill:?} in {width:?}");
+            assert!((pill.top() - px(super::UPDATE_PILL_TOP)).abs() < px(1.0) && pill.bottom() <= px(46.0), "inside the 46 px row: {pill:?}");
+            assert!((pill.size.height - px(super::UPDATE_PILL_HEIGHT)).abs() < px(1.0) && pill.size.width <= px(super::UPDATE_PILL_MAX_WIDTH), "{pill:?}");
+            assert_eq!(view.update_in(cx, |this, window, _| this.window_json(window)["update_pill"].clone()), json!(true));
+        }
+        // The × hides it, and the tab row gets its room back.
+        view.update(cx, |this, cx| {
+            this.update_dismissed = Some("Sac Herd 9.9.9 is ready".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("update-pill").is_none());
+        assert_eq!(view.update_in(cx, |this, window, _| this.window_json(window)["update_pill"].clone()), json!(false));
+    }
 
     /// A popup opened near the right edge must snap back inside the window
     /// with the 8 px margin: its body may not paint past the window border
