@@ -1,7 +1,8 @@
 # Release Sac Herd for Mac (herdr-app mac/): test, package, DMG, sign + notarize (when the Developer ID certificate
 # is set), publish to the update feed (sacherd.sacal.dev/mac: installed apps update themselves within the hour,
 # https://sacherd.sacal.dev/mac/download serves the DMG), tag mac/v<version>.
-# Runs on every push to `mac-release` (`git push origin main:mac-release`) and by hand, on the Mac mini runner
+# Runs on every push to `mac-release` (`git push origin main:mac-release`) and by hand, on a Mac mini runner (two:
+# sacalito-mac-mini-m1-runner and -2, same label, so it runs beside an iOS TestFlight job)
 # (Rust + Zig + just in the runner user's ~/.cargo/bin and ~/.local/bin).
 # Version = mac/Cargo.toml (bump it + mac/Cargo.lock + a mac/CHANGELOG.md section first); a version the feed already
 # has is refused. The iPhone/Android app is not touched.
@@ -59,6 +60,15 @@ jobs:
       - id: ghostty
         name: Ghostty submodule
         run: git submodule update --init --depth 1 mac/vendor/ghostty
+
+      - id: cache
+        name: Rust build folder kept between runs
+        # Both Mac mini runners share it (the concurrency group keeps Mac releases one at a time); cargo
+        # rebuilds only what changed. git clean on checkout removes the link, not the folder.
+        run: |
+          mkdir -p "$HOME/.cache/sacherd-mac-target"
+          rm -rf mac/target
+          ln -s "$HOME/.cache/sacherd-mac-target" mac/target
 
       - id: tools
         name: Toolchain
@@ -170,6 +180,7 @@ jobs:
           done <<EOF
           Checkout=${{ steps.checkout.outcome }}
           Ghostty submodule=${{ steps.ghostty.outcome }}
+          Build folder=${{ steps.cache.outcome }}
           Toolchain=${{ steps.tools.outcome }}
           Version=${{ steps.version.outcome }}
           Tests=${{ steps.test.outcome }}
