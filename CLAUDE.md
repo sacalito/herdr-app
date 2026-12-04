@@ -32,6 +32,19 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
   TypeScript (`server/hc/connection.ts`, `server/herdr.ts`, `server/layout.ts`) instead of rewriting them.
 
+## mac/ = the native Mac app (Rust, in progress)
+- `mac/` = the Herdr desktop app (`herdrdev/herdr-app`, Apache-2.0: Rust + GPUI + libghostty, JS mods for panels),
+  imported 2026-12-04 with `git subtree --squash` (upstream `5878172`), to become Sac Herd for macOS. Goal: every
+  feature and every edit of the Mac desktop layout above, natively. Hub link = SSH to `herdr-core connect` like the
+  phone (`mac/src/hc.rs` `Core::connect`). Ships as a signed DMG (Mac App Store tried too).
+- 🚨 It never touches the iPhone / iPad / Android app: excluded from `tsc` and eslint; never edit root `package.json`,
+  `app.json`, `.gitignore`, `plugins/`, `modules/` for it. After any change here, `node tools/ota/ota.mjs runtime ios`
+  and `android` must print the same runtimes as before (no new native build, OTA keeps working).
+- Upstream updates: `git remote add herdr-upstream https://github.com/herdrdev/herdr-app.git` (once), then
+  `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
+- Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
+  mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
+
 ## Releases (how a change reaches the phones)
 - **JS-only change**: commit on `main`, then `tools/deploy.sh` (checks + bundle, publish the OTA from this checkout,
   then `git push`; since 2026-12-03, no runner) -> every installed build (TestFlight, APK, Play) gets it on its next

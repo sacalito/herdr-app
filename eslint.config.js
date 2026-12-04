@@ -5,7 +5,7 @@ const expoConfig = require('eslint-config-expo/flat');
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ['dist/*'],
+    ignores: ['dist/*', 'mac/**'], // mac/ = the native Mac app (Rust), its own checks
   },
   {
     // release and build scripts run under Node / Bun, not in the app: Node globals, any env var
