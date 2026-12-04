@@ -48,6 +48,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   and `android` must print the same runtimes as before (no new native build, OTA keeps working).
 - Upstream updates: `git remote add herdr-upstream https://github.com/herdrdev/herdr-app.git` (once), then
   `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
+- Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
+  hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
+  `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh dist/herdr-app-macos-aarch64.tar.gz`.
+  Version = `mac/Cargo.toml` (+ `Cargo.lock`), Sac Herd's own (1.0.0 on 2026-12-04): bump it for every release; an
+  upstream subtree pull that changes it keeps ours.
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
   mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
 

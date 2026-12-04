@@ -1,5 +1,5 @@
 //! The app's own updates. An installed app (Linux: `~/.local/share/herdr-app`,
-//! macOS: `Herdr.app`) checks `releases.herdr.dev/app/latest.json` a little
+//! macOS: `Herdr.app`) checks `sacherd.sacal.dev/mac/app/latest.json` a little
 //! after it opens and every hour, downloads a newer build for this
 //! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
 //! The frame then shows "Restart"; the swap happens on restart or the next
@@ -73,6 +73,14 @@ fn releases() -> String {
     std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into())
 }
 
+/// Sac Herd's own app updates: `<this>/app/latest.json` (sacherd.sacal.dev's Worker, R2). The core's
+/// releases stay the Herdr team's (`releases()`). `SACHERD_RELEASES_URL` at build time or
+/// `HERDR_RELEASES_URL` at run time point it elsewhere (a test server).
+fn app_releases() -> String {
+    std::env::var("HERDR_RELEASES_URL")
+        .unwrap_or_else(|_| option_env!("SACHERD_RELEASES_URL").unwrap_or("https://sacherd.sacal.dev/mac").into())
+}
+
 /// The version downloaded and waiting for a restart.
 static READY: Mutex<Option<String>> = Mutex::new(None);
 
@@ -119,11 +127,10 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     }
 }
 
-// TODO(sacherd): our update feed. Sac Herd has no release server yet, and
-// `releases()` still names the Herdr team's (herdr-core comes from there), so
-// the app only updates itself when HERDR_RELEASES_URL names a server of ours.
+/// A release build (`scripts/package`) updates itself from `app_releases()`; a source build only when
+/// pointed at a test release server.
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| std::env::var_os("HERDR_RELEASES_URL").is_some())
+    root().filter(|_| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
 }
 
 /// A release build checks the core; a source build only when pointed at a test release server.
@@ -274,7 +281,7 @@ pub fn update_core() {
 
 /// Downloads the latest release if it's newer. Ok(Some): a version is ready.
 fn check(root: &Path) -> Result<Option<String>, String> {
-    check_from(root, &releases())
+    check_from(root, &app_releases())
 }
 
 fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
