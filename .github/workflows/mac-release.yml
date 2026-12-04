@@ -7,8 +7,9 @@
 # Runs on every push to `mac-release` (`git push origin main:mac-release`) and by hand, on a Mac mini runner (two:
 # sacalito-mac-mini-m1-runner and -2, same label, so it runs beside an iOS TestFlight job)
 # (Rust + Zig + just in the runner user's ~/.cargo/bin and ~/.local/bin).
-# Version = mac/Cargo.toml (bump it + mac/Cargo.lock + a mac/CHANGELOG.md section first); a version the feed already
-# has is refused. The iPhone/Android app is not touched.
+# Version: automatic (mac/scripts/sacherd-version.py): live + 1 patch, changelog from the commit subjects under mac/
+# since the last mac/v* tag (or a "## [Unreleased]" section on top of mac/CHANGELOG.md); stamped in the checkout,
+# never committed. Raise mac/Cargo.toml by hand only for a minor/major jump. The iPhone/Android app is not touched.
 # Signing: APPLE_CERTIFICATE_P12 (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD. Without them the
 # app and DMG are signed ad hoc (updates still work; a first open from a browser download needs System Settings >
 # Privacy & Security > Open Anyway). Notarization (only with the certificate): ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8.
@@ -65,6 +66,8 @@ jobs:
 
       - id: checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - id: ghostty
         name: Ghostty submodule
@@ -88,20 +91,18 @@ jobs:
           rustc --version; zig version
 
       - id: version
-        name: Version
+        name: Version (automatic)
         working-directory: mac
+        # update: live + 1 patch (or mac/Cargo.toml's when raised by hand above it); dmg: the live version.
+        # Stamped into Cargo.toml / Cargo.lock / CHANGELOG.md in this checkout only (never committed).
         run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ -n "$VERSION" ] || { echo "no version in mac/Cargo.toml"; exit 1; }
-          grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "mac/CHANGELOG.md has no section [$VERSION]"; exit 1; }
-          LIVE=$(curl -fsS -m 20 "$FEED/app/latest.json" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p' || true)
-          if [ -n "$DMG_MODE" ]; then
-            [ "$LIVE" = "$VERSION" ] || { echo "DMG mode builds the live version: feed has ${LIVE:-nothing}, mac/Cargo.toml has $VERSION (publish the update first)"; exit 1; }
-          elif [ -n "$LIVE" ] && [ "$(printf '%s\n%s\n' "$LIVE" "$VERSION" | sort -V | tail -1)" = "$LIVE" ]; then
-            echo "the feed already has $LIVE; bump mac/Cargo.toml (now $VERSION)"; exit 1
-          fi
+          git fetch -q --tags origin
+          LIVE=$(curl -fsS -m 20 "$FEED/app/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' || true)
+          VERSION=$(python3 scripts/sacherd-version.py "$([ -n "$DMG_MODE" ] && echo dmg || echo update)" "$LIVE")
+          [ -n "$VERSION" ] || exit 1
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Sac Herd for Mac $VERSION (feed has ${LIVE:-nothing})"
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; print; next} on && /^## \[/ {exit} on {print}' CHANGELOG.md
 
       - id: test
         name: Tests

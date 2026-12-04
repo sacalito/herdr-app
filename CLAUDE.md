@@ -44,8 +44,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   and `android` must print the same runtimes as before (no new native build, OTA keeps working).
 - Upstream updates: `git remote add herdr-upstream https://github.com/herdrdev/herdr-app.git` (once), then
   `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
-- Releases = CI `.github/workflows/mac-release.yml` on the Mac mini runners (2026-12-04): bump `mac/Cargo.toml` +
-  `Cargo.lock` + a `mac/CHANGELOG.md` section, commit, `git push origin main:mac-release` = UPDATE (tests, package
+- Releases = CI `.github/workflows/mac-release.yml` on the Mac mini runners (2026-12-04): commit, then
+  `git push origin main:mac-release` = UPDATE. The version is AUTOMATIC (`mac/scripts/sacherd-version.py`: live + 1
+  patch, "What's new" from the commit subjects under `mac/` since the last `mac/v*` tag, or a `## [Unreleased]` section
+  you write on top of `mac/CHANGELOG.md`; stamped in CI, never committed; raise `mac/Cargo.toml` by hand only for a
+  minor/major jump). UPDATE = (tests, package
   signed with Developer ID, publish to the feed, tag `mac/v<v>`; a few minutes). The notarized DMG only when Sacal
   asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
   `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
@@ -55,8 +58,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   (`--dmg` = the disk image for first installs: uploaded next to the tarball, `"dmg"` in latest.json, served by
   `sacherd.sacal.dev/mac/download`, the website's "Download for Mac"; without it that link 404s, so pass it every release).
   Install on a Mac: `mac/scripts/sacherd-install.sh [name=user@host ...]` or `--hub ...` (see Connection).
-  Version = `mac/Cargo.toml` (+ `Cargo.lock`), Sac Herd's own (1.0.0 on 2026-12-04): bump it for every release; an
-  upstream subtree pull that changes it keeps ours.
+  Version: automatic in CI (above); `mac/Cargo.toml` holds the floor (Sac Herd's own, 1.x); an upstream subtree pull
+  that changes it keeps ours.
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
   mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
 
