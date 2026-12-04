@@ -1300,6 +1300,18 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
 
+    // The footer: Settings only, expanded or folded; no machine menu.
+    for width in [280, 44] {
+        let mut values = fixture(true, json!({"part":"foot"}), hub());
+        values.insert("checking".into(), json!(true));
+        values.insert("layout".into(), json!({"id":"sidebar","type":"column","size":{"px":width},"children":[]}));
+        let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+        assert!(tree.contains("sheet-settings"), "{width}: {tree}");
+        for gone in ["sheet-machines", "This computer", "remote"] {
+            assert!(!tree.contains(gone), "{width} {gone}: {tree}");
+        }
+    }
+
     let (window, calls) = load(cx, "drag", json!({"part":"spaces"}), hub());
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let width = f32::from(context.update(|window, _| window.viewport_size().width));

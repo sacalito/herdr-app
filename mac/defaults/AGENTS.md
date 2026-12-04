@@ -221,7 +221,9 @@ across machines: press a space and drag it onto another (the line shows where
 it lands), or run `sh-side.space-up` / `sh-side.space-down` for the shown
 space. That order is this computer's own, in shared `"sacherd.spaces.order"`
 (space ids; a new space follows at the end, a gone one drops out, a worktree
-stays under its checkout); no core's own order changes.
+stays under its checkout); no core's own order changes. Its footer holds
+the Settings button only: no machine menu (machines are listed and added in
+Settings > Machines).
 
 It also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker).

@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, keys, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place, spaceTargets } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -86,28 +86,6 @@ export class SidebarMenu {
     });
   }
 
-  machines() {
-    const close = () => closeOverlay(props().overlay);
-    const active = spaces().find(s => s.active)?.machine ?? null;
-    const next = machinesFromSpaces();
-    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
-    for (const remote of [...names].sort()) {
-      if (!next.has(remote)) next.set(remote, null);
-    }
-    return [
-      ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
-        action: () => {
-          close();
-          if (space) run("space.select", { id: space.id });
-          else run("space.new", { machine: name ?? "" });
-        },
-      })),
-      { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
-      { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
-    ];
-  }
-
   // The sidebar's +: the machines a new space can go on, each with its connection dot. Only a
   // connected one takes it. `options.machines`: what the sidebar knew, until this one's own read is in.
   newSpace() {
@@ -154,7 +132,7 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "new-space" ? this.newSpace() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems() : this.newSpace();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
@@ -206,13 +184,4 @@ export class SidebarMenu {
               .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }
-}
-
-function machinesFromSpaces() {
-  const result = new Map([[null, null]]);
-  for (const space of spaces()) {
-    const name = space.machine ?? null;
-    if (!result.get(name) || space.active) result.set(name, space);
-  }
-  return result;
 }
