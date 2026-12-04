@@ -44,6 +44,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   and `android` must print the same runtimes as before (no new native build, OTA keeps working).
 - Upstream updates: `git remote add herdr-upstream https://github.com/herdrdev/herdr-app.git` (once), then
   `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
+- Releases = CI `.github/workflows/mac-release.yml` on the Mac mini runners (2026-12-04): bump `mac/Cargo.toml` +
+  `Cargo.lock` + a `mac/CHANGELOG.md` section, commit, `git push origin main:mac-release` = UPDATE (tests, package
+  signed with Developer ID, publish to the feed, tag `mac/v<v>`; a few minutes). The notarized DMG only when Sacal
+  asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
+  `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
   `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh --dmg <Sac-Herd.dmg> dist/herdr-app-macos-aarch64.tar.gz`

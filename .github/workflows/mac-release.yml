@@ -1,6 +1,9 @@
-# Release Sac Herd for Mac (herdr-app mac/): test, package, DMG, sign + notarize (when the Developer ID certificate
-# is set), publish to the update feed (sacherd.sacal.dev/mac: installed apps update themselves within the hour,
-# https://sacherd.sacal.dev/mac/download serves the DMG), tag mac/v<version>.
+# Release Sac Herd for Mac (herdr-app mac/). Two modes:
+# - UPDATE (every push to `mac-release`, or by hand with dmg=false): test, package + sign (Developer ID), publish the
+#   update to the feed (sacherd.sacal.dev/mac: installed apps update themselves within the hour), tag mac/v<version>.
+#   No DMG, no notarization: a few minutes. /mac/download keeps serving the last notarized DMG.
+# - DMG (by hand only, when Sacal asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true`): package + sign
+#   the LIVE version, build the DMG, sign + notarize + staple it, upload it and point /mac/download at it.
 # Runs on every push to `mac-release` (`git push origin main:mac-release`) and by hand, on a Mac mini runner (two:
 # sacalito-mac-mini-m1-runner and -2, same label, so it runs beside an iOS TestFlight job)
 # (Rust + Zig + just in the runner user's ~/.cargo/bin and ~/.local/bin).
@@ -19,6 +22,11 @@ on:
   push:
     branches: [mac-release]
   workflow_dispatch:
+    inputs:
+      dmg:
+        description: 'Build, notarize and publish the DMG for the live version (no new update)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -41,6 +49,7 @@ jobs:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
       FEED: https://sacherd.sacal.dev/mac
+      DMG_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.dmg && 'yes' || '' }}
     steps:
       - name: Notify start
         continue-on-error: true
@@ -86,7 +95,9 @@ jobs:
           [ -n "$VERSION" ] || { echo "no version in mac/Cargo.toml"; exit 1; }
           grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "mac/CHANGELOG.md has no section [$VERSION]"; exit 1; }
           LIVE=$(curl -fsS -m 20 "$FEED/app/latest.json" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p' || true)
-          if [ -n "$LIVE" ] && [ "$(printf '%s\n%s\n' "$LIVE" "$VERSION" | sort -V | tail -1)" = "$LIVE" ]; then
+          if [ -n "$DMG_MODE" ]; then
+            [ "$LIVE" = "$VERSION" ] || { echo "DMG mode builds the live version: feed has ${LIVE:-nothing}, mac/Cargo.toml has $VERSION (publish the update first)"; exit 1; }
+          elif [ -n "$LIVE" ] && [ "$(printf '%s\n%s\n' "$LIVE" "$VERSION" | sort -V | tail -1)" = "$LIVE" ]; then
             echo "the feed already has $LIVE; bump mac/Cargo.toml (now $VERSION)"; exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -94,6 +105,7 @@ jobs:
 
       - id: test
         name: Tests
+        if: env.DMG_MODE == ''
         working-directory: mac
         run: |
           T=$(mktemp -d)
@@ -119,6 +131,7 @@ jobs:
 
       - id: dmg
         name: DMG
+        if: env.DMG_MODE != ''
         working-directory: mac
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -129,6 +142,7 @@ jobs:
 
       - id: notarize
         name: Notarize + staple the DMG (only with the certificate)
+        if: env.DMG_MODE != ''
         working-directory: mac
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -151,10 +165,15 @@ jobs:
           OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
         run: |
           awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; print "# Sac Herd for Mac " v; next} on && /^## \[/ {exit} on {print}' CHANGELOG.md > "$RUNNER_TEMP/changelog.md"
-          SACHERD_VERSION=$VERSION scripts/sacherd-publish.sh --dmg "dist/SacHerd-$VERSION.dmg" dist/herdr-app-macos-aarch64.tar.gz "$RUNNER_TEMP/changelog.md"
+          if [ -n "$DMG_MODE" ]; then
+            SACHERD_VERSION=$VERSION scripts/sacherd-publish.sh --dmg-only "dist/SacHerd-$VERSION.dmg"
+          else
+            SACHERD_VERSION=$VERSION scripts/sacherd-publish.sh dist/herdr-app-macos-aarch64.tar.gz "$RUNNER_TEMP/changelog.md"
+          fi
 
       - id: tag
         name: Tag the release
+        if: env.DMG_MODE == ''
         run: |
           git tag "mac/v$VERSION" "$GITHUB_SHA"
           git push origin "refs/tags/mac/v$VERSION"
@@ -193,7 +212,8 @@ jobs:
           EOF
           if [ "$JOB_STATUS" = success ]; then
             OK=true; CH=dev-logs; SEV=info
-            MSG="✅ *Sac Herd Mac* ${VERSION} published: update feed + DMG (https://sacherd.sacal.dev/mac/download), tag mac/v${VERSION}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+            if [ -n "$DMG_MODE" ]; then WHAT="notarized DMG published (https://sacherd.sacal.dev/mac/download)"; else WHAT="update published, tag mac/v${VERSION}"; fi
+            MSG="✅ *Sac Herd Mac* ${VERSION}: ${WHAT}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
           else
             OK=false; CH=dev-warnings; SEV=warning
             STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
