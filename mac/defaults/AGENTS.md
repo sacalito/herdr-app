@@ -258,8 +258,15 @@ Mac**. Remove on a host machine asks from where: the host (then whether this Mac
 Without a host, or when `core` is the shim (the app runs on the host itself, `updates().hub`), the page is the
 one list it always was.
 
+A space row is its name, then its machine's name and dot: no repo, branch
+or ahead/behind text. A worktree's space still sits under its checkout's: for
+that alone, each place (a space's first terminal's folder) is asked once
+which repo it is in (two `git rev-parse`, on its machine), again only when
+the space moves to another folder, its machine comes back, or the first ask
+got no answer. Nothing is polled or watched.
+
 Each space row ends with a close button (x) only while the pointer is on
-that row (the shown space's row too); it takes the git tail's place. It runs
+that row (the shown space's row too), after the machine's dot. It runs
 `space.close {id}` like the row menu's Close, so the app asks first ("Close
 space?"). A press on it neither selects the row nor starts a drag. The
 row's machine dot pulses (`.loop("opacity", …)`, no timer) while any

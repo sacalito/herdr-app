@@ -2,16 +2,18 @@
 // Each row names its machine and carries that machine's connection dot; the + over the list asks
 // which machine a new space goes on. Rows can be put in any order (press and drag;
 // `sh-side.space-up` / `sh-side.space-down` for keys; `sh-side.new-space` opens the + menu).
-// Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout.
-// After a space's name, the repo its first terminal is in now, only where unusual: branch,
-// ahead/behind. Agent state lives in the agents list; here the row's machine dot pulses while a
-// terminal of the space is working. Click to switch, right-click for
+// Workspace spaces adapted from Herdr's shipped spaces mod. A row is the space's name, then its
+// machine and dot: no repo, branch or ahead/behind text. Worktrees sit under their checkout; for
+// that alone each place (a space's first terminal's folder) is asked once which repo it is in
+// (two `git rev-parse`), again only when the space moves to another folder or its machine comes
+// back. Nothing is polled or watched. Agent state lives in the agents list; here the row's
+// machine dot pulses while a terminal of the space is working. Click to switch, right-click for
 // its menu, drag to reorder. The x on the right (only on the row under the pointer) closes the
 // space after `space.close` asks.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, nextCommand, updates } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, window, checking, layoutOptions, nextCommand, updates } from "herdr";
 
 // The list's order, as dragged: space ids, kept on this computer in shared state
 // ("sacherd.spaces.order"), not in any core's document: each core only knows its own spaces.
@@ -58,24 +60,16 @@ function spaceLocations(sp, ps) {
   return { spaceByTab, locations };
 }
 const RAIL_CELL = 32;
-// A space's name and its git tail never shrink below this, so a short one ("api")
-// stays readable instead of turning into an ellipsis next to a long branch.
+// A space's name never shrinks below this, so a short one ("api") stays readable
+// instead of turning into an ellipsis next to a long machine name.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
-// A repo's name from its git folder: the folder holding .git, a bare repo's own
-// name, or the folder holding a hidden bare repo (<project>/.bare).
-const repoName = (common) => {
-  if (common.endsWith("/.git")) return base(common.slice(0, -5));
-  const own = base(common);
-  return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
-};
-// Changes made outside Herdr (an editor's save, a commit in another app): looked
-// for this often, in repos the list shows, while the window is in front.
-const FALLBACK = 60000;
+// A place git couldn't answer for (its machine was away) is asked again this often,
+// while the window is in front.
+const RETRY = 60000;
 // Places looked at together (two git runs each). All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
-// past a machine core's 16 running execs, and those spaces wait for FALLBACK.
+// past a machine core's 16 running execs, and those spaces wait for RETRY.
 const AT_ONCE = 6;
 
 // Both runs, finished: a place isn't done while one of its runs still holds a slot.
@@ -132,14 +126,11 @@ export async function coreMachines() {
 
 export class SpaceList {
   constructor(cx) {
-    this.git = {}; // location key -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.git = {}; // location key -> { repo, linked } (which repo, a worktree of it or its checkout), null: not a repo
     this.checked = {}; // location key -> when it was last looked at
     this.unsure = new Set(); // locations git couldn't answer for (a machine away)
     this.pending = new Set(); // locations to look at next
-    this.busy = {}; // pane -> an agent working or a program in front of its shell
     this.ready = {}; // machine -> its layout was readable at the last look
-    this.at = {}; // space -> its location key at the last look
-    this.watching = new Map(); // local repos' pending folder watches
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -169,7 +160,7 @@ export class SpaceList {
     });
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
-    // Refresh only when the refs could have changed (see `due`).
+    // Ask only about places not asked yet (see `due`).
     cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
   }
 
@@ -182,13 +173,10 @@ export class SpaceList {
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now, ms)) cx.notify();
   }
 
-  // Places whose git could have changed: new ones (a new space, a cd), where a
-  // command or an agent's turn just ended (a checkout, a commit, edits), those on
-  // a machine that is back, and repos in view whose fallback is due.
+  // Places to ask which repo they are in: new ones (a new space, a cd), those on a machine
+  // that is back, and those git couldn't answer for, now and then.
   due(now, sp, ps, ms) {
-    // Moved there: what it knew of that place may be old.
-    const { spaceByTab, locations } = spaceLocations(sp, ps);
-    const at = Object.fromEntries(sp.map((s, i) => [s.id, locations[i].key]));
+    const { locations } = spaceLocations(sp, ps);
     const placeByKey = new Map();
     for (const loc of locations) if (loc.cwd) placeByKey.set(loc.key, loc.machine);
     const keys = new Set(placeByKey.keys());
@@ -197,22 +185,7 @@ export class SpaceList {
       delete this.checked[k];
       this.unsure.delete(k);
     }
-    const repos = new Set(Object.values(this.git).filter(Boolean).map((g) => g.repo));
-    for (const [repo, pending] of this.watching) if (!repos.has(JSON.stringify([null, repo]))) {
-      this.watching.delete(repo);
-      pending.cancel();
-    }
     const due = new Set([...keys].filter((k) => !(k in this.git)));
-    for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
-    this.at = at;
-    const busy = {};
-    for (const p of ps) {
-      const space = spaceByTab.get(p.tab);
-      if (!p.terminal || !space) continue;
-      busy[p.pane] = p.status === "working" || !(p.program?.shell || p.program?.agent);
-      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[space], keys).forEach((k) => due.add(k));
-    }
-    this.busy = busy;
     const returned = new Set();
     for (const m of ms) {
       const ready = m.layout === "ready";
@@ -221,16 +194,10 @@ export class SpaceList {
     }
     const active = window()?.active;
     for (const [key, machine] of placeByKey) {
-      if (returned.has(machine)) due.add(key);
-      if (active && (this.git[key] || this.unsure.has(key)) && now - (this.checked[key] ?? 0) > FALLBACK) due.add(key);
+      if (returned.has(machine) && (this.unsure.has(key) || !this.git[key])) due.add(key);
+      if (active && this.unsure.has(key) && now - (this.checked[key] ?? 0) > RETRY) due.add(key);
     }
     return due;
-  }
-
-  // `key` and the other places in its repo (a commit there moves their ahead/behind).
-  sameRepo(key, keys) {
-    const repo = this.git[key]?.repo;
-    return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
   refreshMachines(cx) {
@@ -265,8 +232,8 @@ export class SpaceList {
     });
   }
 
-  // One place's git: branch, ahead/behind, its repo.
-  async check(key, cx) {
+  // One place's repo: which one, and whether the place is a worktree of it.
+  async check(key) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
     this.unsure.delete(key);
@@ -285,44 +252,14 @@ export class SpaceList {
         } else this.git[key] = null;
         return;
       }
-      // The repo's own .git folder names it; a worktree's top differs from it.
+      // A worktree's top differs from the repo's own .git folder's.
       const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
-      );
-      const name = repoName(repo);
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
-      this.git[key] = info;
-      if (!on) this.watch(repo, cx);
+      this.git[key] = { repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
       this.git[key] ??= null;
       this.unsure.add(key);
     }
-  }
-
-  watch(repo, cx) {
-    if (this.watching.has(repo)) return;
-    const pending = watchFolder(repo);
-    this.watching.set(repo, pending);
-    cx.spawn(async (cx) => {
-      let current = pending;
-      try {
-        for (;;) {
-          await current;
-          if (this.watching.get(repo) !== current) return;
-          const mine = JSON.stringify([null, repo]);
-          const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
-          if (!keys.length) break;
-          this.refreshGit(keys, cx);
-          current = watchFolder(repo);
-          this.watching.set(repo, current);
-        }
-      } catch {}
-      if (this.watching.get(repo) === current) this.watching.delete(repo);
-    });
   }
 
   // Puts the top row `from` (a space, its worktrees with it) at place `to` in the list and saves the order.
@@ -465,38 +402,9 @@ export class SpaceList {
     }), ...waiting];
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
-  // branch goes when the name already says it (a worktree is named after its branch),
-  // and master/main go: nearly every space is on one. When the row is full, it
-  // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
-    const raw = g.branch ?? "detached";
-    const fullName = name.toLowerCase();
-    const emoji = EMOJI.exec(name)?.[0];
-    const label = emoji ? name.slice(emoji.length).trim().toLowerCase() : fullName;
-    const same = (a) => {
-      const text = a.toLowerCase();
-      return text === fullName || text === label;
-    };
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
-    return h_flex()
-      .flex_auto()
-      .min_w(where ? SIDE_MIN : 0)
-      .gap(5)
-      .justify_end()
-      .items_center()
-      .text_size(11.5)
-      .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(where).child(where)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
-  }
-
   // `where`: the row's machine (its name, connection), null when this computer is the only one.
   // `busy`: a terminal in one of the space's tabs is working.
-  row({ w, g, tree, at, head, first, last }, t, fill, fromAt, where, busy) {
+  row({ w, tree, at, head, first, last }, t, fill, fromAt, where, busy) {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
@@ -558,8 +466,7 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          // The x takes the git tail's place while it shows (the row under the pointer).
-          .child(g && !closable ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .child(div().flex_1())
           .when(Boolean(where), el => el
             .child(div().id(`space-machine-${w.id}`).flex_initial().max_w(96).truncate().text_size(11).text_color(t.dim)
               .tooltip(where.warn ? `${where.name} · ${where.state} · agents stop when you disconnect` : `${where.name} · ${where.state}`)

@@ -1345,6 +1345,22 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
     assert!(tree.contains("space-dot-s2-working") && !tree.contains("space-dot-s1-working"), "{tree}");
 
+    // No git tail: a row is its name, then its machine and dot, whatever repo and branch it is
+    // in. The repo is still known, only to put a worktree's space under its checkout's.
+    let mut values = fixture(true, json!({"part":"spaces"}), hub());
+    values.insert("checking".into(), json!(true));
+    values.get_mut("spaces").unwrap().as_array_mut().unwrap().push(json!({"id":"s3","index":3,"name":"portal rewrite","folder":"/fixture/portal","machine":null,"branch":null,"active":false,"status":"idle","tabs":[]}));
+    let git = "const g = this.spaces.git;
+        g[JSON.stringify([null, '/fixture/project'])] = { name: 'herdr', branch: 'feature/rate-limiting', ahead: 2, behind: 1, repo: JSON.stringify([null, '/fixture/project/.git']), linked: false };
+        g[JSON.stringify([null, '/fixture/portal'])] = { name: 'herdr', branch: 'portal-rewrite', ahead: 0, behind: 3, repo: JSON.stringify([null, '/fixture/project/.git']), linked: true };";
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, Some(git)).unwrap();
+    for gone in ["text \"herdr", "feature/rate-limiting", "portal-rewrite", "\u{2191}2", "\u{2193}1", "\u{2193}3"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    let at = |id: &str| tree.find(&format!("Str(\"{id}\")")).unwrap_or_else(|| panic!("{id}: {tree}"));
+    assert!(at("space-s1") < at("space-s3") && at("space-s3") < at("space-s2"), "the worktree sits under its checkout: {tree}");
+    assert!(tree.contains("branch.svg") && tree.contains("space-machine-s3"), "{tree}");
+
     // The Agents heading: the title only, no sort button.
     let mut values = fixture(true, json!({"part":"agents"}), hub());
     values.insert("checking".into(), json!(true));
