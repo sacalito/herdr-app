@@ -4,23 +4,10 @@ Native iOS + Android app for herdr-core, named **Sac Herd** (store and home scre
 scheme, file names). Never "Herdr" or its logo in the app name or icon: they belong to the Herdr team. What it is and how it works: `README.md`.
 
 ## Rules for this repo
-- **Apple Silicon Macs** run the iOS build as an iPad app ("iPhone and iPad Apps on Apple Silicon Macs" is on in App
-  Store Connect; no Mac target, same TestFlight / OTA / push). Mac-only behaviour goes through `isMac`
-  (`src/ui/platform.ts`, from `expo-device`): JS only, ships by OTA.
-- **Mac = desktop layout** (`isDesktop`, `src/ui/desktop/`, 2026-12-03), whatever the window's size, laid out like the
-  Herdr desktop app: `Sidebar.tsx` (host, spaces by machine, agents, Settings bottom left), `Tabs.tsx` (the space's
-  tabs across the top; a space opens on its last tab), `SettingsDialog.tsx` (Settings as a pop-up; its content is
-  `src/ui/settings-body.tsx`, shared with the phone's page), menus in the middle of the window. iPhone, iPad and
-  Android never take these paths. Look at it without a Mac: `EXPO_PUBLIC_DESKTOP=1 npx expo start --web`.
-  Sizes: the chat and the sidebar are smaller there and follow one factor, Settings > Theme > Text size (`textScale`):
-  write `t.d(phoneSize, desktopSize)` in shared styles and `t.z(size)` in desktop-only ones (`src/ui/theme.ts`), never
-  a second hard-coded size. Terminal on a Mac: no key bar, its menu is in the pane's "...", the wheel / trackpad
-  scrolls (`wheel` handler in `tools/terminal/bridge.ts`; the WebView's scroll view is on only there). Tabs are
-  dragged in the strip (`tab.move`); its + (and Cmd+T: native key command `setNewTabArmed` in KeyCommands.swift, builds since 2026-12-04; older builds only in the terminal; `newTab` in `state.ts`) opens a new terminal tab at once, no menu. Every pane of every tab of every space has its terminal open already, hidden in the pool
-  (`preloadTerminals`, from `Tabs.tsx`, 2026-12-03; they do not count against the pool's size): a click on a tab shows it at once. Their chats too: `ChatPool` (`src/app/pane.tsx`) keeps every agent's
-  ChatView mounted, hidden at full size, only the shown one `active`. No screen animations on a Mac;
-  a pane clicked while a pane is shown = `router.setParams` on the same screen (`useNav`, `src/ui/nav.ts`). Chats are preloaded on every
-  platform (`syncFeeds`, `src/core/session.ts`). Every pane reopens on Chat or Terminal as it was left (`paneViews`, all platforms).
+- **Macs use the native app in `mac/`** (below). The phone app is not offered on Macs (App Store Connect "iPhone and
+  iPad Apps on Apple Silicon Macs" unchecked, Mac code + `KeyCommands.swift` removed 2026-12-04, `184c63e`). Chats are
+  preloaded on every platform (`syncFeeds`, `src/core/session.ts`); every pane reopens on Chat or Terminal as it was
+  left (`paneViews`).
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.
@@ -43,6 +30,14 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   `mac/scripts/sacherd-hub-core` (every herdr-core call on the hub like the phone, config `hub.env`; `put` copies the
   Mac file into the hub first); then "This computer" is the hub's own core, not the Mac, and `core_bin::hub()` blocks
   core updates / server commands. A local core with only the HUB added does not work (the hub's own core has no spaces).
+  Host list (2026-12-04): in the default mode `hub.env` (`SACHERD_HUB=user@host`, key, container) may still name the
+  HOST whose core keeps the list the phone and herdr-web use. Settings > Machines then shows "Host user@host" (its
+  list, each machine's state there and on this Mac) and "This Mac"; every host machine is added to the Mac's own core
+  directly, same target and name, at app start (`mac/src/hub_sync.rs`) and when that page opens (failures shown, one
+  try, new host keys accepted with `accept-new`); nothing is removed from the Mac by itself. "Add a machine" asks
+  where: on the host (then here too) or only on this Mac; the host's list is written only by those Add / Remove
+  clicks. The shim ships in the app (`Contents/Resources/sacherd-hub-core`, `scripts/package`), `~/.local/bin` is
+  the fallback. Details: `mac/defaults/AGENTS.md` -> "Settings > Machines with a host".
 - The core doc stays `herdr-app` (same as herdr-web and the phone): that is how the three share spaces and tabs.
 - 🚨 It never touches the iPhone / iPad / Android app: excluded from `tsc` and eslint; never edit root `package.json`,
   `app.json`, `.gitignore`, `plugins/`, `modules/` for it. After any change here, `node tools/ota/ota.mjs runtime ios`
@@ -51,7 +46,9 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
-  `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh dist/herdr-app-macos-aarch64.tar.gz`.
+  `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh --dmg <Sac-Herd.dmg> dist/herdr-app-macos-aarch64.tar.gz`
+  (`--dmg` = the disk image for first installs: uploaded next to the tarball, `"dmg"` in latest.json, served by
+  `sacherd.sacal.dev/mac/download`, the website's "Download for Mac"; without it that link 404s, so pass it every release).
   Install on a Mac: `mac/scripts/sacherd-install.sh [name=user@host ...]` or `--hub ...` (see Connection).
   Version = `mac/Cargo.toml` (+ `Cargo.lock`), Sac Herd's own (1.0.0 on 2026-12-04): bump it for every release; an
   upstream subtree pull that changes it keeps ours.

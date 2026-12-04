@@ -75,6 +75,8 @@ else
   cp "$bin/herdr-app" "$app/Contents/MacOS/Sac Herd"
   cp assets/icons/SacHerd.icns "$app/Contents/Resources/SacHerd.icns"
   cp LICENSE THIRD-PARTY-NOTICES "$app/Contents/Resources/"
+  # Sac Herd: the host shim ships in the app, so app updates update it (Settings > Machines, src/hub_sync.rs).
+  install -m 755 scripts/sacherd-hub-core "$app/Contents/Resources/sacherd-hub-core"
   notices_path="Sac Herd.app/Contents/Resources/THIRD-PARTY-NOTICES"
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

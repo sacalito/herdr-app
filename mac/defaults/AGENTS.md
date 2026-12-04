@@ -236,6 +236,28 @@ stays under its checkout); no core's own order changes. Its footer holds
 the Settings button only, at the bottom left (centered on the folded rail): no machine menu (machines are listed and added in
 Settings > Machines).
 
+Settings > Machines with a host. `~/.config/sacherd/hub.env` (`SACHERD_HUB=user@host`, optional
+`SACHERD_HUB_KEY`, `SACHERD_HUB_CONTAINER`, `SACHERD_HUB_SSH_OPTS`) names a host whose herdr-core keeps the
+machine list the phone app and herdr-web use; `sacherd-hub-core <args>` runs `herdr-core <args>` there over ssh
+(the copy inside the app, `Sac Herd.app/Contents/Resources/sacherd-hub-core`, else `~/.local/bin/`; its path is
+`updates().hub_shim`). When the app runs on this Mac's own core, the page has two groups:
+- **Host user@host**: the host's list (`machine ls --json` through the shim, read when the page opens, on
+  Refresh and at most every 30 s; 20 s timeout), each machine with its state on the host and on this Mac:
+  "connected here", "connecting", "not reachable from this Mac" (with the reason), "not added here". Below it:
+  Test (`sacherd-hub-core --version`), Refresh, Change host (the form writes hub.env, never `core`).
+- **This Mac**: "This computer" (this Mac's own core) and the machines only this Mac has. One that left the
+  host stays here, marked "not on the host any more", with its Remove button.
+The host list drives this Mac: each host machine missing here is added to this Mac's own core with the same
+target and name (`hc machine add <target> --name <name>`), once when the app starts (`src/hub_sync.rs`) and once
+each time the page opens; a failure is shown with Try again, never retried by itself. A host key ssh has never
+seen is accepted first (`ssh -o StrictHostKeyChecking=accept-new`; a changed key is still refused). Nothing is
+removed from this Mac by itself, and the host's list is written only by Add / Remove "on the host".
+"Add a machine" asks where: **On the host** (`machine add` on the host, then here directly) or **Only on this
+Mac**. Remove on a host machine asks from where: the host (then whether this Mac drops it too) or this Mac only
+(remembered in `hub-machines.json` `skip_here`, so the list doesn't add it back; "Add here" undoes it).
+Without a host, or when `core` is the shim (the app runs on the host itself, `updates().hub`), the page is the
+one list it always was.
+
 Each space row ends with a close button (x) only while the pointer is on
 that row (the shown space's row too); it takes the git tail's place. It runs
 `space.close {id}` like the row menu's Close, so the app asks first ("Close

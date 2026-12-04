@@ -241,6 +241,9 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             let reply = match name {
                 "readTextFile" if first == "/fixture/app/settings.json" || first == "/fixture/.ssh/config" => Some(Value::Null),
                 "writeTextFile" if first == "/fixture/app/settings.json" => Some(Value::Null),
+                // Sac Herd: hub.env names a host; hub-machines.json is Settings' own notes about it.
+                "readTextFile" if first == "/fixture/.config/sacherd/hub.env" => Some(json!("SACHERD_HUB=user@host\nSACHERD_HUB_CONTAINER=herdr-web\n")),
+                "readTextFile" | "writeTextFile" if first == "/fixture/app/hub-machines.json" => Some(Value::Null),
                 "readTextFile" => first
                     .as_str()
                     .and_then(|p| p.strip_prefix("/fixture/app/layouts/"))
@@ -249,6 +252,13 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                     .map(|_| json!("{}")),
                 "hc" if first == json!(["machine", "ls", "--json"]) => {
                     Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"state\":\"connected\"}]}","stderr":""}))
+                }
+                // Sac Herd: a host (hub.env) whose list has `remote` and `far`; `far` can't be reached from here.
+                "exec" if first == "/fixture/sacherd-hub-core" && a.get(1).map(from_host) == Some(json!(["machine", "ls", "--json"])) => {
+                    Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"target\":\"user@remote\",\"state\":\"connected\",\"version\":\"0.1.23\"},{\"name\":\"far\",\"target\":\"user@far\",\"state\":\"connected\",\"version\":\"0.1.23\"}]}","stderr":""}))
+                }
+                "hc" if first == json!(["machine", "add", "user@far", "--name", "far", "--json"]) => {
+                    Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"auth_failed\",\"message\":\"Permission denied (publickey)\"}}","stderr":""}))
                 }
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
@@ -2142,6 +2152,68 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let indent = local_row.len() - local_row.trim_start().len();
     let local = local_lines.take_while(|line| line.len() - line.trim_start().len() > indent).collect::<Vec<_>>().join("\n");
     assert!(local.contains(".w[Number(7.0)] .h[Number(7.0)]"), "This computer's status dot must remain visible: {local}");
+}
+
+// Sac Herd: with a host in hub.env, Settings > Machines shows the host's list (each machine with its state
+// there and on this Mac) and this Mac's own, adds the host's machines here directly, and asks where to add one.
+#[gpui::test]
+fn settings_machines_show_the_host_list_and_this_mac(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let render = |cx: &mut TestAppContext, update: Value, setup: &str| {
+        let mut p = props();
+        p["section"] = json!("machines");
+        let mut values = fixture(true, p, update);
+        values.insert("unavailableLayoutOptions".into(), json!({}));
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
+        let root = staged.wrapper("frame/settings", setup);
+        let window = cx.add_window(|_, _| Empty);
+        let mut session = window
+            .update(cx, |_, window, cx| DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap())
+            .unwrap();
+        cx.run_until_parked();
+        let tree = window
+            .update(cx, |_, window, cx| {
+                let tree = session.describe(window, cx).unwrap();
+                window.remove_window();
+                tree
+            })
+            .unwrap();
+        assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+        tree
+    };
+    let mut with_host = updates("current", "current");
+    with_host["hub_shim"] = json!("/fixture/sacherd-hub-core");
+
+    let tree = render(cx, with_host.clone(), "");
+    assert!(tree.contains("text \"Host user@host\"") && tree.contains("text \"This Mac\""), "two groups: {tree}");
+    assert!(tree.contains("user@remote · on the host: connected · hc 0.1.23"), "{tree}");
+    assert!(tree.contains("this Mac: connected here"), "remote is on this Mac's core too: {tree}");
+    assert!(tree.contains("this Mac: not reachable from this Mac") && tree.contains("Permission denied (publickey)"), "the direct add of far failed: {tree}");
+    assert!(tree.contains("st-h-retry-far") && tree.contains("st-h-rm-far") && tree.contains("st-h-rm-remote"), "{tree}");
+    assert!(!tree.contains("st-m-rm-remote"), "a host machine is not listed under This Mac: {tree}");
+    assert!(tree.contains("st-local-machine") && tree.contains("\\\"This computer\\\" is this Mac"), "{tree}");
+    assert!(tree.contains("st-host-test") && tree.contains("st-host-refresh") && tree.contains("st-host-change") && tree.contains("st-m-add"), "{tree}");
+    assert!(!tree.contains("st-add-form") && !tree.contains("st-host-form"), "{tree}");
+
+    // "Add a machine" asks where; removing asks from where; the host form has its three fields.
+    let tree = render(cx, with_host.clone(), "this.addForm = { where: 'host' }; this.machineEdit = { machine: 'far', action: 'rm-where' };");
+    assert!(tree.contains("st-add-form") && tree.contains("st-add-where-host") && tree.contains("st-add-where-mac"), "{tree}");
+    assert!(tree.contains("text \"On the host\"") && tree.contains("text \"Only on this Mac\"") && tree.contains("text \"Add on the host\""), "{tree}");
+    assert!(tree.contains("st-h-rm-host-far") && !tree.contains("st-h-rm-mac-far"), "far is not on this Mac: only the host can lose it: {tree}");
+    let tree = render(cx, with_host.clone(), "this.hostForm = {}; this.machineEdit = { machine: 'remote', action: 'rm-where' };");
+    assert!(tree.contains("st-host-form") && tree.contains("st-host-save") && tree.contains("text \"Container\"") && tree.contains("text \"ssh key\""), "{tree}");
+    assert!(tree.contains("st-h-rm-host-remote") && tree.contains("st-h-rm-mac-remote"), "{tree}");
+
+    // The app on the host itself (hub mode), or no shim: one list as before, the host is never asked.
+    let mut hub_mode = with_host;
+    hub_mode["hub"] = json!("herdr-core runs on your hub (hub.example)");
+    for update in [hub_mode, updates("current", "current")] {
+        let tree = render(cx, update, "");
+        assert!(tree.contains("text \"Machines\"") && tree.contains("st-m-rm-remote"), "{tree}");
+        assert!(!tree.contains("text \"This Mac\"") && !tree.contains("st-host-foot"), "{tree}");
+    }
 }
 
 #[gpui::test]

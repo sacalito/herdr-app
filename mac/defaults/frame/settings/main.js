@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, home, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -59,14 +59,37 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    // Sac Herd: the host (hub.env) keeps the machine list the phone app and herdr-web use; this Mac follows it.
+    this.hub = null; // { shim, raw, host, key, container, opts } once hub.env is read (never when the app runs on the host)
+    this.hostList = null;
+    this.hostError = null;
+    this.hostLoading = false;
+    this.hostAt = 0;
+    this.here = {}; // host machine name -> { target, busy, error }: this Mac's own add of it, tried once per open
+    this.hubNotes = { from_host: [], skip_here: [] };
+    this.hubNotesRaw = null;
+    this.hostForm = null; // { error } while the host form is open
+    this.hostTest = null; // "busy" | { ok, message }
+    this.hostAsk = null; // { name, local }: removed from the host, still on this Mac
+    this.addForm = null; // { where: "host" | "mac", busy, error }
+    this.fields = {};
+    for (const [key, placeholder] of [
+      ["hostTarget", "user@host"], ["hostContainer", "none (herdr-core runs on the host itself)"], ["hostKey", "~/.ssh/id_ed25519 (empty: ssh's own keys)"],
+      ["addTarget", "user@host, user@host:port or a Host from ~/.ssh/config"], ["addName", "name (empty: the host's name)"],
+    ]) {
+      const f = (this.fields[key] = { state: InputState.new({ placeholder }), focused: false });
+      f.state.on("focus", (_e, cx) => { f.focused = true; cx.notify(); });
+      f.state.on("blur", (_e, cx) => { f.focused = false; cx.notify(); });
+      f.state.on("submit", (_e, cx) => (key.startsWith("host") ? this.submitHost(cx) : this.submitAdd(cx)));
+    }
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
       await this.load();
-      if (this.section === "machines") await this.loadMachines();
       cx.notify();
+      if (this.section === "machines") this.refreshMachines(cx, true);
     });
     // After "Check now": follow the look (the answer comes from the app), then
     // "Up to date" for a moment.
@@ -78,10 +101,7 @@ export default class Settings extends View {
     });
     cx.timer.every(3000, (cx) => {
       if (this.section !== "machines") return;
-      cx.spawn(async (cx) => {
-        await this.loadMachines();
-        cx.notify();
-      });
+      this.refreshMachines(cx, false);
     });
   }
 
@@ -665,6 +685,528 @@ export default class Settings extends View {
     });
   }
 
+  // Sac Herd: the host ------------------------------------------------------
+  // hub.env names a HOST whose herdr-core keeps the machine list the phone app and herdr-web use
+  // (`sacherd-hub-core <args>` runs `herdr-core <args>` there, over ssh: slow, so never on the 3 s tick).
+  // This Mac's own core follows that list: every host machine is added here directly, same target and name.
+  // The host's list is only written when the person clicks Add or Remove "on the host".
+
+  hubEnvFile() {
+    return `${home()}/.config/sacherd/hub.env`;
+  }
+
+  hubNotesFile() {
+    return `${appHome()}/hub-machines.json`;
+  }
+
+  parseHubEnv(raw) {
+    const got = {};
+    for (const line of String(raw ?? "").split("\n")) {
+      const m = /^\s*(?:export\s+)?(SACHERD_HUB(?:_KEY|_CONTAINER|_SSH_OPTS)?)=(.*)$/.exec(line);
+      if (m) got[m[1]] = m[2].trim().replace(/^(["'])(.*)\1$/, "$2");
+    }
+    return { host: got.SACHERD_HUB || null, key: got.SACHERD_HUB_KEY || "", container: got.SACHERD_HUB_CONTAINER || "", opts: got.SACHERD_HUB_SSH_OPTS ?? null };
+  }
+
+  // hub.env for these answers, or { error }. The file is read by sh: nothing in it may break out of a value.
+  hubEnvText({ host, container, key }, opts) {
+    host = String(host ?? "").trim();
+    container = String(container ?? "").trim();
+    key = String(key ?? "").trim();
+    if (container === "-") container = "";
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._:-]*)?$/.test(host)) return { error: "The host is user@host (or a Host from ~/.ssh/config)." };
+    if (container && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(container)) return { error: "The container is a docker container's name, like herdr-web (empty: none)." };
+    if (/['"\n\\$`]/.test(key)) return { error: "The key is the path of an ssh key file." };
+    if (key.startsWith("~/")) key = `${home()}/${key.slice(2)}`;
+    opts = /^[A-Za-z0-9 =_.,:\/@%+-]*$/.test(opts ?? "") && opts !== null ? opts : "-o StrictHostKeyChecking=accept-new";
+    const lines = [`SACHERD_HUB=${host}`];
+    if (key) lines.push(`SACHERD_HUB_KEY='${key}'`);
+    if (container) lines.push(`SACHERD_HUB_CONTAINER=${container}`);
+    lines.push(`SACHERD_HUB_SSH_OPTS="${opts}"`);
+    return { text: lines.join("\n") + "\n", host };
+  }
+
+  // What a failed hc / shim call said, short enough for a row.
+  failure(r) {
+    let payload = null;
+    try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
+    const hint = payload?.error?.message && typeof payload.error.hint === "string" ? `. Try: ${payload.error.hint}` : "";
+    const text = (payload?.error?.message || String(r.stderr || r.stdout || "It didn't work.").trim()) + hint;
+    return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  }
+
+  // Runs herdr-core on the host. Resolves with { ok, stdout, error }; never rejects.
+  async onHost(args, timeout = 20000) {
+    try {
+      const r = await exec(this.hub.shim, args, { timeout });
+      return r.code === 0 ? { ok: true, stdout: r.stdout } : { ok: false, error: this.failure(r) };
+    } catch (e) {
+      const text = String(e?.message ?? e);
+      return { ok: false, error: /timed? ?out/i.test(text) ? "The host didn't answer in time." : text };
+    }
+  }
+
+  // This Mac's machine for a host machine: the same name, else the same target.
+  localFor(m) {
+    const list = this.machineList ?? [];
+    return list.find((l) => l.name === m.name) ?? list.find((l) => l.target && l.target === m.target) ?? null;
+  }
+
+  // Machines on this Mac's core that the host doesn't list.
+  onlyHere() {
+    const host = this.hub?.host ? this.hostList ?? [] : [];
+    const taken = new Set(host.map((m) => this.localFor(m)?.name).filter(Boolean));
+    return (this.machineList ?? []).filter((l) => !taken.has(l.name));
+  }
+
+  // Where a host machine stands on this Mac.
+  hereState(m) {
+    const local = this.localFor(m);
+    const tried = this.here[m.name];
+    if (local) {
+      if (["connected", "online"].includes(local.state)) return { kind: "connected", text: "connected here", local };
+      if (["connecting", "reconnecting"].includes(local.state)) return { kind: "connecting", text: "connecting", local };
+      return { kind: "unreachable", text: "not reachable from this Mac", reason: String(local.state ?? "unknown").replace(/[_-]/g, " "), local };
+    }
+    if (tried?.busy) return { kind: "adding", text: "adding it here…" };
+    if (tried?.error) return { kind: "unreachable", text: "not reachable from this Mac", reason: tried.error, retry: true };
+    if (this.hubNotes.skip_here.includes(m.name)) return { kind: "skipped", text: "not added here (removed from this Mac)" };
+    return { kind: "missing", text: "not added here" };
+  }
+
+  async loadHubNotes() {
+    try {
+      this.hubNotesRaw = await readTextFile(this.hubNotesFile());
+      const notes = this.hubNotesRaw ? JSON.parse(this.hubNotesRaw) : {};
+      const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string") : []);
+      this.hubNotes = { from_host: names(notes?.from_host), skip_here: names(notes?.skip_here) };
+    } catch {
+      this.hubNotes = { from_host: [], skip_here: [] };
+    }
+  }
+
+  // hub-machines.json: which machines came from the host (to say "not on the host any more") and which the
+  // person removed from this Mac on purpose (never added back by themselves). The app reads skip_here on start.
+  async saveHubNotes(edit) {
+    await this.loadHubNotes();
+    const next = { from_host: [...this.hubNotes.from_host], skip_here: [...this.hubNotes.skip_here] };
+    edit(next);
+    const text = JSON.stringify(next, null, 2) + "\n";
+    if (text === this.hubNotesRaw) return;
+    try {
+      await writeTextFile(this.hubNotesFile(), text, this.hubNotesRaw);
+      this.hubNotes = next;
+      this.hubNotesRaw = text;
+    } catch {}
+  }
+
+  // Reads hub.env and the host's list. `force`: now; otherwise at most every 30 s.
+  async loadHost(force) {
+    const u = updates();
+    if (!u?.hub_shim || u.hub || this.hostLoading) return;
+    if (!force && this.hub && Date.now() - this.hostAt < 30000) return;
+    this.hostLoading = true;
+    try {
+      const raw = await readTextFile(this.hubEnvFile());
+      this.hub = { shim: u.hub_shim, raw, ...this.parseHubEnv(raw) };
+      if (!this.hub.host) {
+        this.hostList = null;
+        this.hostError = null;
+        return;
+      }
+      const r = await this.onHost(["machine", "ls", "--json"]);
+      let list = null;
+      try { list = r.ok ? JSON.parse(r.stdout).machines : null; } catch {}
+      if (!Array.isArray(list)) {
+        this.hostError = `Couldn't read the host's machines: ${r.ok ? "its answer made no sense." : r.error}`;
+        return;
+      }
+      this.hostList = list.filter((m) => !m.temporary && m.name);
+      this.hostError = null;
+      const names = this.hostList.map((m) => m.name);
+      const kept = new Set([...names, ...(this.machineList ?? []).map((l) => l.name)]);
+      await this.saveHubNotes((n) => {
+        n.from_host = [...new Set([...n.from_host, ...names])].filter((name) => kept.has(name));
+        n.skip_here = n.skip_here.filter((name) => names.includes(name));
+      });
+    } catch (e) {
+      this.hostError = String(e?.message ?? e);
+    } finally {
+      this.hostAt = Date.now();
+      this.hostLoading = false;
+    }
+  }
+
+  // `hc machine add` on this Mac's own core; null, or why it failed.
+  async addLocal(target, name) {
+    try {
+      const r = await hc(["machine", "add", target, "--name", name, "--json"]);
+      return r.code === 0 ? null : this.failure(r);
+    } catch (e) {
+      return String(e?.message ?? e);
+    }
+  }
+
+  // A host this Mac's ssh has never seen: `machine add` takes no ssh options, so ssh itself is asked once to
+  // remember the new key (accept-new: a key that CHANGED is still refused). Nothing is asked of the person.
+  async acceptHostKey(target) {
+    if (!target || target.startsWith("-") || /\s/.test(target)) return false;
+    const port = /^(.*):(\d+)$/.exec(target);
+    try {
+      await exec("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", ...(port ? ["-p", port[2]] : []), "--", port ? port[1] : target, "true"], { timeout: 20000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Adds one host machine to this Mac's own core: same target, same name. No prompt: a failure is kept and shown.
+  async addHere(m, cx) {
+    this.here[m.name] = { target: m.target, busy: true };
+    cx.notify();
+    let error = await this.addLocal(m.target, m.name);
+    if (error && /host key verification failed/i.test(error) && (await this.acceptHostKey(m.target))) error = await this.addLocal(m.target, m.name);
+    this.here[m.name] = { target: m.target, error };
+    await this.loadMachines();
+    cx.notify();
+    return error;
+  }
+
+  // The host list drives this Mac: each host machine missing here is added, one try per machine while Settings
+  // is open ("Try again" asks for another). Nothing is ever removed here by itself.
+  async followHost(cx) {
+    if (this.following || !this.hub?.host || !this.hostList || !this.machineList) return;
+    this.following = true;
+    try {
+      for (const m of [...this.hostList]) {
+        if (!m.target || m.via || this.localFor(m) || this.hubNotes.skip_here.includes(m.name)) continue;
+        const tried = this.here[m.name];
+        if (tried && tried.target === m.target) continue;
+        await this.addHere(m, cx);
+      }
+    } finally {
+      this.following = false;
+    }
+  }
+
+  refreshMachines(cx, force) {
+    cx.spawn(async (cx) => {
+      await this.loadMachines();
+      cx.notify();
+      await this.loadHost(force);
+      cx.notify();
+      await this.followHost(cx);
+      cx.notify();
+    });
+  }
+
+  retryHere(m, cx) {
+    delete this.here[m.name];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await this.saveHubNotes((n) => { n.skip_here = n.skip_here.filter((name) => name !== m.name); });
+      await this.followHost(cx);
+      cx.notify();
+    });
+  }
+
+  // Remove from the host (its list is the phone app's and herdr-web's too), then ask about this Mac.
+  removeFromHost(m, cx) {
+    if (this.machineBusy[m.name]) return;
+    this.machineBusy[m.name] = "host-rm";
+    delete this.machineResults[m.name];
+    this.machineEdit = null;
+    this.handle?.focus();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const local = this.localFor(m);
+      const r = await this.onHost(["machine", "rm", m.name, "--json"]);
+      delete this.machineBusy[m.name];
+      if (r.ok) {
+        this.hostList = (this.hostList ?? []).filter((x) => x.name !== m.name);
+        delete this.here[m.name];
+        this.hostAsk = local ? { name: m.name, local: local.name } : null;
+        this.machineNotice = `Removed ${m.name} from the host; its terminals keep running there.`;
+      } else {
+        this.machineResults[m.name] = { message: `The host didn't remove it: ${r.error}`, ok: false };
+      }
+      cx.notify();
+      await this.loadHost(true);
+      cx.notify();
+    });
+  }
+
+  // Remove a host machine from this Mac only: remembered, so the host list doesn't add it back.
+  removeFromMac(m, cx) {
+    const local = this.localFor(m);
+    if (!local) return;
+    this.machineEdit = null;
+    cx.spawn(async (cx) => {
+      await this.saveHubNotes((n) => { if (!n.skip_here.includes(m.name)) n.skip_here.push(m.name); });
+      delete this.here[m.name];
+      this.machineAction(local.name, "rm", cx);
+    });
+  }
+
+  // "Add a machine": on the host (then on this Mac too, directly) or only on this Mac.
+  addMachine({ target, name, where }, cx) {
+    const form = this.addForm ?? (this.addForm = { where });
+    if (form.busy) return;
+    target = String(target ?? "").trim();
+    name = String(name ?? "").trim() || target.replace(/^.*@/, "").replace(/:\d+$/, "");
+    if (!target || /\s/.test(target) || target.startsWith("-")) {
+      form.error = "Type how ssh reaches it: user@host, user@host:port or a Host from ~/.ssh/config.";
+      cx.notify();
+      return;
+    }
+    if (/[\s/]/.test(name) || name.startsWith("-")) {
+      form.error = "A name has no spaces or slashes.";
+      cx.notify();
+      return;
+    }
+    form.error = null;
+    form.busy = where === "host" ? "Adding it on the host…" : "Adding it on this Mac…";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let error = null;
+      if (where === "host") {
+        const r = await this.onHost(["machine", "add", target, "--name", name, "--json"], 30000);
+        if (!r.ok) error = `The host couldn't add it: ${r.error}`;
+        else {
+          form.busy = "Added on the host. Adding it on this Mac…";
+          cx.notify();
+          await this.saveHubNotes((n) => { n.skip_here = n.skip_here.filter((x) => x !== name); });
+          const here = await this.addHere({ name, target }, cx);
+          this.machineNotice = here
+            ? `Added ${name} on the host. Not reachable from this Mac: ${here}`
+            : `Added ${name} on the host and on this Mac.`;
+        }
+      } else {
+        try {
+          const r = await hc(["machine", "add", target, "--name", name, "--json"]);
+          if (r.code !== 0) error = this.failure(r);
+          else this.machineNotice = `Added ${name} on this Mac only.`;
+        } catch (e) {
+          error = String(e?.message ?? e);
+        }
+      }
+      form.busy = null;
+      form.error = error;
+      if (!error && this.addForm === form) this.addForm = null;
+      cx.notify();
+      await this.loadMachines();
+      await this.loadHost(true);
+      cx.notify();
+    });
+  }
+
+  submitAdd(cx) {
+    if (!this.addForm) return;
+    this.addMachine({ target: this.fields.addTarget.state.value(), name: this.fields.addName.state.value(), where: this.addForm.where }, cx);
+  }
+
+  // Writes hub.env (never `core` in settings.json), then asks the host for its version.
+  saveHost(answers, cx) {
+    const form = this.hostForm ?? (this.hostForm = {});
+    const next = this.hubEnvText(answers, this.hub?.opts ?? null);
+    if (next.error) {
+      form.error = next.error;
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (cx) => {
+      try {
+        const file = this.hubEnvFile();
+        const now = await readTextFile(file);
+        if (now !== next.text) await writeTextFile(file, next.text, now);
+        this.hostForm = null;
+        this.hostList = null;
+        this.hostError = null;
+        this.hostAsk = null;
+        this.here = {};
+        this.hub = { shim: this.hub.shim, raw: next.text, ...this.parseHubEnv(next.text) };
+        this.handle?.focus();
+        cx.notify();
+        await this.testHost(cx);
+        await this.loadHost(true);
+        cx.notify();
+        await this.followHost(cx);
+      } catch (e) {
+        form.error = `Couldn't write hub.env: ${String(e?.message ?? e)}`;
+      }
+      cx.notify();
+    });
+  }
+
+  submitHost(cx) {
+    if (!this.hostForm) return;
+    const f = this.fields;
+    this.saveHost({ host: f.hostTarget.state.value(), container: f.hostContainer.state.value(), key: f.hostKey.state.value() }, cx);
+  }
+
+  async testHost(cx) {
+    if (this.hostTest === "busy") return;
+    this.hostTest = "busy";
+    cx.notify();
+    const r = await this.onHost(["--version"]);
+    this.hostTest = r.ok ? { ok: true, message: `The host answers: ${r.stdout.trim()}` } : { ok: false, message: `The host doesn't answer: ${r.error}` };
+    cx.notify();
+  }
+
+  openHostForm(cx) {
+    const f = this.fields;
+    f.hostTarget.state.set_value(this.hub?.host ?? "");
+    f.hostContainer.state.set_value(this.hub?.host ? this.hub.container : "herdr-web");
+    f.hostKey.state.set_value(this.hub?.key ?? "");
+    this.hostForm = {};
+    this.addForm = null;
+    f.hostTarget.focused = true;
+    f.hostTarget.state.focus();
+    cx.notify();
+  }
+
+  openAddForm(cx) {
+    const f = this.fields;
+    f.addTarget.state.set_value("");
+    f.addName.state.set_value("");
+    this.addForm = { where: "host" };
+    this.hostForm = null;
+    f.addTarget.focused = true;
+    f.addTarget.state.focus();
+    cx.notify();
+  }
+
+  field(t, key) {
+    const f = this.fields[key];
+    return Input.new(f.state).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(f.focused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground);
+  }
+
+  labelled(t, label, key) {
+    return h_flex().w_full().gap(10).items_center()
+      .child(div().w(84).flex_none().text_size(12.5).text_color(t.muted).child(label))
+      .child(this.field(t, key));
+  }
+
+  spinner(t, text) {
+    return h_flex().gap(8).items_center()
+      .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
+      .child(div().text_size(12).text_color(t.muted).child(text));
+  }
+
+  // One machine of the host's list: its state there, and its state on this Mac.
+  hostRow(t, m, localVersion) {
+    const here = this.hereState(m);
+    const local = here.local;
+    const busy = this.machineBusy[m.name] ?? (local ? this.machineBusy[local.name] : null);
+    const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
+    const result = this.machineResults[m.name] ?? (local ? this.machineResults[local.name] : null);
+    const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
+    const color = here.kind === "connected" ? t.ansi2 : ["connecting", "adding"].includes(here.kind) ? t.working : here.kind === "unreachable" ? t.blocked : t.dim;
+    const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
+    if (busy) controls.child(this.spinner(t, busy === "host-rm" ? "Removing from the host…" : busy === "update" ? "Updating…" : "Removing…"));
+    else if (here.kind === "adding") controls.child(this.spinner(t, "Adding here…"));
+    else {
+      if (here.retry) controls.child(this.button(t, `st-h-retry-${m.name}`, "Try again", (_e, cx) => this.retryHere(m, cx)));
+      if (here.kind === "skipped" || here.kind === "missing") controls.child(this.button(t, `st-h-here-${m.name}`, "Add here", (_e, cx) => this.retryHere(m, cx)));
+      if (local && this.olderCore(local.version, localVersion)) controls.child(this.button(t, `st-m-update-${local.name}`, "Update", (_e, cx) => this.machineAction(local.name, "update", cx)));
+      controls.child(this.button(t, `st-h-rm-${m.name}`, "Remove", (_e, cx) => { this.machineEdit = { machine: m.name, action: "rm-where" }; cx.notify(); }));
+    }
+    const row = v_flex().id(`st-h-${m.name}`).w_full().min_h(52).px(16).py(12).gap(8)
+      .child(h_flex().gap(10).items_center().flex_wrap()
+        .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
+        .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
+          .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
+          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · on the host: ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`))
+          .child(div().id(`st-h-here-state-${m.name}`).text_size(12).line_height("17px").text_color(color === t.dim ? t.muted : color)
+            .when(Boolean(here.reason), (el) => el.tooltip(here.reason))
+            .child(`this Mac: ${here.text}${local && local.name !== m.name ? ` (as ${local.name})` : ""}`))
+          .when(Boolean(here.reason), (el) => el.child(div().id(`st-h-reason-${m.name}`).text_size(12).line_height("17px").text_color(t.dim).child(here.reason))))
+        .child(controls.flex_none()));
+    if (edit && !busy) {
+      const cancel = this.button(t, `st-h-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
+      const buttons = h_flex().gap(6).flex_wrap().child(cancel);
+      if (local) buttons.child(this.button(t, `st-h-rm-mac-${m.name}`, "From this Mac", (_e, cx) => this.removeFromMac(m, cx)));
+      buttons.child(this.button(t, `st-h-rm-host-${m.name}`, "From the host", (_e, cx) => this.removeFromHost(m, cx)));
+      row.child(v_flex().gap(8)
+        .child(div().text_size(12.5).line_height("17px").text_color(t.muted).child(`Remove ${m.name} from where? From the host, the phone app and herdr-web lose it too. Its terminals keep running there.`))
+        .child(buttons));
+    }
+    if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
+    return row;
+  }
+
+  // The host's group: its machines, then the host itself (test, refresh, change).
+  hostGroup(t, localVersion) {
+    const hub = this.hub;
+    if (!hub.host && !this.hostForm) {
+      return this.group(t, "Host", [
+        this.row(t, "No host", "A host keeps one machine list for this Mac, the phone app and herdr-web.", this.button(t, "st-host-set", "Set a host", (_e, cx) => this.openHostForm(cx))).id("st-host-none"),
+      ]);
+    }
+    const rows = hub.host ? (this.hostList ?? []).map((m) => this.hostRow(t, m, localVersion)) : [];
+    const foot = v_flex().id("st-host-foot").w_full().min_h(52).px(16).py(12).gap(8).justify_center();
+    if (hub.host) {
+      if (this.hostList === null && !this.hostError) foot.child(this.spinner(t, "Reading the host's machines…"));
+      else if (this.hostList?.length === 0) foot.child(div().text_size(12).text_color(t.muted).child("No machines on the host yet."));
+      if (this.hostError) foot.child(div().id("st-host-error").text_size(12).line_height("17px").text_color(t.blocked).child(this.hostError));
+      if (this.hostAsk) {
+        const ask = this.hostAsk;
+        foot.child(v_flex().id("st-host-ask").gap(8)
+          .child(div().text_size(12.5).line_height("17px").text_color(t.foreground).child(`${ask.name} is off the host. Remove it from this Mac too?`))
+          .child(h_flex().gap(6)
+            .child(this.button(t, "st-host-ask-keep", "Keep it on this Mac", (_e, cx) => { this.hostAsk = null; cx.notify(); }))
+            .child(this.button(t, "st-host-ask-rm", "Remove from this Mac", (_e, cx) => { this.hostAsk = null; this.machineAction(ask.local, "rm", cx); }))));
+      }
+      if (this.hostTest === "busy") foot.child(this.spinner(t, "Asking the host…"));
+      else if (this.hostTest) foot.child(div().id("st-host-test-result").text_size(12).line_height("17px").text_color(this.hostTest.ok ? t.ansi2 : t.blocked).child(this.hostTest.message));
+    }
+    if (this.hostForm) {
+      foot.child(v_flex().id("st-host-form").w_full().gap(8)
+        .child(this.labelled(t, "Host", "hostTarget"))
+        .child(this.labelled(t, "Container", "hostContainer"))
+        .child(this.labelled(t, "ssh key", "hostKey"))
+        .when(Boolean(this.hostForm.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.hostForm.error)))
+        .child(h_flex().gap(6)
+          .child(this.button(t, "st-host-cancel", "Cancel", (_e, cx) => { this.hostForm = null; this.handle.focus(); cx.notify(); }))
+          .child(this.button(t, "st-host-save", "Save and test", (_e, cx) => this.submitHost(cx)))));
+    } else {
+      foot.child(h_flex().gap(6).flex_wrap()
+        .child(this.button(t, "st-host-test", "Test", (_e, cx) => cx.spawn(async (cx) => { await this.testHost(cx); })))
+        .child(this.button(t, "st-host-refresh", this.hostLoading ? "Reading…" : "Refresh", (_e, cx) => this.refreshMachines(cx, true)))
+        .child(this.button(t, "st-host-change", "Change host", (_e, cx) => this.openHostForm(cx))));
+    }
+    return this.group(t, hub.host ? `Host ${hub.host}` : "Host", [...rows, foot],
+      hub.host ? `The host's machine list${hub.container ? ` (herdr-core in ${hub.container})` : ""}: the phone app and herdr-web use it. This Mac adds each of them directly, with its own ssh keys.` : null);
+  }
+
+  // "Add a machine", when there is a host: where does it go? Shown in place of the button, where it was clicked.
+  addBody(t) {
+    const form = this.addForm;
+    const where = (id, title, about) => {
+      const on = form.where === id;
+      return v_flex().id(`st-add-where-${id}`).flex_1().flex_basis(180).min_w(0).gap(3).px(12).py(9).rounded(8).border_1()
+        .border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { if (!form.busy) form.where = id; cx.notify(); })
+        .child(h_flex().gap(8).items_center()
+          .child(div().w(8).h(8).flex_none().rounded(4).border_1().border_color(on ? t.accent : t.input).bg(on ? t.accent : "#00000000"))
+          .child(div().text_size(13).text_color(t.foreground).child(title)))
+        .child(div().text_size(12).line_height("17px").text_color(t.muted).child(about));
+    };
+    return v_flex().id("st-add-form").w_full().pt(2).gap(10)
+      .child(div().text_size(13.5).text_color(t.foreground).child("Add a machine"))
+      .child(this.labelled(t, "Reach it with", "addTarget"))
+      .child(this.labelled(t, "Name", "addName"))
+      .child(h_flex().w_full().gap(8).flex_wrap().items_stretch()
+        .child(where("host", "On the host", `The phone app and herdr-web see it too. ${this.hub.host} connects with its own key; this Mac adds it directly as well.`))
+        .child(where("mac", "Only on this Mac", "Just here, with this Mac's ssh keys. The host's list stays as it is.")))
+      .when(Boolean(form.error), (el) => el.child(div().id("st-add-error").text_size(12).line_height("17px").text_color(t.blocked).child(form.error)))
+      .child(form.busy
+        ? this.spinner(t, form.busy)
+        : h_flex().gap(6)
+            .child(this.button(t, "st-add-cancel", "Cancel", (_e, cx) => { this.addForm = null; this.handle.focus(); cx.notify(); }))
+            .child(this.button(t, "st-add-go", form.where === "host" ? "Add on the host" : "Add on this Mac", (_e, cx) => this.submitAdd(cx))));
+  }
+
   olderCore(remote, local) {
     const parse = (v) => /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.*)?$/.exec(v ?? "");
     const a = parse(remote), b = parse(local);
@@ -683,7 +1225,7 @@ export default class Settings extends View {
     return false;
   }
 
-  machineRow(t, m, localVersion) {
+  machineRow(t, m, localVersion, note) {
     const busy = this.machineBusy[m.name];
     const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
     const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
@@ -716,6 +1258,7 @@ export default class Settings extends View {
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
+    if (note) row.child(div().id(`st-m-note-${m.name}`).text_size(12).line_height("17px").text_color(t.working).child(note));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
       row.child(v_flex().gap(5)
@@ -852,18 +1395,31 @@ export default class Settings extends View {
           .when(pendingRestart, (el) => el.child(restartBtn))
           .when(connected, (el) => el.child(statusDot))
       : statusDot;
+    // Sac Herd: with a host (hub.env), its machines are a group of their own and this one is "This Mac".
+    const hub = updates().hub ? null : this.hub;
+    const known = hub?.host && this.hostList && !this.hostError;
+    const mine = hub ? this.onlyHere() : this.machineList ?? [];
     const rows = [
       this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
-      ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
+      ...mine.map((m) => this.machineRow(t, m, version, known && this.hubNotes.from_host.includes(m.name) ? "not on the host any more" : null)),
     ];
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
       .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
+      .when(this.machineList !== null && mine.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child(hub?.host ? "No machines only on this Mac." : "No other machines yet.")))
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
-    return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
+      .child(hub?.host && this.addForm
+        ? this.addBody(t)
+        : h_flex().child(this.button(t, "st-m-add", "Add a machine", (_e, cx) => (hub?.host ? this.openAddForm(cx) : run("mod.open", { name: "machine-add" })))));
+    if (!hub) {
+      return this.group(t, "Machines", [...rows, footer], updates().hub
+        ? `${updates().hub}: this is its machine list, the one the phone app and herdr-web use. Their terminals keep running when you disconnect.`
+        : "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
+    }
+    return v_flex().w_full().gap(26)
+      .child(this.hostGroup(t, version))
+      .child(this.group(t, "This Mac", [...rows, footer], `"This computer" is this Mac: its own herdr-core. ${hub.host ? "Below it, the machines only this Mac has." : "Your computers, reached over ssh with this Mac's keys."} Their terminals keep running when you disconnect.`));
   }
 
   // Alerts ---------------------------------------------------------------
@@ -1039,7 +1595,7 @@ export default class Settings extends View {
               this.picking = null;
               this.machineEdit = null;
               this.handle.focus();
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
+              if (s.id === "machines") this.refreshMachines(cx, true);
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
@@ -1062,9 +1618,11 @@ export default class Settings extends View {
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (this.machineEdit) {
-          if (k === "escape") this.machineEdit = null;
-          else return;
+        if (this.machineEdit || this.addForm || this.hostForm) {
+          if (k !== "escape") return;
+          if (this.machineEdit) this.machineEdit = null;
+          else if (this.addForm && !this.addForm.busy) this.addForm = null;
+          else if (this.hostForm) this.hostForm = null;
           this.handle.focus();
           cx.stop_propagation();
           cx.notify();

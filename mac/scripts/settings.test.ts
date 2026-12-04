@@ -91,6 +91,8 @@ const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
+// Sac Herd: a host (hub.env + the shim) and this Mac's own core, for the Machines tests at the end.
+let hubWorld: ReturnType<typeof makeHubWorld> | null = null;
 const values: Record<string, any> = {
   View: class {},
   div: makeElement,
@@ -98,10 +100,13 @@ const values: Record<string, any> = {
   v_flex: makeElement,
   svg: makeElement,
   Popup: { new: makeElement },
+  Input: { new: makeElement },
   window: () => ({ platform }),
-  updates: () => ({ core: { version: "0.1.22" } }),
-  hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
-  exec: async () => {
+  updates: () => hubWorld?.updates ?? ({ core: { version: "0.1.22" } }),
+  home: () => "/Users/me",
+  hc: async (args: string[]) => hubWorld ? hubWorld.hc(args) : ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
+  exec: async (command: string, args: string[], options: any) => {
+    if (hubWorld) return hubWorld.exec(command, args, options);
     if (wslList instanceof Error) throw wslList;
     return wslList;
   },
@@ -116,11 +121,18 @@ const values: Record<string, any> = {
   shared: () => shown.name,
   appHome: () => "/home",
   notify: (n: any) => { disk.toasts.push(n); },
-  readTextFile: async () => {
+  readTextFile: async (path: string) => {
+    if (hubWorld) return hubWorld.files[path] ?? null;
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
   },
   writeTextFile: async (_path: string, text: string, expected: string | null) => {
+    if (hubWorld) {
+      if ((hubWorld.files[_path] ?? null) !== expected) throw new Error("changed since read");
+      hubWorld.files[_path] = text;
+      hubWorld.written.push(_path);
+      return;
+    }
     disk.writes++;
     if (disk.beforeWrite) await disk.beforeWrite();
     if (disk.fail) throw new Error(disk.fail);
@@ -402,4 +414,393 @@ test("a typed size that isn't a number, or is the one shown, writes nothing", as
     expect(await typeSize('{"zoom":1.2}', key, shown, typed)).toEqual({ zoom: 1.2 });
     expect(disk.writes).toBe(0);
   }
+});
+
+// Sac Herd: Settings > Machines with a host ------------------------------------------------------------------
+
+const SHIM = "/Applications/Sac Herd.app/Contents/Resources/sacherd-hub-core";
+const HUB_ENV = "/Users/me/.config/sacherd/hub.env";
+const NOTES = "/home/hub-machines.json";
+const NEW_KEY = "cannot reach it: Host key verification failed.";
+type M = { name: string; target: string; state?: string; version?: string; temporary?: boolean };
+
+// The host's core behind the shim, and this Mac's own core: `machine ls/add/rm`, as the real ones answer.
+function makeHubWorld({ host = [] as M[], mac = [] as M[], unreachable = {} as Record<string, string>, env = "SACHERD_HUB=user@host\nSACHERD_HUB_CONTAINER=herdr-web\n" as string | null, hubMode = false } = {}) {
+  const core = (list: M[], log: string[][], fail: Record<string, string>) => (args: string[]) => {
+    log.push(args);
+    const [a, b, c, , name] = args;
+    if (a === "--version") return { code: 0, stdout: "hc 0.1.23\n", stderr: "" };
+    if (a !== "machine") return { code: 2, stdout: "", stderr: `unexpected ${args.join(" ")}` };
+    if (b === "ls") return { code: 0, stdout: JSON.stringify({ machines: list }), stderr: "" };
+    if (b === "add") {
+      if (fail[c]) return { code: 1, stdout: JSON.stringify({ error: { kind: "auth_failed", message: fail[c] } }), stderr: "" };
+      list.push({ name, target: c, state: "connected", version: "0.1.23" });
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+    if (b === "rm") {
+      const i = list.findIndex((m) => m.name === c);
+      if (i < 0) return { code: 1, stdout: JSON.stringify({ error: { message: `no machine ${c}` } }), stderr: "" };
+      list.splice(i, 1);
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+    return { code: 2, stdout: "", stderr: "unexpected" };
+  };
+  const world = {
+    host, mac, hostCalls: [] as string[][], macCalls: [] as string[][], timeouts: [] as number[], written: [] as string[],
+    hostDown: null as string | null,
+    files: {} as Record<string, string | null>,
+    updates: { core: { version: "0.1.23" }, hub: hubMode ? "herdr-core runs on your hub (host)" : null, hub_shim: SHIM } as any,
+    hc: async (args: string[]) => macCore(args),
+    sshCalls: [] as string[][],
+    exec: async (command: string, args: string[], options: any) => {
+      if (command === "ssh") {
+        // ssh remembers a new host's key (accept-new), whether or not the login then works.
+        world.sshCalls.push(args);
+        const target = args.includes("-p") ? `${args.at(-2)}:${args[args.indexOf("-p") + 1]}` : args.at(-2)!;
+        if (unreachable[target] === NEW_KEY) delete unreachable[target];
+        return { code: 255, stdout: "", stderr: "Permission denied (publickey)" };
+      }
+      expect(command).toBe(SHIM);
+      world.timeouts.push(options?.timeout);
+      if (world.hostDown) { world.hostCalls.push(args); return { code: 255, stdout: "", stderr: world.hostDown }; }
+      return hostCore(args);
+    },
+  };
+  if (env !== null) world.files[HUB_ENV] = env;
+  const hostCore = core(host, world.hostCalls, {});
+  const macCore = core(mac, world.macCalls, unreachable);
+  return world;
+}
+
+// A Settings view on Machines, without a window: tasks started with cx.spawn are awaited by `idle()`.
+function machinesView(world: ReturnType<typeof makeHubWorld>) {
+  hubWorld = world;
+  const tasks: Promise<unknown>[] = [];
+  const cx: any = { notify() {}, spawn: (task: (cx: unknown) => Promise<unknown>) => { tasks.push(task(cx)); } };
+  const view: any = new Settings();
+  const field = () => { let v = ""; return { state: { value: () => v, set_value: (x: string) => { v = x; }, focus() {} }, focused: false }; };
+  Object.assign(view, {
+    section: "machines", person: {}, handle: { focus() {} }, machineList: null, machineBusy: {}, machineResults: {}, machineEdit: null, machineNotice: null,
+    hub: null, hostList: null, hostError: null, hostAt: 0, here: {}, hubNotes: { from_host: [], skip_here: [] }, hubNotesRaw: null,
+    hostForm: null, hostTest: null, hostAsk: null, addForm: null, wslDistros: [],
+    fields: { hostTarget: field(), hostContainer: field(), hostKey: field(), addTarget: field(), addName: field() },
+  });
+  const idle = async () => { while (tasks.length) await tasks.shift(); };
+  const open = async (force = true) => { view.refreshMachines(cx, force); await idle(); };
+  const texts = () => {
+    record = true;
+    try {
+      const tree = view.machines(new Proxy({}, { get: (_t, name) => String(name) }));
+      return { tree, strings: [...renderedItems(tree)].filter((i): i is string => typeof i === "string") };
+    } finally { record = false; }
+  };
+  const click = async (id: string) => {
+    const c = control(texts().tree, id);
+    expect(c?.click, id).toBeFunction();
+    c!.click!({}, cx);
+    await idle();
+  };
+  return { view, cx, idle, open, texts, click };
+}
+
+const hostMachines = (): M[] => [
+  { name: "alpha", target: "user@alpha", state: "connected", version: "0.1.23" },
+  { name: "beta", target: "user@beta", state: "connected", version: "0.1.23" },
+  { name: "gamma", target: "user@gamma", state: "unreachable", version: "0.1.23" },
+  { name: "delta", target: "user@delta", state: "connected", version: "0.1.23" },
+  { name: "sandbox", target: "user@tmp", state: "connected", temporary: true },
+];
+
+test("machines: the host's list and this Mac's are two groups, each host machine with both states", async () => {
+  const world = makeHubWorld({
+    host: hostMachines(),
+    mac: [
+      { name: "alpha", target: "user@alpha", state: "connected", version: "0.1.23" },
+      { name: "beta", target: "user@beta", state: "connecting" },
+      { name: "gamma", target: "user@gamma", state: "unreachable" },
+      { name: "laptop", target: "me@laptop", state: "connected", version: "0.1.23" },
+      { name: "old", target: "user@old", state: "connected", version: "0.1.23" },
+    ],
+    unreachable: { "user@delta": "Permission denied (publickey)" },
+  });
+  world.files[NOTES] = JSON.stringify({ from_host: ["old"], skip_here: [] });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    const { tree, strings } = s.texts();
+    expect(strings).toContain("Host user@host");
+    expect(strings).toContain("This Mac");
+    expect(strings.some((x) => x.startsWith('"This computer" is this Mac'))).toBe(true);
+    // Host group: state on the host, then state on this Mac.
+    expect(strings).toContain("user@alpha · on the host: connected · hc 0.1.23");
+    expect(strings).toContain("user@gamma · on the host: unreachable · hc 0.1.23");
+    const here = (name: string) => [...renderedItems(control(tree, `st-h-here-state-${name}`)!)].filter((i) => typeof i === "string");
+    expect(here("alpha")).toEqual(["this Mac: connected here"]);
+    expect(here("beta")).toEqual(["this Mac: connecting"]);
+    expect(here("gamma")).toEqual(["this Mac: not reachable from this Mac"]);
+    expect(here("delta")).toEqual(["this Mac: not reachable from this Mac"]);
+    expect([...renderedItems(control(tree, "st-h-reason-delta")!)]).toContain("Permission denied (publickey)");
+    expect(control(tree, "st-h-retry-delta")?.click).toBeFunction();
+    expect(control(tree, "st-h-sandbox")).toBeUndefined();
+    // This Mac group: only what the host doesn't list; one that left the host says so and can be removed.
+    for (const name of ["alpha", "beta", "gamma", "delta"]) expect(control(tree, `st-m-rm-${name}`)).toBeUndefined();
+    expect(control(tree, "st-m-rm-laptop")?.click).toBeFunction();
+    expect(control(tree, "st-m-note-laptop")).toBeUndefined();
+    expect([...renderedItems(control(tree, "st-m-note-old")!)]).toContain("not on the host any more");
+    expect(control(tree, "st-m-rm-old")?.click).toBeFunction();
+    // The host was only read, with a timeout.
+    expect(world.hostCalls).toEqual([["machine", "ls", "--json"]]);
+    expect(world.timeouts).toEqual([20000]);
+    expect(JSON.parse(world.files[NOTES]!).from_host.sort()).toEqual(["alpha", "beta", "delta", "gamma", "old"]);
+  } finally { hubWorld = null; }
+});
+
+test("machines: every host machine is added to this Mac directly, once; a failure stays until Try again", async () => {
+  const world = makeHubWorld({ host: hostMachines().slice(0, 3), unreachable: { "user@gamma": "ssh: connect to host gamma: Operation timed out" } });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    const adds = () => world.macCalls.filter((a) => a[1] === "add");
+    expect(adds()).toEqual([
+      ["machine", "add", "user@alpha", "--name", "alpha", "--json"],
+      ["machine", "add", "user@beta", "--name", "beta", "--json"],
+      ["machine", "add", "user@gamma", "--name", "gamma", "--json"],
+    ]);
+    expect(world.mac.map((m) => m.name)).toEqual(["alpha", "beta"]);
+    expect(s.view.hereState(world.host[2])).toMatchObject({ kind: "unreachable", text: "not reachable from this Mac", reason: "ssh: connect to host gamma: Operation timed out", retry: true });
+    // The 3 s refresh and a forced one don't try again (no tight loop), and the host isn't asked every tick.
+    await s.open(false);
+    await s.open(false);
+    expect(world.hostCalls.length).toBe(1);
+    await s.open(true);
+    expect(adds().length).toBe(3);
+    // Try again is one more try; once the machine answers it is "connected here".
+    await s.click("st-h-retry-gamma");
+    expect(adds().length).toBe(4);
+    world.mac.push({ name: "gamma", target: "user@gamma", state: "connected" });
+    await s.open(true);
+    expect(s.view.hereState(world.host[2])).toMatchObject({ kind: "connected", text: "connected here" });
+    // Nothing was ever written on the host.
+    expect(world.hostCalls.every((a) => a.join(" ") === "machine ls --json")).toBe(true);
+    // A machine that leaves the host stays on this Mac, marked.
+    world.host.splice(0, 1);
+    await s.open(true);
+    expect(world.mac.map((m) => m.name)).toContain("alpha");
+    expect([...renderedItems(control(s.texts().tree, "st-m-note-alpha")!)]).toContain("not on the host any more");
+    expect(world.macCalls.some((a) => a[1] === "rm")).toBe(false);
+  } finally { hubWorld = null; }
+});
+
+test("machines: a host key this Mac has never seen is accepted once (accept-new), without a prompt", async () => {
+  const world = makeHubWorld({
+    host: [{ name: "fresh", target: "user@fresh:2222", state: "connected" }, { name: "locked", target: "user@locked", state: "connected" }],
+    unreachable: { "user@fresh:2222": NEW_KEY, "user@locked": "Permission denied (publickey)" },
+  });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    expect(world.sshCalls).toEqual([["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-p", "2222", "--", "user@fresh", "true"]]);
+    expect(world.macCalls.filter((a) => a[1] === "add").map((a) => a[2])).toEqual(["user@fresh:2222", "user@fresh:2222", "user@locked"]);
+    expect(world.mac.map((m) => m.name)).toEqual(["fresh"]);
+    expect(s.view.hereState(world.host[1])).toMatchObject({ kind: "unreachable", reason: "Permission denied (publickey)" });
+    expect(await s.view.acceptHostKey("-oProxyCommand=x")).toBe(false);
+    expect(world.sshCalls.length).toBe(1);
+  } finally { hubWorld = null; }
+});
+
+test("machines: a host that doesn't answer shows why and changes nothing here", async () => {
+  const world = makeHubWorld({ host: hostMachines(), mac: [{ name: "alpha", target: "user@alpha", state: "connected" }] });
+  world.hostDown = "ssh: connect to host: Connection refused";
+  try {
+    const s = machinesView(world);
+    await s.open();
+    const { strings, tree } = s.texts();
+    expect(strings).toContain("Couldn't read the host's machines: ssh: connect to host: Connection refused");
+    expect(world.macCalls.every((a) => a[1] === "ls")).toBe(true);
+    // Its machines can't be told apart yet: all of this Mac's show under This Mac, none marked.
+    expect(control(tree, "st-m-rm-alpha")?.click).toBeFunction();
+    expect(control(tree, "st-m-note-alpha")).toBeUndefined();
+  } finally { hubWorld = null; }
+});
+
+test("machines: Add a machine asks where; on the host adds there, then here directly", async () => {
+  const world = makeHubWorld({ host: hostMachines().slice(0, 1), mac: [{ name: "alpha", target: "user@alpha", state: "connected" }] });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    await s.click("st-m-add");
+    expect(commands).not.toContain("mod.open");
+    let { tree, strings } = s.texts();
+    expect(strings).toContain("On the host");
+    expect(strings).toContain("Only on this Mac");
+    expect(s.view.addForm.where).toBe("host");
+    // Nothing typed: nothing runs.
+    await s.click("st-add-go");
+    expect(s.view.addForm.error).toContain("user@host");
+    expect(world.hostCalls.length).toBe(1);
+    s.view.fields.addTarget.state.set_value(" user@new:2222 ");
+    await s.click("st-add-go");
+    expect(world.hostCalls.at(-2)).toEqual(["machine", "add", "user@new:2222", "--name", "new", "--json"]);
+    expect(world.macCalls.filter((a) => a[1] === "add")).toEqual([["machine", "add", "user@new:2222", "--name", "new", "--json"]]);
+    expect(s.view.addForm).toBeNull();
+    expect(s.view.machineNotice).toBe("Added new on the host and on this Mac.");
+    expect(world.host.map((m) => m.name)).toEqual(["alpha", "new"]);
+    expect(world.mac.map((m) => m.name)).toEqual(["alpha", "new"]);
+
+    // Only on this Mac: the host is not asked to add anything.
+    const before = world.hostCalls.filter((a) => a[1] === "add").length;
+    await s.click("st-m-add");
+    await s.click("st-add-where-mac");
+    s.view.fields.addTarget.state.set_value("me@laptop");
+    s.view.fields.addName.state.set_value("laptop");
+    ({ tree } = s.texts());
+    expect([...renderedItems(control(tree, "st-add-go")!)]).toContain("Add on this Mac");
+    await s.click("st-add-go");
+    expect(world.hostCalls.filter((a) => a[1] === "add").length).toBe(before);
+    expect(world.macCalls.at(-2)).toEqual(["machine", "add", "me@laptop", "--name", "laptop", "--json"]);
+    expect(world.host.map((m) => m.name)).toEqual(["alpha", "new"]);
+    expect(s.view.machineNotice).toBe("Added laptop on this Mac only.");
+    expect(control(s.texts().tree, "st-m-rm-laptop")?.click).toBeFunction();
+  } finally { hubWorld = null; commands.length = 0; }
+});
+
+test("machines: added on the host but not reachable from this Mac, and a host that refuses", async () => {
+  const world = makeHubWorld({ unreachable: { "user@far": "Permission denied (publickey)" } });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    s.view.addForm = { where: "host" };
+    s.view.addMachine({ target: "user@far", name: "far", where: "host" }, s.cx);
+    await s.idle();
+    expect(world.host.map((m) => m.name)).toEqual(["far"]);
+    expect(world.mac).toEqual([]);
+    expect(s.view.machineNotice).toBe("Added far on the host. Not reachable from this Mac: Permission denied (publickey)");
+    expect(s.view.hereState(world.host[0])).toMatchObject({ kind: "unreachable", retry: true });
+    // The host refuses: this Mac is not touched, the form stays with the reason.
+    world.hostDown = "ssh: connect to host: Connection refused";
+    const adds = world.macCalls.filter((a) => a[1] === "add").length;
+    s.view.addForm = { where: "host" };
+    s.view.addMachine({ target: "user@other", name: "", where: "host" }, s.cx);
+    await s.idle();
+    expect(s.view.addForm.error).toBe("The host couldn't add it: ssh: connect to host: Connection refused");
+    expect(world.macCalls.filter((a) => a[1] === "add").length).toBe(adds);
+    // Odd targets never reach a command line.
+    for (const target of ["-oProxyCommand=x", "a b", ""]) {
+      s.view.addForm = { where: "mac" };
+      const calls = world.macCalls.length;
+      s.view.addMachine({ target, name: "x", where: "mac" }, s.cx);
+      await s.idle();
+      expect(world.macCalls.length).toBe(calls);
+    }
+  } finally { hubWorld = null; }
+});
+
+test("machines: remove from the host asks about this Mac; remove from this Mac stays removed", async () => {
+  const mk = () => makeHubWorld({
+    host: hostMachines().slice(0, 2),
+    mac: [{ name: "alpha", target: "user@alpha", state: "connected" }, { name: "beta", target: "user@beta", state: "connected" }],
+  });
+  let world = mk();
+  try {
+    let s = machinesView(world);
+    await s.open();
+    await s.click("st-h-rm-alpha");
+    let { tree } = s.texts();
+    expect(control(tree, "st-h-rm-host-alpha")?.click).toBeFunction();
+    expect(control(tree, "st-h-rm-mac-alpha")?.click).toBeFunction();
+    // From the host: host `machine rm`, this Mac untouched until asked.
+    await s.click("st-h-rm-host-alpha");
+    expect(world.hostCalls.filter((a) => a[1] === "rm")).toEqual([["machine", "rm", "alpha", "--json"]]);
+    expect(world.macCalls.some((a) => a[1] === "rm")).toBe(false);
+    expect(s.view.hostAsk).toEqual({ name: "alpha", local: "alpha" });
+    expect(s.texts().strings).toContain("alpha is off the host. Remove it from this Mac too?");
+    expect([...renderedItems(control(s.texts().tree, "st-m-note-alpha")!)]).toContain("not on the host any more");
+    await s.click("st-host-ask-rm");
+    expect(world.macCalls.filter((a) => a[1] === "rm")).toEqual([["machine", "rm", "alpha"]]);
+    expect(world.mac.map((m) => m.name)).toEqual(["beta"]);
+    expect(s.view.hostAsk).toBeNull();
+
+    // "Keep it on this Mac" removes nothing here.
+    world = mk();
+    s = machinesView(world);
+    await s.open();
+    await s.click("st-h-rm-alpha");
+    await s.click("st-h-rm-host-alpha");
+    await s.click("st-host-ask-keep");
+    expect(world.macCalls.some((a) => a[1] === "rm")).toBe(false);
+    expect(world.mac.map((m) => m.name)).toEqual(["alpha", "beta"]);
+
+    // From this Mac only: the host keeps it, and the host list doesn't add it back, now or next time.
+    await s.click("st-h-rm-beta");
+    await s.click("st-h-rm-mac-beta");
+    expect(world.hostCalls.filter((a) => a[1] === "rm").length).toBe(1);
+    expect(world.macCalls.filter((a) => a[1] === "rm")).toEqual([["machine", "rm", "beta"]]);
+    expect(JSON.parse(world.files[NOTES]!).skip_here).toEqual(["beta"]);
+    await s.open(true);
+    const again = machinesView(world);
+    await again.open();
+    expect(world.macCalls.some((a) => a[1] === "add")).toBe(false);
+    expect(again.view.hereState(world.host[0])).toMatchObject({ kind: "skipped" });
+    // "Add here" takes it back.
+    await again.click("st-h-here-beta");
+    expect(world.macCalls.filter((a) => a[1] === "add")).toEqual([["machine", "add", "user@beta", "--name", "beta", "--json"]]);
+    expect(JSON.parse(world.files[NOTES]!).skip_here).toEqual([]);
+
+    // A host that fails to remove: said on the row, nothing asked.
+    world.hostDown = "ssh: connect to host: Connection refused";
+    await again.click("st-h-rm-beta");
+    await again.click("st-h-rm-host-beta");
+    expect(again.view.machineResults.beta.message).toBe("The host didn't remove it: ssh: connect to host: Connection refused");
+    expect(again.view.hostAsk).toBeNull();
+  } finally { hubWorld = null; }
+});
+
+test("machines: the host form writes hub.env only, and Test asks the host for its version", async () => {
+  const world = makeHubWorld({ env: null });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    expect(world.hostCalls).toEqual([]);
+    expect(s.texts().strings).toContain("No host");
+    await s.click("st-host-set");
+    expect(s.view.fields.hostContainer.state.value()).toBe("herdr-web");
+    for (const host of ["", "-oProxyCommand=x", "user@host; rm -rf ~", "user@$(x)"]) {
+      s.view.fields.hostTarget.state.set_value(host);
+      await s.click("st-host-save");
+      expect(s.view.hostForm.error).toContain("user@host");
+    }
+    s.view.fields.hostTarget.state.set_value("user@host");
+    s.view.fields.hostKey.state.set_value("~/.ssh/my key");
+    await s.click("st-host-save");
+    expect(world.files[HUB_ENV]).toBe("SACHERD_HUB=user@host\nSACHERD_HUB_KEY='/Users/me/.ssh/my key'\nSACHERD_HUB_CONTAINER=herdr-web\nSACHERD_HUB_SSH_OPTS=\"-o StrictHostKeyChecking=accept-new\"\n");
+    expect(world.written.filter((p) => p !== NOTES)).toEqual([HUB_ENV]);
+    expect(s.view.hostForm).toBeNull();
+    expect(world.hostCalls).toEqual([["--version"], ["machine", "ls", "--json"]]);
+    expect(s.view.hostTest).toEqual({ ok: true, message: "The host answers: hc 0.1.23" });
+    expect(s.texts().strings).toContain("Host user@host");
+    // What it wrote reads back the same, and a change keeps the ssh options the file had.
+    expect(s.view.parseHubEnv(world.files[HUB_ENV])).toEqual({ host: "user@host", key: "/Users/me/.ssh/my key", container: "herdr-web", opts: "-o StrictHostKeyChecking=accept-new" });
+    expect(s.view.hubEnvText({ host: "box", container: "-", key: "" }, "-o Port=2222").text).toBe("SACHERD_HUB=box\nSACHERD_HUB_SSH_OPTS=\"-o Port=2222\"\n");
+    for (const bad of [{ host: "user@host", container: "a b", key: "" }, { host: "user@host", container: "", key: "/k'; x" }]) expect(s.view.hubEnvText(bad, null).error).toBeDefined();
+    world.hostDown = "Permission denied (publickey)";
+    await s.click("st-host-test");
+    expect(s.view.hostTest).toEqual({ ok: false, message: "The host doesn't answer: Permission denied (publickey)" });
+  } finally { hubWorld = null; }
+});
+
+test("machines: when the app runs on the host itself (hub mode) nothing changes: one list, no host calls", async () => {
+  const world = makeHubWorld({ host: hostMachines(), mac: [{ name: "alpha", target: "user@alpha", state: "connected" }], hubMode: true });
+  try {
+    const s = machinesView(world);
+    await s.open();
+    const { strings, tree } = s.texts();
+    expect(world.hostCalls).toEqual([]);
+    expect(world.macCalls).toEqual([["machine", "ls", "--json"]]);
+    expect(strings).toContain("Machines");
+    expect(strings).not.toContain("This Mac");
+    expect(strings.some((x) => x.startsWith("herdr-core runs on your hub (host): this is its machine list"))).toBe(true);
+    expect(control(tree, "st-m-rm-alpha")?.click).toBeFunction();
+    await s.click("st-m-add");
+    expect(commands).toContain("mod.open");
+  } finally { hubWorld = null; commands.length = 0; }
 });

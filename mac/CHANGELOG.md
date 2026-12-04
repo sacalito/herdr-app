@@ -3,6 +3,15 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.8] - 2026-12-04
+
+### New
+- **Settings > Machines shows where each machine lives.** "Host" lists your hub's machines (the ones the phone app
+  and herdr-web use) and whether this Mac reaches each one; "This Mac" lists the ones only this Mac has. Your hub's
+  machines are added to this Mac by themselves.
+- **Add a machine asks where:** on the host (everyone sees it) or only on this Mac.
+- **First download as a disk image** from sacherd.sacal.dev/mac/download.
+
 ## [1.0.7] - 2026-12-04
 
 ### Changed

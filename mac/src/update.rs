@@ -146,6 +146,8 @@ pub fn status() -> serde_json::Value {
         "core": core(),
         // Sac Herd: set when the core is a hub's (never updated from here): the line to show instead.
         "hub": crate::core_bin::hub(),
+        // Sac Herd: the shim that runs herdr-core on the host (hub.env), for Settings > Machines.
+        "hub_shim": crate::hub_sync::shim().map(|p| p.to_string_lossy().into_owned()),
         "checked": *CHECKED.lock().unwrap(),
         "checks": RUNNING.load(Ordering::Relaxed),
         "checking": CHECKING.load(Ordering::Relaxed),

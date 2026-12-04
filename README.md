@@ -1,14 +1,15 @@
 # Sac Herd
 
 Native iOS and Android app, a client for [herdr-core](https://herdr.dev/core): your machines, spaces and coding
-agents, with a live terminal view and a chat view of each agent (Claude Code, Codex). The iOS build also runs on
-Apple Silicon Macs (M1 and newer) as an iPad app, from TestFlight or the Mac App Store.
+agents, with a live terminal view and a chat view of each agent (Claude Code, Codex). For Macs there is a native app,
+**Sac Herd for Mac** ([`mac/`](mac/), built on the open-source Herdr desktop app): a DMG from
+[sacherd.sacal.dev/mac/download](https://sacherd.sacal.dev/mac/download) that updates itself.
 
 > Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.
 
 Website: [sacherd.sacal.dev](https://sacherd.sacal.dev) · [Privacy policy](https://sacherd.sacal.dev/privacy) · [Support](https://sacherd.sacal.dev/support) · [Terms](https://sacherd.sacal.dev/terms)
 
-Status: in daily use. TestFlight (iPhone, iPad, Apple Silicon Mac), APK and Google Play internal testing, with
+Status: in daily use. TestFlight (iPhone, iPad), APK and Google Play internal testing, with
 over-the-air updates; App Store release pending review.
 
 ## Works with herdr-web

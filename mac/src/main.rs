@@ -8,6 +8,7 @@ mod control;
 mod core_bin;
 mod files;
 mod hc;
+mod hub_sync;
 mod keys;
 mod layout;
 mod layout_sync;
@@ -195,6 +196,10 @@ fn main() {
         update::after_update(core.clone());
     }
     update::start();
+    // Sac Herd: this computer's own core follows the host's machine list (hub.env).
+    if core.is_ok() {
+        hub_sync::start();
+    }
     telemetry::start(settings::telemetry_setting(&person));
     bench::start();
     if let Err(e) = mods::write_workspace() {
