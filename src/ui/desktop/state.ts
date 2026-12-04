@@ -35,6 +35,11 @@ export function setPreloadPanes(list: string[]) {
 export const usePreloadPanes = (): string[] =>
   useSyncExternalStore((fn) => (panesListeners.add(fn), () => void panesListeners.delete(fn)), () => preloadPanes, () => preloadPanes);
 
+/** Desktop: a new terminal tab in the space shown, opened at once (the strip's +, Cmd+T). The tab strip does it. */
+const newTabListeners = new Set<() => void>();
+export const newTab = () => newTabListeners.forEach((fn) => fn());
+export const onNewTab = (fn: () => void) => (newTabListeners.add(fn), () => void newTabListeners.delete(fn));
+
 const lastTab = new Map<string, string>(); // profile \n space -> tab id
 const lastPane = new Map<string, string>(); // profile \n tab -> terminal address
 

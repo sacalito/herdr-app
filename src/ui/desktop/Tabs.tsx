@@ -17,7 +17,7 @@ import { useHosts, type HostView } from "../session-context";
 import { preloadTerminals } from "../terminal-slot";
 import { font, themed, useTheme } from "../theme";
 import { Click, IconClick } from "./click";
-import { leaves, paneOfTab, rememberPane, setPreloadPanes } from "./state";
+import { leaves, onNewTab, paneOfTab, rememberPane, setPreloadPanes } from "./state";
 
 export const TAB_STRIP_HEIGHT = 46;
 const DOUBLE_CLICK_MS = 350;
@@ -152,6 +152,12 @@ export function DesktopTabs() {
     setOpening({ profile: host.profile.id, space: space.id, before: space.tabs.map((x) => x.id) });
     void attempt("New tab", () => host.session.do({ command: "tab.new", args: { space: space.id } }).then(() => true)).then((ok) => !ok && setOpening(null));
   };
+  // Cmd+T (in the terminal) does the same
+  const addRef = useRef(add);
+  useEffect(() => {
+    addRef.current = add;
+  });
+  useEffect(() => onNewTab(() => addRef.current()), []);
 
   return (
     <View style={[s.bar, { paddingTop: insets.top }]}>
