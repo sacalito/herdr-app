@@ -232,6 +232,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("pickSave", |_| Ok(async { Ok(HostValue::Null) }));
     // Sac Herd: the files pane (sh-files) lists its folder through fileRun; nothing else runs unasked.
     module = module.async_function("fileRun", |a| {
         let listing = a.get(0).map(from_host).and_then(|v| v.get(3).cloned()) == Some(json!("sh-files-list"));
@@ -1370,11 +1371,13 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     assert!(at("space-s1") < at("space-s3") && at("space-s3") < at("space-s2"), "the worktree sits under its checkout: {tree}");
     assert!(tree.contains("branch.svg") && tree.contains("space-machine-s3"), "{tree}");
 
-    // The Agents heading: the title only, no sort button.
+    // The agents part has no heading: no "Agents" word, no count, no sort button; a small gap
+    // keeps the list off the divider.
     let mut values = fixture(true, json!({"part":"agents"}), hub());
     values.insert("checking".into(), json!(true));
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
-    assert!(tree.contains("Agents") && !tree.contains("sheet-agent-sort"), "{tree}");
+    assert!(!tree.contains("text \"Agents\"") && !tree.contains("text \"2\"") && !tree.contains("sheet-agent-sort"), "{tree}");
+    assert!(tree.contains("sheet-agents-gap") && tree.contains("sheet-agents"), "{tree}");
 
     // No footer and no fold button: the Settings gear is in the tab row (sh-tabs), cmd-b hides the
     // sidebar. A sidebar already folded to the rail keeps its way back.
@@ -1413,6 +1416,35 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         if pill {
             assert!(at("update-pill-room") < at("panel-files"), "{tree}");
         }
+    }
+
+    // Files pane: Right (default) = the Files button and the right panel; Left sidebar = a third
+    // part of the sidebar's lists, under the agents, and no Files button (Changes and the gear stay).
+    let lists = layout["children"][0]["children"][1].clone();
+    assert_eq!(lists["id"], json!("sidebar-lists"), "{lists}");
+    let parts: Vec<&str> = lists["children"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(parts, ["spaces", "agents", "sidebar-files"]);
+    let part = &lists["children"][2];
+    assert_eq!((&part["hidden"], &part["content"]["mod"], &part["content"]["props"]["side"]), (&json!(true), &json!("sh-files"), &json!(true)), "{part}");
+    assert_eq!(layout["options"]["files_pane"]["default"], json!("right"));
+    for (choice, width, button) in [("right", 268, true), ("left", 268, false), ("left", 76, false)] {
+        let mut values = fixture(true, json!({}), hub());
+        values.insert("checking".into(), json!(true));
+        let mut shown = layout.clone();
+        shown["children"][0]["size"] = json!({"px": width});
+        values.insert("layout".into(), shown);
+        values.insert("layoutOptions".into(), json!({"files_pane": choice}));
+        let tree = describe_with_values(cx, &staged, "mods/sh-tabs", values, None).unwrap();
+        assert_eq!(tree.contains("Str(\"panel-files\")"), button, "{choice} {width}: {tree}");
+        assert!(tree.contains("Str(\"panel-changes\")") && tree.contains("Str(\"top-settings\")"), "{choice} {width}: {tree}");
+    }
+    // The same pane in the sidebar's narrow column: its heading, path bar and tree (the listing
+    // itself arrives after the described frame).
+    let mut values = fixture(true, json!({"bare":true,"side":true}), hub());
+    values.insert("checking".into(), json!(true));
+    let tree = describe_with_values(cx, &staged, "mods/sh-files", values, Some("this.width = 268;")).unwrap();
+    for id in ["files-upload", "files-refresh", "files-path", "files-tree"] {
+        assert!(tree.contains(id), "{id}: {tree}");
     }
 
     let (window, calls) = load(cx, "drag", json!({"part":"spaces"}), hub());

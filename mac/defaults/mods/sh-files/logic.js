@@ -85,7 +85,7 @@ export function parseGo(stdout) {
 
 /**
  * Claims a free name in a folder: `name`, else `name-2.ext`, `name-3.ext`... and prints the path.
- * Nothing that exists is ever overwritten (uploads, and downloads into ~/Downloads).
+ * Nothing that exists is ever overwritten (uploads, and a download's hidden part file).
  */
 export const claimArgv = (dir, name) => sh("sh-files-claim",
   '[ -d "$1" ] || { echo "No folder $1" >&2; exit 1; }; ' +
@@ -118,6 +118,80 @@ export const dropArchiveArgv = archive => sh("sh-files-unzip",
 
 /** The message of a failed call: what it wrote to stderr, else its exit code. */
 export const said = (r, what) => (r.stderr || "").trim() || `${what}: exit ${r.code}`;
+
+/** Which archive that machine makes: prints `zip` or `tar.gz`, the same choice as archiveArgv. */
+export const archiveKindArgv = () => sh("sh-files-kind",
+  'if command -v zip >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then printf zip; else printf tar.gz; fi');
+
+/** The name archiveArgv gives a folder's archive: what the save panel suggests. */
+export const archiveName = (path, kind) => `${base(path) === "/" ? "root" : base(path)}.${kind === "tar.gz" ? "tar.gz" : "zip"}`;
+
+/** Puts a finished download in its place: one rename, so a file there is replaced whole or not at all. */
+export const placeArgv = (part, dest) => sh("sh-files-place", 'mv -f -- "$1" "$2"', part, dest);
+
+/** How many characters of path the bar shows in a pane this wide (the sidebar is narrow). */
+export const crumbBudget = width => (width > 0 ? Math.max(12, Math.floor((width - 56) / 7.2)) : 40);
+
+/**
+ * A download: asks where to save it (the system's save panel, every time), then brings the file,
+ * or the folder as an archive, to the path chosen. Resolves with `{ dest }`, or null when the
+ * person cancelled: then nothing was made, archived or written. A file already at the chosen path
+ * was confirmed for replacing in the panel; it is replaced only once the whole download is on
+ * this Mac (a hidden `.name.download` beside it until then, removed if anything fails).
+ *
+ * `io`: `run(argv, where)` there, `local(argv, timeout?)` on this Mac, `fetch(path, dest, index,
+ * where)` one piece, `pick({ name, directory })` the save panel, `progress(job)` what to show.
+ */
+export async function download(io, { path, folder, where, directory }) {
+  let kind = "zip";
+  if (folder) {
+    const k = await io.run(archiveKindArgv(), where);
+    if (k.code === 0 && k.stdout.trim()) kind = k.stdout.trim();
+  }
+  const dest = await io.pick({ name: folder ? archiveName(path, kind) : base(path), directory });
+  if (!dest) return null;
+  const name = base(dest), dir = parent(dest);
+  let made = null, part = null;
+  try {
+    let source = path;
+    if (folder) {
+      io.progress({ label: `Archiving ${base(path)}`, spin: true });
+      const z = await io.run(archiveArgv(path), { ...where, timeout: 600000 });
+      if (z.code !== 0 || !z.stdout) throw new Error(said(z, "Cannot archive the folder"));
+      source = made = z.stdout;
+    }
+    const label = `Downloading ${name}`;
+    io.progress({ label, pct: 0 });
+    const sized = await io.run(sizeArgv(source), where);
+    if (sized.code !== 0) throw new Error(said(sized, "Cannot read the file"));
+    const size = Number(sized.stdout.trim()) || 0;
+    const claim = await io.local(claimArgv(dir, `.${name}.download`));
+    if (claim.code !== 0 || !claim.stdout) throw new Error(said(claim, `Cannot write to ${dir}`));
+    part = claim.stdout;
+    if (direct(where)) {
+      const r = await io.local(["cp", "--", source, part], 600000);
+      if (r.code !== 0) throw new Error(said(r, "cp"));
+    } else {
+      let got = 0;
+      for (let i = 0; ; i++) {
+        const n = await io.fetch(source, part, i, where);
+        got += n;
+        io.progress({ label, pct: size ? Math.min(1, got / size) : 1 });
+        if (n < PIECE || got >= size) break;
+      }
+      if (got !== size) throw new Error(`got ${got} of ${size} bytes`);
+    }
+    const placed = await io.local(placeArgv(part, dest));
+    if (placed.code !== 0) throw new Error(said(placed, `Cannot write ${dest}`));
+    part = null;
+    return { dest };
+  } catch (e) {
+    if (part) await io.local(["rm", "-f", "--", part]).catch(() => null);
+    throw e;
+  } finally {
+    if (made) await io.run(dropArchiveArgv(made), where).catch(() => null);
+  }
+}
 
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 export function language(name) {

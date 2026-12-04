@@ -5,6 +5,7 @@ import { join as joinPath } from "node:path";
 import {
   join, base, parent, whereOf, direct, crumbs, sizeText, deletable, listArgv, parseList, goArgv, parseGo,
   claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, EDIT_MAX,
+  archiveKindArgv, archiveName, placeArgv, crumbBudget, download,
 } from "../defaults/mods/sh-files/logic.js";
 
 const sh = async (argv: string[], env: Record<string, string> = {}) => {
@@ -204,7 +205,7 @@ test("what the viewer does with a file", () => {
 // The view itself, with the host stubbed: what it asks of the machine and when.
 const viewSource = await readFile(new URL("../defaults/mods/sh-files/main.js", import.meta.url), "utf8");
 function loadView(host: Record<string, any>) {
-  const logic = { PIECE: 4 * 1024 * 1024, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo, claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened };
+  const logic = { PIECE: 4 * 1024 * 1024, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo, claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, crumbBudget, download };
   const names = [...viewSource.matchAll(/^import \{([^}]+)\} from "(?:herdr|gpui-kit|gpui-base|\.\/logic\.js)";$/gms)].flatMap(m => m[1].split(",").map(s => s.trim()).filter(Boolean));
   const body = viewSource.replace(/^import \{[^}]+\} from "[^"]+";$/gms, "").replace("export default class", "class");
   const scope: Record<string, any> = { View: class {}, ...logic, ...host };
@@ -252,33 +253,205 @@ test("the view: uploads go piece by piece to a claimed name and failures clean u
   expect(calls.at(-1)).toEqual(["run", "/srv/app/photo.png", [], { on: "vps" }]); // rm -f -- <the claimed name>
 });
 
-test("the view: a download checks its size, lands in ~/Downloads and drops the archive", async () => {
-  const calls: any[] = [];
-  const Files = loadView({
+// A download on this Mac for real: `io` as the view builds it, the save panel answered by `pick`.
+function localIo(pick: (o: { name: string; directory?: string }) => string | null, env: Record<string, string> = {}) {
+  const asked: any[] = [], shown: any[] = [], ran: string[] = [];
+  const io = {
+    run: (argv: string[]) => { ran.push(argv[3]); return sh(argv, env); },
+    local: (argv: string[]) => { ran.push(argv[0] === "sh" ? argv[3] : argv[0]); return sh(argv, env); },
+    fetch: async () => { throw new Error("no pieces on this Mac"); },
+    pick: async (o: any) => { asked.push(o); return pick(o); },
+    progress: (job: any) => { shown.push(job); },
+  };
+  return { io, asked, shown, ran };
+}
+
+test("a download asks where to save: the file's name is suggested and the chosen path is written", async () => {
+  const dir = await scratch();
+  try {
+    await mkdir(joinPath(dir, "src"));
+    await mkdir(joinPath(dir, "out"));
+    await writeFile(joinPath(dir, "src", "report v2.pdf"), "the report");
+    const { io, asked, shown } = localIo(o => joinPath(dir, "out", "renamed.pdf"));
+    const saved = await download(io, { path: joinPath(dir, "src", "report v2.pdf"), folder: false, where: {}, directory: joinPath(dir, "out") });
+    expect(asked).toEqual([{ name: "report v2.pdf", directory: joinPath(dir, "out") }]);
+    expect(saved).toEqual({ dest: joinPath(dir, "out", "renamed.pdf") });
+    expect(await readFile(joinPath(dir, "out", "renamed.pdf"), "utf8")).toBe("the report");
+    // Nothing else is left beside it, and the source is untouched.
+    expect(await readdir(joinPath(dir, "out"))).toEqual(["renamed.pdf"]);
+    expect(await readFile(joinPath(dir, "src", "report v2.pdf"), "utf8")).toBe("the report");
+    expect(shown.at(-1)).toMatchObject({ label: "Downloading renamed.pdf" });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("cancel in the save panel: nothing is downloaded, archived or written, and it is not an error", async () => {
+  const dir = await scratch();
+  try {
+    await mkdir(joinPath(dir, "tmp"));
+    await mkdir(joinPath(dir, "site"));
+    await writeFile(joinPath(dir, "site", "a.txt"), "hello");
+    await writeFile(joinPath(dir, "note.txt"), "x");
+    for (const [path, folder] of [[joinPath(dir, "note.txt"), false], [joinPath(dir, "site"), true]] as const) {
+      const { io, asked, shown, ran } = localIo(() => null, { TMPDIR: joinPath(dir, "tmp") });
+      expect(await download(io, { path, folder, where: {}, directory: dir })).toBeNull();
+      expect(asked.length).toBe(1);
+      expect(shown).toEqual([]);
+      expect(ran).toEqual(folder ? ["sh-files-kind"] : []);
+    }
+    expect((await readdir(dir)).sort()).toEqual(["note.txt", "site", "tmp"]);
+    expect(await readdir(joinPath(dir, "tmp"))).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a file chosen in the save panel is replaced, and only once the download is whole", async () => {
+  const dir = await scratch();
+  try {
+    await writeFile(joinPath(dir, "new.txt"), "new text");
+    await writeFile(joinPath(dir, "old.txt"), "old text");
+    // The download fails (the source is gone): the file that was there stays as it was.
+    const failing = localIo(() => joinPath(dir, "old.txt"));
+    await expect(download(failing.io, { path: joinPath(dir, "missing.txt"), folder: false, where: {}, directory: dir })).rejects.toThrow();
+    expect(await readFile(joinPath(dir, "old.txt"), "utf8")).toBe("old text");
+    expect((await readdir(dir)).sort()).toEqual(["new.txt", "old.txt"]);
+    // A copy that fails halfway: its hidden part is removed, the old file still stays.
+    const half = localIo(() => joinPath(dir, "old.txt"));
+    const local = half.io.local;
+    half.io.local = (argv: string[]) => argv[0] === "cp" ? Promise.resolve({ code: 1, stdout: "", stderr: "cp: disk full" }) : local(argv);
+    await expect(download(half.io, { path: joinPath(dir, "new.txt"), folder: false, where: {}, directory: dir })).rejects.toThrow("disk full");
+    expect(await readFile(joinPath(dir, "old.txt"), "utf8")).toBe("old text");
+    expect((await readdir(dir)).sort()).toEqual(["new.txt", "old.txt"]);
+    // It works: the person confirmed the overwrite in the panel, so the file is replaced.
+    const ok = localIo(() => joinPath(dir, "old.txt"));
+    expect(await download(ok.io, { path: joinPath(dir, "new.txt"), folder: false, where: {}, directory: dir })).toEqual({ dest: joinPath(dir, "old.txt") });
+    expect(await readFile(joinPath(dir, "old.txt"), "utf8")).toBe("new text");
+    expect((await readdir(dir)).sort()).toEqual(["new.txt", "old.txt"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a folder downloads as its archive: the archive's name is suggested, its temporary copy removed", async () => {
+  const dir = await scratch();
+  try {
+    await mkdir(joinPath(dir, "tmp"));
+    await mkdir(joinPath(dir, "out"));
+    await mkdir(joinPath(dir, "my site", "in"), { recursive: true });
+    await writeFile(joinPath(dir, "my site", "in", "a.txt"), "hello");
+    const env = { TMPDIR: joinPath(dir, "tmp") };
+    const kind = (await sh(archiveKindArgv(), env)).stdout;
+    expect(["zip", "tar.gz"]).toContain(kind);
+    const { io, asked, shown } = localIo(o => joinPath(dir, "out", o.name), env);
+    const saved = await download(io, { path: joinPath(dir, "my site"), folder: true, where: {}, directory: joinPath(dir, "out") });
+    expect(asked[0].name).toBe(`my site.${kind}`);
+    expect(saved).toEqual({ dest: joinPath(dir, "out", `my site.${kind}`) });
+    expect((await stat(saved!.dest)).size).toBeGreaterThan(20);
+    expect(await readdir(joinPath(dir, "out"))).toEqual([`my site.${kind}`]);
+    expect(await readdir(joinPath(dir, "tmp"))).toEqual([]);
+    expect(shown[0]).toEqual({ label: "Archiving my site", spin: true });
+    expect(archiveName("/", "zip")).toBe("root.zip");
+    expect(archiveName("/srv/data/", "tar.gz")).toBe("data.tar.gz");
+    expect(archiveName("/srv/data", "anything else")).toBe("data.zip");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the path bar shows fewer characters in the sidebar's narrow column", () => {
+  expect(crumbBudget(undefined as any)).toBe(40);
+  expect(crumbBudget(368)).toBeGreaterThan(crumbBudget(268));
+  expect(crumbBudget(268)).toBeLessThan(32);
+  expect(crumbBudget(60)).toBe(12);
+  expect(placeArgv("/a/.x.download", "/a/x").slice(-2)).toEqual(["/a/.x.download", "/a/x"]);
+});
+
+function downloadView(pick: (o: any) => Promise<string | null>, calls: any[], store: Map<string, string>) {
+  (globalThis as any).localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+  return loadView({
     home: () => "/Users/me",
+    checking: () => false,
+    pickSave: async (o: any) => { calls.push(["pick", o]); return pick(o); },
     fileRun: async (argv: string[], where: any) => {
       calls.push([argv[3], ...argv.slice(4)]);
+      if (argv[3] === "sh-files-kind") return { code: 0, stdout: "zip", stderr: "" };
       if (argv[3] === "sh-files-zip") return { code: 0, stdout: "/tmp/sacherd-zip.abc/site.zip", stderr: "" };
       if (argv[3] === "sh-files-size") return { code: 0, stdout: "5000000\n", stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     },
     exec: async (command: string, args: string[]) => {
-      const claim = args[2] === "sh-files-claim";
-      calls.push([command, claim ? "claim" : args[0]]);
-      return { code: 0, stdout: claim ? `${args[3]}/${args[4]}` : "", stderr: "" };
+      const script = command === "sh" ? args[2] : command;
+      calls.push(["exec", script, ...(command === "sh" ? args.slice(3) : args)]);
+      return { code: 0, stdout: script === "sh-files-claim" ? `${args[3]}/${args[4]}` : "", stderr: "" };
     },
     fileFetch: async (path: string, dest: string, i: number) => { calls.push(["fetch", path, dest, i]); return i === 0 ? 4 * 1024 * 1024 : 5000000 - 4 * 1024 * 1024; },
   });
+}
+
+test("the view: a download asks where, fetches beside the chosen path, moves it in and drops the archive", async () => {
+  const calls: any[] = [], store = new Map<string, string>();
+  const Files = downloadView(async () => "/Users/me/Desktop/my site.zip", calls, store);
   const files = new Files();
   Object.assign(files, { context: { where: { core: true }, gen: 1 }, root: "/srv", job: null });
   const run = fakeCx();
   files.download("/srv/site", true, run.cx);
+  // While the panel is open the pane says so and starts nothing else.
+  expect(files.job).toMatchObject({ label: "Where to save site?" });
+  expect(files.busy()).toBe(true);
   await run.settle();
+  // Asked before anything is archived: the archive's name, starting in ~/Downloads.
+  expect(calls.slice(0, 3)).toEqual([["sh-files-kind"], ["pick", { name: "site.zip", directory: "/Users/me/Downloads" }], ["sh-files-zip", "/srv/site"]]);
+  const part = "/Users/me/Desktop/.my site.zip.download";
   expect(calls.filter(c => c[0] === "fetch")).toEqual([
-    ["fetch", "/tmp/sacherd-zip.abc/site.zip", "/Users/me/Downloads/site.zip", 0], ["fetch", "/tmp/sacherd-zip.abc/site.zip", "/Users/me/Downloads/site.zip", 1],
+    ["fetch", "/tmp/sacherd-zip.abc/site.zip", part, 0], ["fetch", "/tmp/sacherd-zip.abc/site.zip", part, 1],
   ]);
+  expect(calls.at(-2)).toEqual(["exec", "sh-files-place", part, "/Users/me/Desktop/my site.zip"]);
   expect(calls.at(-1)).toEqual(["sh-files-unzip", "/tmp/sacherd-zip.abc/site.zip"]);
-  expect(files.job).toMatchObject({ done: "Saved to Downloads: site.zip", reveal: "/Users/me/Downloads/site.zip" });
+  expect(files.job).toMatchObject({ done: "Saved my site.zip in Desktop", reveal: "/Users/me/Desktop/my site.zip" });
+  // The next download's panel opens in the folder used last.
+  expect(store.get("save-dir")).toBe("/Users/me/Desktop");
+  calls.length = 0; files.job = null;
+  const again = fakeCx();
+  files.download("/srv/a.txt", false, again.cx);
+  await again.settle();
+  expect(calls[0]).toEqual(["pick", { name: "a.txt", directory: "/Users/me/Desktop" }]);
+});
+
+test("the view: cancel in the save panel downloads nothing and shows no error", async () => {
+  const calls: any[] = [];
+  const Files = downloadView(async () => null, calls, new Map());
+  const files = new Files();
+  Object.assign(files, { context: { where: { on: "vps" }, gen: 1 }, root: "/srv", job: null });
+  for (const folder of [false, true]) {
+    calls.length = 0;
+    const run = fakeCx();
+    files.download("/srv/site", folder, run.cx);
+    await run.settle();
+    expect(files.job).toBeNull();
+    expect(calls.filter(c => c[0] !== "pick")).toEqual(folder ? [["sh-files-kind"]] : []);
+  }
+});
+
+test("the view: a failed download says why, removes its part and leaves the chosen file alone", async () => {
+  const calls: any[] = [];
+  const Files = downloadView(async () => "/Users/me/Downloads/a.bin", calls, new Map());
+  const files = new Files();
+  Object.assign(files, { context: { where: { on: "vps" }, gen: 1 }, root: "/srv", job: null });
+  const run = fakeCx();
+  files.download("/srv/a.bin", false, run.cx);
+  await run.settle();
+  // The fake machine sends 5,000,000 bytes in two pieces; make the size disagree.
+  expect(files.job.done).toBe("Saved a.bin in Downloads");
+  const Short = loadView({
+    home: () => "/Users/me", checking: () => false,
+    pickSave: async () => "/Users/me/Downloads/a.bin",
+    fileRun: async (argv: string[]) => ({ code: 0, stdout: argv[3] === "sh-files-size" ? "9000000" : "", stderr: "" }),
+    exec: async (command: string, args: string[]) => { calls.push(["exec", command === "sh" ? args[2] : command, ...(command === "sh" ? args.slice(3) : args)]); return { code: 0, stdout: args[2] === "sh-files-claim" ? `${args[3]}/${args[4]}` : "", stderr: "" }; },
+    fileFetch: async () => 1000,
+  });
+  const short = new Short();
+  Object.assign(short, { context: { where: { on: "vps" }, gen: 1 }, root: "/srv", job: null });
+  calls.length = 0;
+  const failing = fakeCx();
+  short.download("/srv/a.bin", false, failing.cx);
+  await failing.settle();
+  expect(short.job.error).toBe("Not downloaded: got 1000 of 9000000 bytes");
+  expect(calls.at(-1)).toEqual(["exec", "rm", "-f", "--", "/Users/me/Downloads/.a.bin.download"]);
+  expect(calls.some(c => c[1] === "sh-files-place")).toBe(false);
 });
 
 test("the view: delete asks first, refuses top-level folders, and only then removes", async () => {

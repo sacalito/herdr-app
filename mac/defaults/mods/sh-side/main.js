@@ -53,14 +53,11 @@ export default class SheetSide extends View {
     return h_flex().size_full().pt(11).pl(10).pr(8).items_center().child(this.search(t, mac, width));
   }
 
-  // "Agents 12": the window has no status row to count them. Grouped by space, no
-  // "Needs you" group says how many need you, so the heading does.
-  agentsTitle(t) {
-    const list = agents();
-    const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
-    return h_flex().gap(6).items_center().child("Agents")
-      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
-      .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
+  // No "Agents" word and no count: the list says both. Grouped by space, no "Needs you" group
+  // says how many need you, so this note does; with nothing to say there is no heading row.
+  agentsNote(t) {
+    const needs = groupedBySpace() ? agents().filter(a => a.status === "blocked").length : 0;
+    return needs > 0 ? div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`) : null;
   }
 
   heading(t, title) {
@@ -109,8 +106,10 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow) {
+    const note = narrow ? null : this.agentsNote(t);
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)))
+      // No heading: a small gap keeps the list off the divider.
+      .when(!narrow, el => el.child(note ? this.heading(t, note).mx(8).mt(6) : div().id("sheet-agents-gap").h(8).flex_none()))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))

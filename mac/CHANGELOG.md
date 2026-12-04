@@ -3,6 +3,16 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.14] - 2026-12-04
+
+### New
+- **Files in the left sidebar.** Settings > Look > Files pane: Right (as before) or Left sidebar, under the agents.
+  Drag the line above it to resize it.
+- **Downloads ask where to save.** Every download opens the macOS save window, with the file's name filled in.
+
+### Changed
+- The sidebar's agents list has no "Agents" title and no count; "N need you" still shows.
+
 ## [1.0.13] - 2026-12-04
 
 ### New

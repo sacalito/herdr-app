@@ -210,9 +210,11 @@ the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or
 folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
+helper that needs you always shows. Files pane puts Files in the right
+panel (Right, the default) or in the left sidebar under the agents (Left
+sidebar). These choices are saved under
 `settings.json`'s `layouts.sacherd` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
+`space_marks`, `helpers` and `files_pane`. The sidebar remembers its size, and machine
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
@@ -304,6 +306,13 @@ the shown tab's folder is: this Mac, a machine (`on`), or the core's own compute
 a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFetch` / `fileSend`
 (`herdr.d.ts`, `src/sh_files.rs`: exact bytes, 4 MiB pieces through `hc exec`). Rules in
 `mods/sh-files/logic.js`.
+- Where it shows: the layout's Files pane option (`layoutOptions().files_pane`). `right`: the
+  `files` block of the right panel, opened by the tab row's Files button. `left`: the block
+  `sidebar-files`, the third part of `sidebar-lists` under the agents (same divider, dragged to
+  resize like the other two, props `{ side: true }` = drawn for a narrow column); then the tab
+  row has no Files button and the right panel never shows Files. `sh-tabs` keeps the two in step
+  (`syncFiles`): it shows that block only in `left` mode and hides it on the narrow rail. The
+  agents part has no heading (no "Agents", no count), only "N need you" when grouped by space.
 - Path bar: the folder shown as clickable parts, an up arrow, and a click on it to type a path
   (Enter goes there, `~` and names relative to the folder work, a file opens in its folder; an
   error stays under the bar). The target button returns to the tab's folder; the pane follows the
@@ -311,9 +320,13 @@ a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFe
 - Upload (the arrow button, or files dropped on the pane): the macOS picker, any number of files,
   into the folder shown. A taken name becomes `name-2.ext`: nothing is overwritten.
 - A row's `⋯` or right click opens its menu in the middle of the window: Open, Download, Delete.
-  Downloads land in `~/Downloads` on this Mac (`name-2.ext` when taken), with "Show" to reveal
-  the file in Finder. A folder downloads as a `.zip` made in a temporary folder on its machine
-  (`zip`, else python3; a `.tar.gz` when the machine has neither) and removed after.
+  A download asks where to save every time: the macOS save panel (`pickSave`), the file's name
+  suggested (a folder: its archive's name), opening in the folder used last, else `~/Downloads`.
+  Cancel downloads nothing. A file picked there was confirmed for replacing in the panel; it is
+  replaced only when the whole download is on this Mac (a hidden `.name.download` beside it
+  until then). "Show" reveals the saved file in Finder. A folder downloads as a `.zip` made in a
+  temporary folder on its machine (`zip`, else python3; a `.tar.gz` when the machine has neither)
+  and removed after.
 - Delete asks first, takes a folder with everything in it, and refuses `/` and top-level folders.
 - A text file (UTF-8, up to 400 KB) opens editable: Save (also cmd-s) writes it back only if the
   file still holds what was opened, Cancel puts the opened text back, and leaving with unsaved
@@ -1571,6 +1584,8 @@ All of it is in `herdr.d.ts`. In short:
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.
+  `pickSave({ name, directory })`: the system's save panel (here only), resolves with the
+  path to write or null on cancel; a name that exists was confirmed in the panel.
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything

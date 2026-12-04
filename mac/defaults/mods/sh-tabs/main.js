@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, updates } from "herdr";
+import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, updates } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 // Sac Herd's tab row: the shipped sheet-tabs with two changes.
@@ -12,6 +12,9 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 //    footer). The frame draws its "Sac Herd <v> is ready · Restart" pill left of Files: while it
 //    shows (`window().update_pill`) this row keeps PILL_ROOM free there and says in shared
 //    "sacherd.topbar.pill" where that room ends, so the pill lands in it.
+// 4. Files can live in the left sidebar instead (the layout's "Files pane" option = left): then
+//    this row has no Files button, the right panel never shows Files, and the sidebar's
+//    `sidebar-files` block is shown (hidden again on the rail). This row keeps the two in step.
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -19,6 +22,7 @@ const TAB_HEIGHT = 35;
 // Room for the frame's update pill (window.rs UPDATE_PILL_MAX_WIDTH) and a gap.
 const PILL_ROOM = 348;
 export const PILL_KEY = "sacherd.topbar.pill";
+const FILES_PART = "sidebar-files";
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -131,6 +135,17 @@ export default class Tabs extends View {
     }
   }
 
+  // The sidebar's files part: there only in "left" mode, and not on the narrow rail.
+  // Answers whether Files lives in the sidebar (a layout without that block keeps it on the right).
+  syncFiles(root, sidebar) {
+    const part = findNode(root, FILES_PART);
+    const left = Boolean(part) && layoutOptions().files_pane === "left";
+    if (!part) return false;
+    const want = left && expanded(sidebar?.size?.px ?? DEFAULT_SIDEBAR_WIDTH);
+    if (Boolean(part.hidden) === want) run(want ? "layout.show" : "layout.hide", { id: FILES_PART });
+    return left;
+  }
+
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
   // small events per gesture: a short swipe or one smoothed notch (about
   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
@@ -156,9 +171,14 @@ export default class Tabs extends View {
 
   // The first space follows the saved layout clicks. Only a space switch
   // restores a panel from the tab row's own store.
-  syncPanel(space, panel, body, enabled, cx) {
+  syncPanel(space, panel, body, enabled, cx, filesLeft = false) {
     if (!space || !panel) return;
     const now = shownPanel(panel, body);
+    // Files lives in the sidebar: the right panel never shows it (a saved click, a key).
+    if (filesLeft && now === "files") {
+      if (!this.pending) this.choosePanel(space, null, cx);
+      return;
+    }
     const stored = savedPanels()[space.id];
     if (space.id !== this.space) {
       const switching = this.space !== undefined;
@@ -201,7 +221,8 @@ export default class Tabs extends View {
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const filesLeft = this.syncFiles(root, sidebar);
+    const enabled = (shared("workspace.panels") ?? ["files", "changes"]).filter(panel => !filesLeft || panel !== "files");
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
@@ -272,7 +293,7 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
     };
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
-    this.syncPanel(space, panel, body, enabled, cx);
+    this.syncPanel(space, panel, body, enabled, cx, filesLeft);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)

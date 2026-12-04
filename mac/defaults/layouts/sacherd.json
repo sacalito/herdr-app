@@ -201,6 +201,22 @@
           "label": "Folded"
         }
       ]
+    },
+    "files_pane": {
+      "kind": "choice",
+      "label": "Files pane",
+      "description": "Where Files shows: the right panel, or the left sidebar under the agents.",
+      "default": "right",
+      "choices": [
+        {
+          "value": "right",
+          "label": "Right"
+        },
+        {
+          "value": "left",
+          "label": "Left sidebar"
+        }
+      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
@@ -274,6 +290,22 @@
                 "mod": "sh-side",
                 "props": {
                   "part": "agents"
+                }
+              }
+            },
+            {
+              "id": "sidebar-files",
+              "type": "block",
+              "hidden": true,
+              "size": {
+                "weight": 1
+              },
+              "min": 120,
+              "content": {
+                "mod": "sh-files",
+                "props": {
+                  "bare": true,
+                  "side": true
                 }
               }
             }

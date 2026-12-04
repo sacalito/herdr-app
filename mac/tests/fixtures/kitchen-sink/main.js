@@ -103,6 +103,12 @@ import {
   knownAgents,
   pickFolder,
   pickFiles,
+  pickSave,
+  fileRun,
+  fileText,
+  fileSave,
+  fileFetch,
+  fileSend,
   playSound,
   run,
   machines,
@@ -489,6 +495,12 @@ export default class KitchenSink extends View {
       await knownAgents();
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
+      await pickSave({ name: "report.pdf", directory: "/fixture" });
+      await fileRun(["true"], { on: "vps", timeout: 5000 });
+      await fileText("/fixture/app/ks.txt", { core: true });
+      await fileSave("/fixture/app/ks.txt", "ok", "ok", {});
+      await fileFetch("/fixture/app/ks.txt", "/fixture/ks-copy.txt", 0, { on: "vps" });
+      await fileSend("/fixture/ks-copy.txt", "/fixture/app/ks.txt", 0, { on: "vps" });
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();

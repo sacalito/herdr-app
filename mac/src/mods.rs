@@ -1483,6 +1483,19 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 picked_files(paths)
             })
         })
+        // Sac Herd: the system's save panel (where a download goes).
+        .async_function("pickSave", |a| {
+            let options = a.get(0);
+            let name = opt_str(options, "name").filter(|n| !n.is_empty());
+            let directory = save_directory(opt_str(options, "directory"));
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_new_path(&directory, name.as_deref()))
+                .ok_or_else(|| HostError::new("no window to pick from"))?;
+            Ok(async move {
+                let path = picked.await.map_err(|_| HostError::new("the save panel was lost"))?
+                    .map_err(|error| HostError::new(error.to_string()))?;
+                picked_save(path)
+            })
+        })
         .function("feedbackClearImages", move |_| {
             if feedback_frame { crate::feedback::clear_shots(); }
             Ok(HostValue::Null)
@@ -1790,6 +1803,22 @@ pub fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
     Ok(handles_links)
 }
 
+/// Where the save panel opens: the folder asked for when it is one, else ~/Downloads, else home.
+fn save_directory(asked: Option<String>) -> PathBuf {
+    asked.map(PathBuf::from).filter(|dir| dir.is_absolute() && dir.is_dir())
+        .or_else(|| Some(home().join("Downloads")).filter(|dir| dir.is_dir()))
+        .unwrap_or_else(home)
+}
+
+/// The save panel's answer: the path to write, or null when the person cancelled.
+fn picked_save(path: Option<PathBuf>) -> herdr_shell::HostResult {
+    match path {
+        None => Ok(HostValue::Null),
+        Some(path) => path.into_os_string().into_string().map(HostValue::Str)
+            .map_err(|_| HostError::new("the chosen path is not valid UTF-8")),
+    }
+}
+
 fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
     let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
         return Ok(HostValue::Null);
@@ -2011,6 +2040,26 @@ mod tests {
         assert_eq!(from_host(&picked), json!(["/b/2.txt", "/a/1.txt"]));
         assert_eq!(picked_files(None).unwrap(), HostValue::Null);
         assert_eq!(picked_files(Some(vec![])).unwrap(), HostValue::Null);
+    }
+
+    #[test]
+    fn the_save_panel_answers_a_path_or_null_and_opens_in_a_real_folder() {
+        assert_eq!(picked_save(None).unwrap(), HostValue::Null);
+        assert_eq!(from_host(&picked_save(Some("/a/report.pdf".into())).unwrap()), json!("/a/report.pdf"));
+        let real = std::env::temp_dir();
+        assert_eq!(save_directory(Some(real.to_str().unwrap().to_owned())), real);
+        // A folder that is gone, a relative one or none: ~/Downloads when there, else home.
+        let fallback = save_directory(None);
+        assert!(fallback == home().join("Downloads") || fallback == home(), "{fallback:?}");
+        assert_eq!(save_directory(Some("/no/such/folder/anywhere".into())), fallback);
+        assert_eq!(save_directory(Some("relative".into())), fallback);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn picked_save_rejects_a_path_that_is_not_text() {
+        use std::os::unix::ffi::OsStringExt;
+        assert!(picked_save(Some(std::ffi::OsString::from_vec(b"/a/bad-\xff.txt".to_vec()).into())).is_err());
     }
 
     #[cfg(unix)]

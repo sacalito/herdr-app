@@ -3,15 +3,17 @@
 // delete, and editing text files with Save / Cancel. Works on this Mac, on a machine, and on a
 // hub's own computer (`where`, see logic.js). Its menu and its questions open in the middle of
 // the window: this same mod, opened as a dialog with props { menu } or { dialog }.
+// It is shown in the right panel, or (Settings > Look > Files pane) under the agents in the left
+// sidebar: props { side: true }, the same pane drawn for a narrow column.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import {
   spaces, panes, focused, exec, watchFolder, theme, settings, window, props, updates, home, checking,
-  pickFiles, openOverlay, closeOverlay, run, nextCommand, fileRun, fileText, fileSave, fileFetch, fileSend,
+  pickFiles, pickSave, openOverlay, closeOverlay, run, nextCommand, fileRun, fileText, fileSave, fileFetch, fileSend,
 } from "herdr";
 import {
   PIECE, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo,
-  claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened,
+  claimArgv, removeArgv, said, language, opened, crumbBudget, download,
 } from "./logic.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -67,6 +69,10 @@ function location() {
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
 const message = e => String(e?.message ?? e).replace(/^Error: /, "");
+// Where the save panel opens: the folder of the last download, else ~/Downloads.
+const SAVE_DIR = "save-dir";
+// Under this width (the sidebar's column) the pane's rows are laid out for a narrow column.
+const NARROW = 330;
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export default class Files extends View {
@@ -481,53 +487,29 @@ export default class Files extends View {
   }
 
   // A file, or a folder as an archive (made in a temporary folder on its machine, removed after),
-  // into ~/Downloads on this Mac. A taken name gets -2, -3...
+  // to where the save panel says: it asks every time. Cancel there = nothing happens.
   download(path, folder, cx) {
     if (this.busy()) return;
-    const where = this.context.where;
-    this.job = folder ? { label: `Archiving ${base(path)}`, spin: true } : { label: `Downloading ${base(path)}`, pct: 0 };
+    const where = this.context.where, asking = { label: `Where to save ${base(path)}?`, spin: true };
+    this.job = asking;
     cx.notify();
     cx.spawn(async cx => {
-      let made = null, dest = null;
+      const io = {
+        run: (argv, at) => fileRun(argv, at),
+        local: ([program, ...args], timeout) => exec(program, args, timeout ? { timeout } : {}),
+        fetch: (source, dest, index, at) => fileFetch(source, dest, index, at),
+        pick: options => pickSave(options),
+        progress: job => { this.job = job; cx.notify(); },
+      };
       try {
-        let source = path;
-        if (folder) {
-          const z = await fileRun(archiveArgv(path), { ...where, timeout: 600000 });
-          if (z.code !== 0 || !z.stdout) throw new Error(said(z, "Cannot archive the folder"));
-          source = made = z.stdout;
-        }
-        const name = base(source), label = `Downloading ${name}`;
-        this.job = { label, pct: 0 };
-        cx.notify();
-        const sized = await fileRun(sizeArgv(source), where);
-        if (sized.code !== 0) throw new Error(said(sized, "Cannot read the file"));
-        const size = Number(sized.stdout.trim()) || 0;
-        const downloads = join(home(), "Downloads");
-        await exec("mkdir", ["-p", downloads]);
-        const [sh, ...args] = claimArgv(downloads, name);
-        const claim = await exec(sh, args);
-        if (claim.code !== 0 || !claim.stdout) throw new Error(said(claim, "Cannot write to Downloads"));
-        dest = claim.stdout;
-        if (direct(where)) {
-          const r = await exec("cp", ["--", source, dest], { timeout: 600000 });
-          if (r.code !== 0) throw new Error(said(r, "cp"));
-        } else {
-          let got = 0;
-          for (let i = 0; ; i++) {
-            const n = await fileFetch(source, dest, i, where);
-            got += n;
-            this.job = { label, pct: size ? Math.min(1, got / size) : 1 };
-            cx.notify();
-            if (n < PIECE || got >= size) break;
-          }
-          if (got !== size) throw new Error(`got ${got} of ${size} bytes`);
-        }
-        this.job = { done: `Saved to Downloads: ${base(dest)}`, reveal: dest, until: Date.now() + 15000 };
+        const saved = await download(io, { path, folder, where, directory: localStorage.getItem(SAVE_DIR) || join(home(), "Downloads") });
+        if (!saved) { if (this.job === asking) this.job = null; return; }
+        const dir = parent(saved.dest);
+        if (!checking()) localStorage.setItem(SAVE_DIR, dir);
+        this.job = { done: `Saved ${base(saved.dest)} in ${base(dir)}`, reveal: saved.dest, until: Date.now() + 15000 };
       } catch (e) {
-        if (dest) await exec("rm", ["-f", "--", dest]).catch(() => null);
         this.job = { error: `Not downloaded: ${message(e)}`, until: Date.now() + 12000 };
       } finally {
-        if (made) await fileRun(dropArchiveArgv(made), where).catch(() => null);
         cx.notify();
       }
     });
@@ -623,7 +605,7 @@ export default class Files extends View {
         .on_key_down((e, cx) => { if (e.key === "escape") { this.stopPathEdit(cx); cx.stop_propagation(); } })
         .child(Input.new(this.pathInput).flex_1().min_w(0).h(24).px(7).rounded(6).border_1().border_color(this.pathError ? t.ansi1 : t.accent).bg(t.background).text_size(12).text_color(t.foreground)));
     }
-    const parts = this.root ? crumbs(this.root, 40) : [];
+    const parts = this.root ? crumbs(this.root, crumbBudget(this.width)) : [];
     return bar.child(upButton)
       .child(h_flex().id("files-path").flex_1().min_w(0).h(24).px(4).rounded(6).items_center().overflow_hidden().cursor_pointer()
         .hover(s => s.bg(t.hover)).tooltip("Click to type a path")
@@ -647,7 +629,7 @@ export default class Files extends View {
     const text = job.error ?? job.done ?? `${job.label}${job.pct !== undefined ? ` · ${Math.round(job.pct * 100)}%` : ""}`;
     return h_flex().id("files-status").min_h(28).flex_none().px(10).py(5).gap(8).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(color)
       .when(Boolean(job.spin), el => el.child(div().w(12).flex_none().frames(SPIN, 90).child(SPIN[0])))
-      .child(div().flex_1().min_w(0).child(text))
+      .child(div().flex_1().min_w(0).overflow_hidden().child(text))
       .when(Boolean(job.reveal), el => el.child(textButton(t, "files-reveal", "Show", false, () => { exec("open", ["-R", job.reveal]).catch(() => null); })))
       .when(Boolean(job.error || job.done), el => el.child(div().id("files-status-x").px(4).cursor_pointer().text_color(t.dim).hover(s => s.text_color(t.foreground))
         .on_click((_e, cx) => { this.job = null; cx.notify(); }).child("✕")));
@@ -692,18 +674,25 @@ export default class Files extends View {
     else this.refreshIfDue(cx);
     const stuck = this.dirty && key() !== this.context?.key;
     const font = this.code ? settings() : null;
-    const bare = p?.bare === true;
+    const bare = p?.bare === true, side = p?.side === true;
+    // The sidebar's column: Save / Cancel get their own row, the path bar shows fewer characters.
+    const narrow = this.width > 0 && this.width < NARROW;
     const on = this.where();
     const name = this.file ? base(this.file) : null;
     const editable = Boolean(this.code && this.doc?.editable);
     const note = this.saveError ?? (stuck ? "Edits not saved: this pane stays on this file until you save or cancel." : this.doc?.note);
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .on_size_change(({ width }, cx) => {
+        const w = Math.round(width / (settings().zoom || 1));
+        if (w !== this.width) { this.width = w; cx.notify(); }
+      })
       .on_drop((e, cx) => { if (!this.file && e.paths?.length) this.send(e.paths, cx); })
       .when(!this.file, el => el
-        .child(h_flex().h(bare ? 32 : 42).flex_none().pl(14).pr(8).gap(4).items_center()
-          .when(bare, el => el.text_size(12.5))
-          .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
+        .child(h_flex().h(side ? 30 : bare ? 32 : 42).flex_none().pl(side ? 16 : 14).pr(8).gap(4).items_center()
+          .when(bare, el => el.text_size(side ? 11.5 : 12.5))
+          .when(side, el => el.mt(6))
+          .child((bare ? div().font_medium() : div().font_semibold()).flex_none().when(side, el => el.text_color(t.dim)).child("Files"))
           .child(div().flex_1().min_w(0).truncate().pl(4).text_size(11.5).text_color(t.dim).child(on ?? ""))
           .when(Boolean(this.context?.cwd) && this.root !== this.context.cwd, el => el.child(icon(t, "files-locate", "locate", "Back to the tab's folder", (_e, cx) => this.navigate(this.context.cwd, cx))))
           .child(icon(t, "files-upload", "upload", this.root ? `Upload files to ${this.root}` : "Upload files", (_e, cx) => this.upload(cx), { off: !this.root || this.busy() }))
@@ -711,23 +700,27 @@ export default class Files extends View {
         .child(this.pathBar(t))
         .when(Boolean(this.pathError), el => el.child(div().id("files-path-error").flex_none().px(12).pb(6).text_size(11.5).text_color(t.ansi1).child(this.pathError)))
         .child(div().h(1).flex_none().bg(t.border))
-        .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.root ? this.rows("", 0, [], t) : [])
+        .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).when(side, el => el.px(8)).children(this.root ? this.rows("", 0, [], t) : [])
           .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (this.loading || this.going ? "Loading files…" : this.root ? "Empty folder" : "No folder"))))
           .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el
         .child(h_flex().h(bare ? 32 : 42).flex_none().pl(8).pr(8).gap(6).items_center()
           .when(bare, el => el.text_size(12.5))
+          .when(side, el => el.mt(4))
           .child(icon(t, "files-back", "arrow-left", "Back to the folder", (_e, cx) => this.back(cx)))
           .child(div().flex_1().min_w(0).truncate().font_medium().child(`${name}${this.dirty ? " •" : ""}`))
-          .when(editable, el => el
+          .when(editable && !narrow, el => el
             .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), !this.dirty || this.saving))
             .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), !this.dirty || this.saving)))
-          .child(icon(t, "files-download", "download", "Download to ~/Downloads", (_e, cx) => this.download(this.file, false, cx), { off: this.busy() })))
+          .child(icon(t, "files-download", "download", "Download…", (_e, cx) => this.download(this.file, false, cx), { off: this.busy() })))
+        .when(editable && narrow, el => el.child(h_flex().id("files-edit-row").h(30).flex_none().px(8).pb(6).gap(6).items_center().justify_end()
+          .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), !this.dirty || this.saving))
+          .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), !this.dirty || this.saving))))
         .child(div().flex_none().px(12).pb(6).truncate().text_size(11.5).text_color(t.dim).child(`${on ? `${on}: ` : ""}${this.file}`))
         .when(Boolean(note), el => el.child(div().id("files-note").flex_none().px(12).pb(7).text_size(11.5).text_color(this.saveError ? t.ansi1 : stuck ? t.blocked : t.dim).child(note)))
         .child(div().h(1).flex_none().bg(t.border))
         .child(this.code
-          ? v_flex().id("files-editor").flex_1().min_h(0)
+          ? v_flex().id("files-editor").flex_1().min_h(0).when(side, el => el.bg(t.background))
             .on_key_down((e, cx) => { if (e.key === "s" && e.modifiers?.platform && editable) { this.save(cx); cx.stop_propagation(); } })
             .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0))
           : div().flex_1().min_h(0).p(12).text_color(this.fileError ? t.ansi1 : t.dim).child(this.fileError || (this.doc ? "" : "Loading file…"))))

@@ -48,6 +48,12 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
+/** Opens the system's save panel (this machine). Resolves with the path the person chose to
+ *  write (a name that exists was confirmed for replacing in the panel), or null when the person
+ *  cancels. `name`: the suggested file name. `directory`: the folder the panel opens in
+ *  (default ~/Downloads). Nothing is written by this call. */
+export function pickSave(options?: { name?: string; directory?: string }): Promise<string | null>;
+
 /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
  *  file (absolute, or relative to ~/.config/sacherd). */
 export function playSound(sound: string): null;
