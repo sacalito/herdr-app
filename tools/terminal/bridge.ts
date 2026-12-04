@@ -519,7 +519,7 @@ function scrollBy(lines: number, x: number, y: number) {
   reportScroll();
 }
 
-// A mouse wheel or a trackpad (a Mac, an iPad with a pointer): the same scrolling as a drag. Whole lines for the
+// A mouse wheel or a trackpad (an Android mouse; an iPhone / iPad WebView sends none): the same scrolling as a drag. Whole lines for the
 // scrollback; a program in mouse mode or on the alternate screen gets wheel notches (scrollBy). Ours are sent to
 // xterm as untrusted events: only the real ones are taken here, before xterm sees them.
 let wheelAcc = 0;

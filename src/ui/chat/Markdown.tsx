@@ -12,35 +12,35 @@ import { font, themed, useTheme } from "../theme";
 import { highlight } from "./highlight";
 
 const useStyles = themed((t) => ({
-  p: { color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(16, 13.5), lineHeight: t.d(24.5, 19.5) },
-  block: { marginTop: t.d(12, 7) },
-  headGap: { marginTop: t.d(18, 12) },
-  h1: { color: t.colors.foreground, fontFamily: font.bold, fontSize: t.d(22, 17), lineHeight: t.d(29, 23), letterSpacing: -0.3 },
-  h2: { color: t.colors.foreground, fontFamily: font.bold, fontSize: t.d(19, 15), lineHeight: t.d(26, 21), letterSpacing: -0.2 },
-  h3: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: t.d(17, 13.5), lineHeight: t.d(24, 19.5) },
+  p: { color: t.colors.foreground, fontFamily: font.regular, fontSize: 16, lineHeight: 24.5 },
+  block: { marginTop: 12 },
+  headGap: { marginTop: 18 },
+  h1: { color: t.colors.foreground, fontFamily: font.bold, fontSize: 22, lineHeight: 29, letterSpacing: -0.3 },
+  h2: { color: t.colors.foreground, fontFamily: font.bold, fontSize: 19, lineHeight: 26, letterSpacing: -0.2 },
+  h3: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 17, lineHeight: 24 },
   strong: { fontFamily: font.semibold },
   em: { fontStyle: "italic" },
   del: { textDecorationLine: "line-through", color: t.colors.muted },
   link: { color: t.colors.accent },
-  code: { fontFamily: font.mono, fontSize: t.d(14, 12.5), color: t.light ? t.colors.ansi1 : t.colors.ansi3, backgroundColor: t.colors.hover },
-  li: { flexDirection: "row", marginTop: t.d(5, 2) },
-  list: { marginTop: t.d(7, 4) },
-  bullet: { width: t.d(22, 16), color: t.colors.dim, fontFamily: font.medium, fontSize: t.d(16, 13.5), lineHeight: t.d(24.5, 19.5) },
-  number: { minWidth: 24, paddingRight: 6, color: t.colors.dim, fontFamily: font.medium, fontSize: t.d(15, 13), lineHeight: t.d(24.5, 19.5), fontVariant: ["tabular-nums"] },
+  code: { fontFamily: font.mono, fontSize: 14, color: t.light ? t.colors.ansi1 : t.colors.ansi3, backgroundColor: t.colors.hover },
+  li: { flexDirection: "row", marginTop: 5 },
+  list: { marginTop: 7 },
+  bullet: { width: 22, color: t.colors.dim, fontFamily: font.medium, fontSize: 16, lineHeight: 24.5 },
+  number: { minWidth: 24, paddingRight: 6, color: t.colors.dim, fontFamily: font.medium, fontSize: 15, lineHeight: 24.5, fontVariant: ["tabular-nums"] },
   quote: { borderLeftWidth: 3, borderLeftColor: t.colors.border, paddingLeft: 13 },
   hr: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginVertical: 6 },
-  codeBox: { borderRadius: t.d(12, 7), borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.chrome, overflow: "hidden" },
-  codeHead: { height: t.d(36, 26), flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 13, paddingRight: 4, backgroundColor: t.colors.hover, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
-  codeLang: { color: t.colors.dim, fontFamily: font.mono, fontSize: t.d(12, 11) },
-  codeCopy: { flexDirection: "row", alignItems: "center", gap: 6, height: t.d(30, 22), paddingHorizontal: 9, borderRadius: 8 },
-  codeCopyText: { fontFamily: font.medium, fontSize: t.d(12.5, 11.5) },
-  codeText: { fontFamily: font.mono, fontSize: t.d(13, 12.5), lineHeight: t.d(20, 18),
-    padding: t.d(13, 9), color: t.colors.terminal_foreground },
+  codeBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.chrome, overflow: "hidden" },
+  codeHead: { height: 36, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 13, paddingRight: 4, backgroundColor: t.colors.hover, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
+  codeLang: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
+  codeCopy: { flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 9, borderRadius: 8 },
+  codeCopyText: { fontFamily: font.medium, fontSize: 12.5 },
+  codeText: { fontFamily: font.mono, fontSize: 13, lineHeight: 20,
+    padding: 13, color: t.colors.terminal_foreground },
   table: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, overflow: "hidden" },
   tr: { flexDirection: "row" },
   th: { backgroundColor: t.colors.hover },
-  cell: { paddingHorizontal: t.d(12, 9), paddingVertical: t.d(8, 4), minWidth: 96, maxWidth: 240, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border },
-  cellText: { color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(14.5, 13), lineHeight: t.d(20, 18) },
+  cell: { paddingHorizontal: 12, paddingVertical: 8, minWidth: 96, maxWidth: 240, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: t.colors.border },
+  cellText: { color: t.colors.foreground, fontFamily: font.regular, fontSize: 14.5, lineHeight: 20 },
   check: { width: 16, height: 16, borderRadius: 5, borderWidth: 1.5, borderColor: t.colors.dim, alignItems: "center", justifyContent: "center", marginTop: 4, marginRight: 8 },
 }));
 
@@ -239,6 +239,6 @@ export const Markdown = memo(function Markdown({ text, dim, selectable = false }
   const t = useTheme();
   const tokens = useMemo(() => lex(text), [text]);
   if (!tokens) return <Text style={s.p} selectable>{text}</Text>;
-  return <View>{blocks(tokens, s, "b", selectable, dim ? { color: t.colors.muted, fontSize: t.d(14.5, 13), lineHeight: t.d(22, 18.5) } : undefined)}</View>;
+  return <View>{blocks(tokens, s, "b", selectable, dim ? { color: t.colors.muted, fontSize: 14.5, lineHeight: 22 } : undefined)}</View>;
 });
 

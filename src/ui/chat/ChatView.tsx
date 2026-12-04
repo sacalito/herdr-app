@@ -12,7 +12,6 @@ import { Spinner } from "../bits";
 import { duration, useNow } from "../format";
 import * as haptics from "../haptics";
 import { Button, IconButton, Tap } from "../kit";
-import { isDesktop } from "../platform";
 import { MAX_WIDTH, alpha, font, themed, useTheme } from "../theme";
 import { clearRunning, closeResume, useResumeRequest, useRunning } from "./commands";
 import { Composer } from "./Composer";
@@ -28,22 +27,19 @@ import { splitKey } from "./key";
 import { dropOut, reconcile, resumeOutbox, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
 import { TodoStrip } from "./TodoStrip";
 
-/** desktop layout (Mac): the chat column is wider than a phone's reading width */
-
 const useStyles = themed((t) => ({
-  list: { paddingHorizontal: t.d(16, 20), paddingTop: 10, paddingBottom: t.d(18, 12) },
-  // desktop (Mac): the chat fills the pane, side to side
-  item: { width: "100%", maxWidth: isDesktop ? undefined : MAX_WIDTH, alignSelf: "center" },
-  dock: { paddingHorizontal: t.d(10, 20), paddingTop: t.d(6, 4), gap: 8 },
-  working: { alignSelf: "flex-start", maxWidth: "100%", gap: t.d(4, 2), paddingHorizontal: 2, paddingVertical: t.d(8, 3), marginBottom: t.d(4, 2) },
+  list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
+  item: { width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center" },
+  dock: { paddingHorizontal: 10, paddingTop: 6, gap: 8 },
+  working: { alignSelf: "flex-start", maxWidth: "100%", gap: 4, paddingHorizontal: 2, paddingVertical: 8, marginBottom: 4 },
   workingRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  workingGlyph: { width: t.d(18, 14), textAlign: "center", fontFamily: font.mono, fontSize: t.d(17, 13), lineHeight: t.d(21, 17) },
-  workingText: { fontFamily: font.mono, fontSize: t.d(14.5, 12.5), flexShrink: 1 },
-  workingAge: { color: t.colors.dim, fontFamily: font.mono, fontSize: t.d(12.5, 11.5), fontVariant: ["tabular-nums"], flexShrink: 1 },
+  workingGlyph: { width: 18, textAlign: "center", fontFamily: font.mono, fontSize: 17, lineHeight: 21 },
+  workingText: { fontFamily: font.mono, fontSize: 14.5, flexShrink: 1 },
+  workingAge: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12.5, fontVariant: ["tabular-nums"], flexShrink: 1 },
   workingTool: { flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 6 },
-  workingToolMark: { color: t.colors.dim, fontFamily: font.mono, fontSize: t.d(12, 11.5) },
-  workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: t.d(12, 11.5) },
-  partial: { opacity: 0.75, marginBottom: t.d(12, 6), paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: alpha(t.colors.working, 0.45) },
+  workingToolMark: { color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
+  workingToolText: { flexShrink: 1, color: t.colors.dim, fontFamily: font.mono, fontSize: 12 },
+  partial: { opacity: 0.75, marginBottom: 12, paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: alpha(t.colors.working, 0.45) },
   readError: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: alpha(t.colors.working, 0.1), borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: alpha(t.colors.working, 0.3) },
   readErrorText: { flex: 1, color: t.colors.working, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
   searchBar: { flexDirection: "row", alignItems: "center", gap: 6, height: 46, paddingLeft: 14, paddingRight: 4, backgroundColor: t.colors.chrome, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
@@ -53,24 +49,24 @@ const useStyles = themed((t) => ({
   searchOlder: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 34, paddingHorizontal: 14, backgroundColor: t.colors.hover },
   searchOlderText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.5 },
   running: { flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 4, marginBottom: 4 },
-  runningText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.d(14, 12.5) },
-  pill: { position: "absolute", alignSelf: "center", bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, height: t.d(36, 28), paddingHorizontal: t.d(13, 10), borderRadius: t.d(18, 8), backgroundColor: t.colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
-  pillText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: t.d(13.5, 12) },
+  runningText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 14 },
+  pill: { position: "absolute", alignSelf: "center", bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: 13, borderRadius: 18, backgroundColor: t.colors.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 },
+  pillText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
   pillDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: t.colors.accent },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 36, gap: 10 },
   emptyIcon: { width: 68, height: 68, borderRadius: 22, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, alignItems: "center", justifyContent: "center", marginBottom: 8 },
   emptyTitle: { color: t.colors.foreground, fontFamily: font.semibold, fontSize: 19, textAlign: "center" },
   emptyText: { color: t.colors.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 22, textAlign: "center" },
   top: { alignItems: "center", paddingVertical: 16 },
-  topText: { color: t.colors.dim, fontFamily: font.regular, fontSize: t.d(12.5, 11.5) },
+  topText: { color: t.colors.dim, fontFamily: font.regular, fontSize: 12.5 },
   skel: { flex: 1, justifyContent: "flex-end", paddingHorizontal: 16, paddingBottom: 22 },
   skelBubble: { alignSelf: "flex-end", height: 44, borderRadius: 21, borderBottomRightRadius: 7, backgroundColor: t.colors.raised },
   skelLine: { height: 13, borderRadius: 7, backgroundColor: t.colors.hover },
   skelTool: { height: 44, borderRadius: 14, backgroundColor: t.colors.hover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border },
-  divider: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: t.d(12, 11), marginBottom: t.d(14, 8) },
-  gapSame: { marginTop: t.d(12, 6) },
-  gapTurn: { marginTop: t.d(22, 12) },
-  gapLive: { marginTop: t.d(14, 8) },
+  divider: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: 12, marginBottom: 14 },
+  gapSame: { marginTop: 12 },
+  gapTurn: { marginTop: 22 },
+  gapLive: { marginTop: 14 },
 }));
 
 /** The feed's messages / prompt / available, re-read on every change. */
@@ -263,10 +259,9 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
   // "translate" mode slides the whole view up over the header.)
   const keyboard = useReanimatedKeyboardAnimation();
   const restInset = Math.max(insets.bottom, 10);
-  // desktop (Mac): no on-screen keyboard, but UIKit may still report one (a strip at the bottom): ignored
-  const lift = useAnimatedStyle(() => ({ paddingBottom: isDesktop ? 0 : Math.max(0, -keyboard.height.value) }));
+  const lift = useAnimatedStyle(() => ({ paddingBottom: Math.max(0, -keyboard.height.value) }));
   // with the keyboard up there is no home indicator to clear: the box sits 8 px above the keys
-  const dockInset = useAnimatedStyle(() => ({ paddingBottom: isDesktop ? restInset : interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
+  const dockInset = useAnimatedStyle(() => ({ paddingBottom: interpolate(keyboard.progress.value, [0, 1], [restInset, 8], "clamp") }));
 
   const ctx = useMemo<ChatCtx>(() => ({ session, feed, address, key, machine: machineOf(address), folder }), [session, feed, address, key, folder]);
   const renderItem = useCallback(({ item }: { item: Row }) => <RowView row={item} now={now} />, [now]);

@@ -88,13 +88,6 @@ export type TerminalViewProps = {
   onPasteImage?: () => Promise<string | null>;
   /** space to leave under the key bar while the keyboard is down (the home indicator) */
   bottomInset?: number;
-  /** default true */
-  keyBar?: boolean;
-  /**
-   * A mouse wheel / trackpad scrolls the terminal (a Mac). The page itself never scrolls, but WKWebView only
-   * hands wheel events to it while its scroll view is enabled. Default false (touch scrolling is the page's own).
-   */
-  wheel?: boolean;
   /** key bar label font, once the app has loaded one */
   keyFont?: string;
   /** default true */
@@ -200,8 +193,6 @@ export function TerminalView({
   colors,
   onPasteImage,
   bottomInset = 0,
-  keyBar = true,
-  wheel = false,
   keyFont,
   haptics = true,
   style,
@@ -267,8 +258,7 @@ export function TerminalView({
   /** the most history this view loads: the last step that fits its scrollback */
   const lastStep = Math.max(0, HISTORY_STEPS.findLastIndex((n) => n <= scrollback));
 
-  // no key bar = a hardware keyboard only (Mac): a keyboard frame reported there is not on screen
-  const overlap = useKeyboardOverlap(box, active && keyBar);
+  const overlap = useKeyboardOverlap(box, active);
 
   const send = useCallback((m: ToPage) => {
     web.current?.injectJavaScript(`window.__sacherd&&window.__sacherd.recv(${JSON.stringify(m)});true;`);
@@ -276,7 +266,7 @@ export function TerminalView({
 
   /**
    * The WebView takes the keys (becomes first responder) and its terminal the focus, now and a few more times over
-   * 1.5 s while it stays shown: a WebView just put on screen (a tab opened for the first time on the Mac) is not in
+   * 1.5 s while it stays shown: a WebView just put on screen (a terminal opened for the first time) is not in
    * its window yet and refuses the first try, and the page then has the focus while the keys go elsewhere.
    */
   const pushFocus = useCallback(() => {
@@ -441,7 +431,7 @@ export function TerminalView({
       send({ t: "fit" });
       // attached while hidden, perhaps at another size: now this view's size counts
       applySize();
-      // asked to focus before the page was ready (a new tab on the Mac takes the keys at once)
+      // asked to focus before the page was ready (a terminal just opened)
       if (focusWanted.current) {
         focusWanted.current = false;
         pushFocus();
@@ -691,7 +681,7 @@ export function TerminalView({
           style={[styles.web, { backgroundColor: c.background }]}
           containerStyle={{ backgroundColor: c.background }}
           javaScriptEnabled
-          scrollEnabled={wheel}
+          scrollEnabled={false}
           bounces={false}
           overScrollMode="never"
           nestedScrollEnabled={false}
@@ -793,24 +783,22 @@ export function TerminalView({
         ) : null}
       </View>
 
-      {keyBar ? (
-        <KeyBar
-          onKey={onKey}
-          onType={onType}
-          onRaw={onRaw}
-          macros={macros}
-          onMacro={onMacro}
-          onMore={onMore}
-          ctrl={ctrl}
-          onCtrl={onCtrl}
-          onPaste={onPaste}
-          keyboardShown={focused}
-          onToggleKeyboard={focused ? blur : focus}
-          colors={c}
-          fontFamily={keyFont}
-          haptics={haptics}
-        />
-      ) : null}
+      <KeyBar
+        onKey={onKey}
+        onType={onType}
+        onRaw={onRaw}
+        macros={macros}
+        onMacro={onMacro}
+        onMore={onMore}
+        ctrl={ctrl}
+        onCtrl={onCtrl}
+        onPaste={onPaste}
+        keyboardShown={focused}
+        onToggleKeyboard={focused ? blur : focus}
+        colors={c}
+        fontFamily={keyFont}
+        haptics={haptics}
+      />
     </View>
   );
 }

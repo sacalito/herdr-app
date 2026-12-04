@@ -22,16 +22,16 @@ import { openImage, sendMessage, type Out } from "./store";
 import { ToolGroup, type ToolBlock } from "./Tools";
 
 const useStyles = themed((t) => ({
-  user: { alignSelf: "flex-end", maxWidth: "86%", alignItems: "flex-end", gap: t.d(6, 3) },
-  bubble: { backgroundColor: t.colors.raised, borderRadius: t.d(21, 9), borderBottomRightRadius: t.d(7, 3), paddingHorizontal: t.d(15, 10), paddingVertical: t.d(10, 5) },
-  userText: { color: t.colors.foreground, fontFamily: font.regular, fontSize: t.d(16, 13.5), lineHeight: t.d(23, 19.5) },
-  assistant: { gap: t.d(12, 6) },
-  system: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: t.d(12.5, 11.5), paddingVertical: 2 },
-  time: { color: t.colors.dim, fontFamily: font.regular, fontSize: t.d(11.5, 10.5), alignSelf: "flex-end", marginRight: 4 },
-  think: { flexDirection: "row", alignItems: "center", gap: t.d(7, 6), alignSelf: "flex-start", paddingVertical: t.d(3, 1) },
-  thinkLabel: { color: t.colors.dim, fontFamily: font.medium, fontSize: t.d(14, 12.5) },
+  user: { alignSelf: "flex-end", maxWidth: "86%", alignItems: "flex-end", gap: 6 },
+  bubble: { backgroundColor: t.colors.raised, borderRadius: 21, borderBottomRightRadius: 7, paddingHorizontal: 15, paddingVertical: 10 },
+  userText: { color: t.colors.foreground, fontFamily: font.regular, fontSize: 16, lineHeight: 23 },
+  assistant: { gap: 12 },
+  system: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: 12.5, paddingVertical: 2 },
+  time: { color: t.colors.dim, fontFamily: font.regular, fontSize: 11.5, alignSelf: "flex-end", marginRight: 4 },
+  think: { flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start", paddingVertical: 3 },
+  thinkLabel: { color: t.colors.dim, fontFamily: font.medium, fontSize: 14 },
   thinkBody: { borderLeftWidth: 2, borderLeftColor: t.colors.border, paddingLeft: 12, marginTop: 6, marginLeft: 6 },
-  outAction: { color: t.colors.muted, fontFamily: font.semibold, fontSize: t.d(12.5, 11.5) },
+  outAction: { color: t.colors.muted, fontFamily: font.semibold, fontSize: 12.5 },
   found: { borderWidth: 1.5, borderColor: t.colors.working },
   foundWide: { borderRadius: 12, backgroundColor: alpha(t.colors.working, 0.1), marginHorizontal: -8, paddingHorizontal: 8, paddingVertical: 6 },
   image: { width: 220, height: 134, borderRadius: 16, backgroundColor: t.colors.raised },
@@ -46,7 +46,7 @@ function Thinking({ text }: { text: string }) {
   return (
     <View>
       <Tap style={s.think} onPress={() => setOpen((o) => !o)} scale={0.98} hitSlop={6}>
-        <Lightbulb size={t.d(15, 13)} color={t.colors.dim} />
+        <Lightbulb size={15} color={t.colors.dim} />
         <Text style={s.thinkLabel}>Thought</Text>
         <Animated.View style={chevron}><ChevronRight size={14} color={t.colors.dim} /></Animated.View>
       </Tap>

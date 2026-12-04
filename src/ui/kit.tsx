@@ -5,7 +5,6 @@ import { type ReactNode, useEffect } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type PressableProps, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { isDesktop } from "./platform";
 import * as haptics from "./haptics";
 import { GUTTER, MAX_WIDTH, alpha, font, radius, themed, useTheme } from "./theme";
 
@@ -33,7 +32,7 @@ export function Tap({ style, onPress, onLongPress, scale = 0.97, haptic = true, 
             }
           : undefined
       }
-      style={[style, anim, disabled && { opacity: 0.45 }, isDesktop && !disabled && (onPress || onLongPress) && { cursor: "pointer" }]}
+      style={[style, anim, disabled && { opacity: 0.45 }]}
     >
       {children}
     </AnimatedPressable>

@@ -1,18 +1,15 @@
 // What Settings holds: the host in use, machines, the look, alerts, notifications (push), the lock, about.
-// The phone and the iPad show all of it on one page (src/app/settings.tsx); the desktop pop-up shows one
-// section at a time (`only`, src/ui/desktop/SettingsDialog.tsx).
+// Shown on one page (src/app/settings.tsx).
 import * as Clipboard from "expo-clipboard";
-import { router, type Href } from "expo-router";
+import { router } from "expo-router";
 import { ArrowDown, ArrowUp, Bell, BellRing, Bug, Check, Copy, Download, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Send, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { FONT_SIZE_MAX, FONT_SIZE_MIN } from "../terminal";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Machine } from "../core/contract";
 import { playSound } from "./alerts";
 import { clearCrash, lastCrash } from "./crash-log";
 import * as haptics from "./haptics";
 import { Card, IconButton, Row, SectionTitle, Separator, Tap } from "./kit";
-import { isDesktop, isMac } from "./platform";
 import { PRIVACY_URL, SUPPORT_URL, WEBSITE_URL, openLink } from "./links";
 import { authenticate, canLock } from "./lock";
 import { Logo } from "./logo";
@@ -22,7 +19,7 @@ import { fetchOta, otaLabel, restartIntoOta } from "./ota";
 import { setPrefs, usePrefs } from "./prefs";
 import { pushSummary, sendTestNotification, setPush, usePushStatus } from "./push";
 import { useHosts, useSession, useSessionControl, useSessionState, useWorld } from "./session-context";
-import { GUTTER, TEXT_SCALE_MAX, TEXT_SCALE_MIN, THEMES, font, themed, useTheme, type Theme } from "./theme";
+import { GUTTER, THEMES, font, themed, useTheme, type Theme } from "./theme";
 import { appVersion, checkForUpdate, openUpdate } from "./update";
 
 const useStyles = themed((t) => ({
@@ -36,11 +33,6 @@ const useStyles = themed((t) => ({
   play: { flexDirection: "row", alignItems: "center", gap: 5, height: 32, paddingHorizontal: 11, borderRadius: 9, backgroundColor: t.colors.hover },
   playText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.5 },
   dot: { width: 8, height: 8, borderRadius: 4, marginHorizontal: 5 },
-  sizes: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 12 },
-  sizesLabel: { flex: 1, color: t.colors.foreground, fontFamily: font.medium, fontSize: 15.5 },
-  size: { minWidth: 58, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: t.colors.hover, borderWidth: 1, borderColor: "transparent" },
-  sizeOn: { borderColor: t.colors.accent },
-  sizeText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 13, fontVariant: ["tabular-nums"] },
 }));
 
 /** A theme as a tiny window: chrome bar, a pane, a line of "text", its accent and status colors. */
@@ -68,22 +60,7 @@ function Swatch({ theme, system, on, onPress }: { theme: Theme; system?: boolean
   );
 }
 
-export type SettingsSection = "host" | "machines" | "look" | "alerts" | "notifications" | "security" | "about";
-export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
-  { id: "host", label: "Host" },
-  { id: "machines", label: "Machines" },
-  { id: "look", label: "Theme" },
-  { id: "alerts", label: "Alerts" },
-  { id: "notifications", label: "Notifications" },
-  { id: "security", label: "Security" },
-  { id: "about", label: "About" },
-];
-
-/**
- * `only`: just that section, without its title (the pop-up has its own). `go`: how a row opens another
- * screen (the pop-up closes itself first).
- */
-export function SettingsBody({ only, go = router.push }: { only?: SettingsSection; go?: (href: Href) => void }) {
+export function SettingsBody() {
   const s = useStyles();
   const t = useTheme();
   const p = usePrefs();
@@ -172,193 +149,107 @@ export function SettingsBody({ only, go = router.push }: { only?: SettingsSectio
       <Swatch theme={THEMES.find((x) => x.name === "graphite") ?? THEMES[0]!} system on={p.theme === "system"} onPress={() => (haptics.select(), setPrefs({ theme: "system" }))} />
     </>
   );
-  const show = (id: SettingsSection) => !only || only === id;
   const stateText = state.kind === "connected" ? `Connected · herdr-core ${state.version}` : state.kind === "connecting" ? "Connecting…" : state.kind === "reconnecting" ? "Reconnecting…" : state.kind === "failed" ? "Could not connect" : "Not connected";
 
   return (
     <>
-      {show("host") && (
-        <>
-          {!only && <SectionTitle>Host</SectionTitle>}
-          <Card>
-            <Row icon={Server} title={profile?.name ?? "No host"} subtitle={hosts.length > 1 ? `${stateText} · ${hosts.length - 1} more kept connected` : stateText} chevron onPress={() => go("/hosts")} />
-            <Separator inset={45} />
+      <SectionTitle>Host</SectionTitle>
+      <Card>
+        <Row icon={Server} title={profile?.name ?? "No host"} subtitle={hosts.length > 1 ? `${stateText} · ${hosts.length - 1} more kept connected` : stateText} chevron onPress={() => router.push("/hosts")} />
+        <Separator inset={45} />
+        <Row
+          icon={LogOut}
+          title="Disconnect"
+          onPress={() => {
+            close();
+            router.dismissTo("/");
+          }}
+        />
+      </Card>
+
+      <SectionTitle>Machines</SectionTitle>
+      <Card>
+        {machines.map((m, i) => (
+          <View key={m.name ?? ""}>
+            {i > 0 && <Separator inset={45} />}
             <Row
-              icon={LogOut}
-              title="Disconnect"
-              onPress={() => {
-                close();
-                if (only) go("/");
-                else router.dismissTo("/");
-              }}
+              left={<View style={[s.dot, { backgroundColor: m.connected ? t.colors.ansi2 : t.colors.idle }]} />}
+              title={machineLabel(m)}
+              subtitle={m.name === null ? "The host itself" : m.connected ? `${world.spaces.filter((x) => x.machine === m.name).length} spaces` : "Offline"}
+              right={m.name ? <IconButton icon={Ellipsis} size={20} label={`More for ${m.name}`} onPress={() => machineMenu(m)} style={{ marginRight: -8 }} /> : undefined}
+              onLongPress={m.name ? () => machineMenu(m) : undefined}
             />
-          </Card>
-        </>
-      )}
-
-      {show("machines") && (
-        <>
-          {!only && <SectionTitle>Machines</SectionTitle>}
-          <Card>
-            {machines.map((m, i) => (
-              <View key={m.name ?? ""}>
-                {i > 0 && <Separator inset={45} />}
-                <Row
-                  left={<View style={[s.dot, { backgroundColor: m.connected ? t.colors.ansi2 : t.colors.idle }]} />}
-                  title={machineLabel(m)}
-                  subtitle={m.name === null ? "The host itself" : m.connected ? `${world.spaces.filter((x) => x.machine === m.name).length} spaces` : "Offline"}
-                  right={m.name ? <IconButton icon={Ellipsis} size={20} label={`More for ${m.name}`} onPress={() => machineMenu(m)} style={{ marginRight: -8 }} /> : undefined}
-                  onLongPress={m.name ? () => machineMenu(m) : undefined}
-                />
-              </View>
-            ))}
-            {machines.length > 0 && <Separator inset={45} />}
-            <Row icon={Plus} iconColor={t.colors.accent} title="Add a machine" titleStyle={{ color: t.colors.accent }} onPress={() => go("/machine-add")} />
-          </Card>
-        </>
-      )}
-
-      {show("look") && (
-        <>
-          {!only && <SectionTitle>Theme</SectionTitle>}
-          {only ? <View style={[s.themes, { flexDirection: "row", flexWrap: "wrap" }]}>{swatches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.themes}>{swatches}</ScrollView>}
-          {/* desktop layout (Mac) only: the app's text (chat, sidebar, tabs) as a percent, the terminal's font in px */}
-          {isDesktop && (
-            <Card style={{ marginTop: 16 }}>
-              <View style={s.sizes}>
-                <Text style={s.sizesLabel}>App text size</Text>
-                <NumberField kind="app" />
-              </View>
-              <Separator inset={14} />
-              <View style={s.sizes}>
-                <Text style={s.sizesLabel}>Terminal text size</Text>
-                <NumberField kind="terminal" />
-              </View>
-            </Card>
-          )}
-        </>
-      )}
-
-      {show("alerts") && (
-        <>
-          {!only && <SectionTitle>Alerts</SectionTitle>}
-          <Card>
-            <Row icon={Bell} title="Sounds" subtitle="When an agent needs you or finishes, while the app is open" toggle={p.sound} onToggle={(sound) => setPrefs({ sound })} />
-            <Separator inset={45} />
-            <View style={{ flexDirection: "row", gap: 8, paddingLeft: 45, paddingRight: 14, paddingVertical: 10 }}>
-              {(["blocked", "done"] as const).map((kind) => (
-                <Tap key={kind} style={s.play} onPress={() => Platform.OS !== "web" && playSound(kind)}>
-                  <Play size={12} color={t.colors.muted} fill={t.colors.muted} />
-                  <Text style={s.playText}>{kind === "blocked" ? "Needs you" : "Done"}</Text>
-                </Tap>
-              ))}
-            </View>
-            {isMac ? null : (
-              <>
-                <Separator inset={45} />
-                <Row icon={Vibrate} title="Haptics" toggle={p.haptics} onToggle={(v) => setPrefs({ haptics: v })} />
-              </>
-            )}
-          </Card>
-        </>
-      )}
-
-      {show("notifications") && (
-        <>
-          {!only && <SectionTitle>Notifications</SectionTitle>}
-          <Card>
-            <Row icon={BellRing} title="Notify me" subtitle={pushSummary(push, hosts, p.push)} toggle={p.push} onToggle={(on) => void setPush(on)} />
-            <Separator inset={45} />
-            <Row icon={Send} title="Send a test notification" subtitle="Arrives in 3 seconds, with its Approve, Deny and Reply buttons" onPress={() => void sendTestNotification(hosts)} />
-          </Card>
-        </>
-      )}
-
-      {show("security") && (
-        <>
-          {!only && <SectionTitle>Security</SectionTitle>}
-          <Card>
-            <Row
-              icon={Fingerprint}
-              title={Platform.OS === "ios" ? "Lock the app with Face ID" : "Lock the app with fingerprint"}
-              subtitle={lockable ? "Also asked when the app opens. Every connect already asks before your key is read, with this on or off." : "Set up Face ID or a fingerprint on this phone to use the lock."}
-              toggle={lockable && p.lock}
-              onToggle={lockable ? toggleLock : undefined}
-            />
-          </Card>
-        </>
-      )}
-
-      {show("about") && (
-        <>
-          {!only && <SectionTitle>About</SectionTitle>}
-          <Card>
-            <Row icon={Globe} title="Website" chevron onPress={() => openLink(WEBSITE_URL)} />
-            <Separator inset={45} />
-            <Row icon={ShieldCheck} title="Privacy policy" chevron onPress={() => openLink(PRIVACY_URL)} />
-            <Separator inset={45} />
-            <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
-            <Separator inset={45} />
-            <Row icon={Scale} title="Licenses" chevron onPress={() => go("/licenses")} />
-            {Platform.OS !== "web" && (
-              <>
-                <Separator inset={45} />
-                <Row icon={Download} title="Check for updates" value={checking ? "Checking…" : `${appVersion()} · ${otaLabel()}`} onPress={checking ? undefined : checkUpdate} />
-              </>
-            )}
-            {crash && (
-              <>
-                <Separator inset={45} />
-                <Row icon={Bug} title="Last crash" subtitle={crash.split("\n").slice(0, 2).join(" · ")} chevron onPress={crashMenu} />
-              </>
-            )}
-          </Card>
-
-          <View style={s.about}>
-            <Logo size={52} />
-            <Text style={s.aboutName}>Sac Herd {appVersion()}</Text>
-            <Text style={s.aboutText}>Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.</Text>
           </View>
-        </>
-      )}
-    </>
-  );
-}
+        ))}
+        {machines.length > 0 && <Separator inset={45} />}
+        <Row icon={Plus} iconColor={t.colors.accent} title="Add a machine" titleStyle={{ color: t.colors.accent }} onPress={() => router.push("/machine-add")} />
+      </Card>
 
-/** Desktop: a size typed in. "app" = the app's text as a percent (its scale); "terminal" = the terminal's font in px. */
-function NumberField({ kind }: { kind: "app" | "terminal" }) {
-  const t = useTheme();
-  const { termFontSize } = usePrefs();
-  const shown = () => String(kind === "app" ? Math.round(t.scale * 100) : termFontSize);
-  const [v, setV] = useState(shown);
-  const apply = () => {
-    const n = Number(v.replace(/[^0-9.]/g, ""));
-    if (!Number.isFinite(n) || n <= 0) return setV(shown());
-    if (kind === "app") {
-      const scale = Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, n / 100));
-      setV(String(Math.round(scale * 100)));
-      setPrefs({ textScale: scale });
-    } else {
-      const size = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(n)));
-      setV(String(size));
-      setPrefs({ termFontSize: size });
-    }
-  };
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-      <TextInput
-        value={v}
-        onChangeText={setV}
-        onBlur={apply}
-        onSubmitEditing={apply}
-        keyboardType="number-pad"
-        returnKeyType="done"
-        selectTextOnFocus
-        maxLength={3}
-        accessibilityLabel={kind === "app" ? "App text size in percent" : "Terminal text size in points"}
-        style={{ width: 64, height: 30, paddingHorizontal: 8, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, backgroundColor: t.colors.hover, color: t.colors.foreground, fontFamily: font.medium, fontSize: 14, textAlign: "right" }}
-      />
-      <Text style={{ color: t.colors.muted, fontFamily: font.medium, fontSize: 14, width: 18 }}>{kind === "app" ? "%" : "px"}</Text>
-    </View>
+      <SectionTitle>Theme</SectionTitle>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.themes}>{swatches}</ScrollView>
+
+      <SectionTitle>Alerts</SectionTitle>
+      <Card>
+        <Row icon={Bell} title="Sounds" subtitle="When an agent needs you or finishes, while the app is open" toggle={p.sound} onToggle={(sound) => setPrefs({ sound })} />
+        <Separator inset={45} />
+        <View style={{ flexDirection: "row", gap: 8, paddingLeft: 45, paddingRight: 14, paddingVertical: 10 }}>
+          {(["blocked", "done"] as const).map((kind) => (
+            <Tap key={kind} style={s.play} onPress={() => Platform.OS !== "web" && playSound(kind)}>
+              <Play size={12} color={t.colors.muted} fill={t.colors.muted} />
+              <Text style={s.playText}>{kind === "blocked" ? "Needs you" : "Done"}</Text>
+            </Tap>
+          ))}
+        </View>
+        <Separator inset={45} />
+        <Row icon={Vibrate} title="Haptics" toggle={p.haptics} onToggle={(v) => setPrefs({ haptics: v })} />
+      </Card>
+
+      <SectionTitle>Notifications</SectionTitle>
+      <Card>
+        <Row icon={BellRing} title="Notify me" subtitle={pushSummary(push, hosts, p.push)} toggle={p.push} onToggle={(on) => void setPush(on)} />
+        <Separator inset={45} />
+        <Row icon={Send} title="Send a test notification" subtitle="Arrives in 3 seconds, with its Approve, Deny and Reply buttons" onPress={() => void sendTestNotification(hosts)} />
+      </Card>
+
+      <SectionTitle>Security</SectionTitle>
+      <Card>
+        <Row
+          icon={Fingerprint}
+          title={Platform.OS === "ios" ? "Lock the app with Face ID" : "Lock the app with fingerprint"}
+          subtitle={lockable ? "Also asked when the app opens. Every connect already asks before your key is read, with this on or off." : "Set up Face ID or a fingerprint on this phone to use the lock."}
+          toggle={lockable && p.lock}
+          onToggle={lockable ? toggleLock : undefined}
+        />
+      </Card>
+
+      <SectionTitle>About</SectionTitle>
+      <Card>
+        <Row icon={Globe} title="Website" chevron onPress={() => openLink(WEBSITE_URL)} />
+        <Separator inset={45} />
+        <Row icon={ShieldCheck} title="Privacy policy" chevron onPress={() => openLink(PRIVACY_URL)} />
+        <Separator inset={45} />
+        <Row icon={LifeBuoy} title="Support" chevron onPress={() => openLink(SUPPORT_URL)} />
+        <Separator inset={45} />
+        <Row icon={Scale} title="Licenses" chevron onPress={() => router.push("/licenses")} />
+        {Platform.OS !== "web" && (
+          <>
+            <Separator inset={45} />
+            <Row icon={Download} title="Check for updates" value={checking ? "Checking…" : `${appVersion()} · ${otaLabel()}`} onPress={checking ? undefined : checkUpdate} />
+          </>
+        )}
+        {crash && (
+          <>
+            <Separator inset={45} />
+            <Row icon={Bug} title="Last crash" subtitle={crash.split("\n").slice(0, 2).join(" · ")} chevron onPress={crashMenu} />
+          </>
+        )}
+      </Card>
+
+      <View style={s.about}>
+        <Logo size={52} />
+        <Text style={s.aboutName}>Sac Herd {appVersion()}</Text>
+        <Text style={s.aboutText}>Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.</Text>
+      </View>
+    </>
   );
 }

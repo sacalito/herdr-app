@@ -1,5 +1,4 @@
-// Settings as a page (phone, iPad). What it holds: src/ui/settings-body.tsx. On the desktop layout (Mac) the
-// same body is a pop-up instead (src/ui/desktop/SettingsDialog.tsx).
+// Settings as a page. What it holds: src/ui/settings-body.tsx.
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Center, Header, Screen } from "../ui/kit";

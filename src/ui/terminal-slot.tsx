@@ -36,8 +36,6 @@ import { clipboardImage } from "./chat/attach";
 import { useChatKey } from "./chat/context";
 import { takeTerminalInserts, useTerminalInserts } from "./drafts";
 import { attempt, sheet, toast } from "./overlay";
-import { nativeNewTab, newTab } from "./desktop/state";
-import { isDesktop } from "./platform";
 import { setPrefs, usePrefs } from "./prefs";
 import { useSession, useSessionControl, useWorld } from "./session-context";
 import { getJson, setJson } from "./storage";
@@ -47,7 +45,7 @@ import { font, useTheme } from "./theme";
 // For the rest of the app (Settings, the pane's "..." menu): the macro editor, the macro store, view only.
 export { openMacroEditor } from "./terminal-slot-macros";
 export { getMacros, setMacros, useMacros, type Macro } from "../terminal/macros";
-export { getPoolMax, preloadTerminals, setPoolMax } from "../terminal/TerminalPool";
+export { getPoolMax, setPoolMax } from "../terminal/TerminalPool";
 /** View only for one terminal: `const on = useTerminalViewOnly(address)`, `setTerminalViewOnly(address, !on)`. */
 export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly } from "../terminal/view-only";
 
@@ -55,14 +53,8 @@ const MACROS_KEY = "sacherd.terminal.macros";
 /** per host: t7 on one host is not t7 on another */
 const viewOnlyKey = (profile: string) => `sacherd.terminal.viewonly.${profile}`;
 
-// Desktop layout (Mac): there is no key bar (a Mac has its keys), so what its "more" key opened is opened
-// from the pane's own menu instead.
-const terminalMenus = new Map<string, () => void>();
-export const openTerminalMenu = (address: string) => terminalMenus.get(address)?.();
-
-/** A screen transition with no end event (no animation, an older navigator) counts as over after this.
- * Desktop (Mac): screens change with no animation, so at once. */
-const SETTLE_MS = isDesktop ? 0 : 650;
+/** A screen transition with no end event (no animation, an older navigator) counts as over after this. */
+const SETTLE_MS = 650;
 type Transitions = { addListener(type: "transitionStart" | "transitionEnd", cb: (e: { data?: { closing?: boolean } }) => void): () => void };
 
 /**
@@ -191,34 +183,16 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
           hint: viewOnly ? "This phone sizes the terminal again" : "Never resize the terminal for the other viewers",
           onPress: () => setViewOnly(address, !viewOnly),
         },
-        ...(isDesktop ? [] : [{ label: "Key bar macros", icon: KeyboardIcon, onPress: openMacroEditor }]),
+        { label: "Key bar macros", icon: KeyboardIcon, onPress: openMacroEditor },
         { label: "Clear the scrollback", icon: Eraser, onPress: () => term.current?.clear() },
       ],
     });
-
-  const moreRef = useRef(more);
-  useEffect(() => {
-    moreRef.current = more;
-  });
-  useEffect(() => {
-    if (!isDesktop || !active) return;
-    terminalMenus.set(address, () => moreRef.current());
-    // no key bar to raise the keyboard with: the terminal shown takes the keys right away
-    const id = viewOnly ? undefined : setTimeout(() => term.current?.focus(), 350);
-    return () => {
-      clearTimeout(id);
-      terminalMenus.delete(address);
-    };
-  }, [address, active, viewOnly]);
 
   // a hardware keyboard: Cmd+1..9 = the pooled terminals, most recent first; Cmd+T = a new tab in this space
   const command = (c: TermCommand) => {
     if (c.k === "switch") {
       const to = pooledAddresses()[c.n - 1];
       if (to && to !== address) router.setParams({ address: to, view: "terminal" });
-    } else if (c.k === "new-tab" && isDesktop) {
-      // the same as the tab strip's +: a new terminal tab, switched to (the native Cmd+T does it when the build has it)
-      if (!nativeNewTab) newTab();
     } else if (c.k === "new-tab") {
       const w = session.world;
       const tab = w.agents.find((a) => a.address === address)?.tab ?? w.panes.find((p) => p.id === address)?.tab;
@@ -269,8 +243,6 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
       onFontSizeChange={(size, final) => final && setPrefs({ termFontSize: size })}
       onPasteImage={pasteImage}
       bottomInset={insets.bottom}
-      keyBar={!isDesktop}
-      wheel={isDesktop}
       keyFont={font.monoMedium}
       haptics={haptics}
       style={{ flex: 1 }}

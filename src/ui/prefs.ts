@@ -10,12 +10,6 @@ export type Prefs = {
   /** play the Needs you / Done sounds while the app is open */
   sound: boolean;
   haptics: boolean;
-  /** desktop layout (Mac): the size of the app's text, 1 = as designed (Settings > Theme) */
-  textScale: number;
-  /** desktop layout (Mac): the machine blocks of the sidebar in the order they were dragged to, across hosts (`profile id \n machine name`, "" = the host itself); the ones not in it come after */
-  sidebarOrder: string[];
-  /** desktop layout (Mac): the sidebar's width as dragged, null = the default for the window (nav.ts sidebarWidth) */
-  sidebarWidth: number | null;
   /** Chat or Terminal, as each pane was left (chatKey -> view), so opening it again shows the same one; the last 300 */
   paneViews: Record<string, "chat" | "terminal">;
   /** terminal font size (pinch to change) */
@@ -40,7 +34,7 @@ export type Prefs = {
 };
 
 const KEY = "sacherd.prefs";
-const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, textScale: 1, sidebarWidth: null, sidebarOrder: [], paneViews: {}, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null, keepConnected: [], push: false, updateCheckedAt: 0, updateSkipped: null, updateFound: null };
+const DEFAULTS: Prefs = { theme: "atom-one-dark", lock: false, sound: true, haptics: true, paneViews: {}, termFontSize: 12, machineOrder: {}, saveDir: null, agentsCollapsed: false, lastProfile: null, keepConnected: [], push: false, updateCheckedAt: 0, updateSkipped: null, updateFound: null };
 
 let current: Prefs = DEFAULTS;
 let loaded = false;

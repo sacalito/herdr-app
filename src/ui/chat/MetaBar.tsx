@@ -71,10 +71,10 @@ export function modelName(model: string) {
 }
 
 const useStyles = themed((t) => ({
-  bar: { flexDirection: "row", alignItems: "center", gap: t.d(7, 5), paddingHorizontal: 14, height: t.d(38, 30), backgroundColor: t.colors.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
-  chip: { flexDirection: "row", alignItems: "center", gap: t.d(5, 4), height: t.d(26, 21), paddingHorizontal: t.d(9, 7), borderRadius: t.d(13, 6), backgroundColor: t.colors.hover },
-  chipText: { color: t.colors.muted, fontFamily: font.medium, fontSize: t.d(12.5, 11.5) },
-  pct: { fontFamily: font.medium, fontSize: t.d(12.5, 11.5), fontVariant: ["tabular-nums"] },
+  bar: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, height: 38, backgroundColor: t.colors.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.colors.border },
+  chip: { flexDirection: "row", alignItems: "center", gap: 5, height: 26, paddingHorizontal: 9, borderRadius: 13, backgroundColor: t.colors.hover },
+  chipText: { color: t.colors.muted, fontFamily: font.medium, fontSize: 12.5 },
+  pct: { fontFamily: font.medium, fontSize: 12.5, fontVariant: ["tabular-nums"] },
 }));
 
 function Ring({ pct, color, track }: { pct: number; color: string; track: string }) {

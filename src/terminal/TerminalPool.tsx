@@ -25,11 +25,10 @@ export function setPoolMax(n: number | null) {
   const entries = trim(pool.entries, pool.shown?.address);
   if (entries.length !== pool.entries.length) set({ ...pool, entries });
 }
-/** Drops the least recently shown entries past the limit, never `keep`. Preloaded (wanted) ones do not count and stay. */
+/** Drops the least recently shown entries past the limit, never `keep`. */
 function trim(entries: Entry[], keep: string | undefined): Entry[] {
-  const spare = (e: Entry) => e.address !== keep && !wanted.includes(e.address);
-  while (entries.filter((e) => !wanted.includes(e.address)).length > getPoolMax()) {
-    const oldest = entries.filter(spare).sort((a, b) => a.used - b.used)[0];
+  while (entries.length > getPoolMax()) {
+    const oldest = entries.filter((e) => e.address !== keep).sort((a, b) => a.used - b.used)[0];
     if (!oldest) break;
     entries = entries.filter((e) => e !== oldest);
   }
@@ -47,13 +46,6 @@ type Pool = { entries: Entry[]; shown: { slot: number; address: string } | null 
 
 let pool: Pool = { entries: [], shown: null };
 let clock = 0;
-/** The rectangle the last shown terminal had: preloaded ones are made at it (a Mac's panes are all one size). */
-let lastRect: PoolRect | null = null;
-/** Terminals to open hidden before anyone asks for them (desktop: every tab of the space shown), first first. */
-let wanted: string[] = [];
-let preloadTimer: ReturnType<typeof setTimeout> | null = null;
-/** one preloaded terminal at a time: each is a WebView + xterm + a stream to start */
-const PRELOAD_GAP_MS = 400;
 const listeners = new Set<() => void>();
 function set(next: Pool) {
   pool = next;
@@ -70,42 +62,10 @@ export const newSlot = () => ++slots;
 export function showTerminal(slot: number, address: string, rect: PoolRect) {
   const old = pool.entries.find((e) => e.address === address);
   const same = pool.shown?.slot === slot && pool.shown.address === address;
-  lastRect = rect;
   if (old && same && sameRect(old.rect, rect)) return;
   // entries keep their order (new ones at the end): the native views are never moved, only added and removed
   const entries = trim(old ? pool.entries.map((e) => (e === old ? { ...e, rect, used: same ? e.used : ++clock } : e)) : [...pool.entries, { address, rect, used: ++clock }], address);
   set({ entries, shown: { slot, address } });
-  // the first shown terminal gives the preloaded ones their size
-  preloadSoon(PRELOAD_GAP_MS);
-}
-
-/**
- * Keeps these terminals open, hidden, before they are shown (desktop: every tab of every space), so the first
- * click on one shows it at once. Added one by one, in this order, after a terminal was shown once (their size).
- * They do not count against the pool's size: all of them stay. [] = none (the ones past the size go).
- */
-export function preloadTerminals(addresses: string[]) {
-  wanted = addresses;
-  const entries = trim(pool.entries, pool.shown?.address);
-  if (entries.length !== pool.entries.length) set({ ...pool, entries });
-  preloadSoon(0);
-}
-
-function preloadSoon(ms: number) {
-  if (preloadTimer || !wanted.length) return;
-  preloadTimer = setTimeout(() => {
-    preloadTimer = null;
-    preloadOne();
-  }, ms);
-}
-
-function preloadOne() {
-  const rect = lastRect;
-  const missing = wanted.find((a) => !pool.entries.some((e) => e.address === a));
-  if (!rect || !missing) return;
-  // used 0: never shown, last for Cmd+1..9
-  set({ ...pool, entries: [...pool.entries, { address: missing, rect, used: 0 }] });
-  preloadSoon(PRELOAD_GAP_MS);
 }
 
 /** The slot went away (other tab, other screen, a transition started). Only the slot that is shown can hide. */
@@ -122,7 +82,6 @@ export function pruneTerminals(keep: (address: string) => boolean) {
 /** Drops them all (another session, disconnect). */
 export function clearTerminals() {
   if (pool.entries.length || pool.shown) set({ entries: [], shown: null });
-  preloadSoon(PRELOAD_GAP_MS);
 }
 
 export type PooledTerminal = {
