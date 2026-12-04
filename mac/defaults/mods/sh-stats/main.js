@@ -62,7 +62,7 @@ export default class Stats extends View {
   render(cx) {
     const t = theme();
     const machine = this.machine();
-    const bar = h_flex().id("sh-stats").size_full().min_w(0).px(8).items_center().text_size(11).text_color(t.dim);
+    const bar = h_flex().id("sh-stats").size_full().min_w(0).px(8).items_center().justify_end().text_size(11).text_color(t.dim);
     if (machine === undefined) return bar;
     const key = keyOf(machine);
     // A machine shown for the first time (or after a pause) is asked now, not at the next tick.

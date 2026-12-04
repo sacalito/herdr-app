@@ -515,6 +515,7 @@ export class SpaceList {
       .flex_none()
       .justify_center()
       .rounded(7)
+      .cursor_pointer()
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       // A dragged space takes its worktrees along.
@@ -588,6 +589,7 @@ export class SpaceList {
       .rounded(6)
       .justify_center()
       .items_center()
+      .cursor_pointer()
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))

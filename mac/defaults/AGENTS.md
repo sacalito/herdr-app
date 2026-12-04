@@ -233,7 +233,7 @@ it lands), or run `sh-side.space-up` / `sh-side.space-down` for the shown
 space. That order is this computer's own, in shared `"sacherd.spaces.order"`
 (space ids; a new space follows at the end, a gone one drops out, a worktree
 stays under its checkout); no core's own order changes. Its footer holds
-the Settings button only: no machine menu (machines are listed and added in
+the Settings button only, at the bottom left (centered on the folded rail): no machine menu (machines are listed and added in
 Settings > Machines).
 
 Each space row ends with a close button (x) only while the pointer is on
@@ -246,7 +246,7 @@ space's or a tab's `working` status), and is steady otherwise. The Agents
 heading holds the title and count only: no sort button (the list follows
 shared `"agents.sort"`: priority unless it is `"grouped"`).
 
-Under the terminals, the `stats` block (22 px) shows `sh-stats`: the memory
+Under the terminals, the `stats` block (22 px) shows `sh-stats`, right-aligned: the memory
 and disk use of the machine the shown tab runs on (the machine, not the
 tab), e.g. `debian-desktop · RAM 27.7 / 125 GiB (22%) · Disk 412 / 930 GiB (44%)`.
 It runs one read-only `sh -c` per machine (`exec(..., { on: machine })`;

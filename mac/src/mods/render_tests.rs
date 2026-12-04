@@ -1308,6 +1308,9 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
     // No row has the close button until the pointer is on it, the shown space's row included.
     // s1 has a working terminal: its machine dot pulses; s2's (done) is steady.
+    // A space row is clickable: it shows the pointing hand, like a tab.
+    let row = tree.lines().find(|line| line.contains("Str(\"space-s1\")")).unwrap_or_else(|| panic!("{tree}"));
+    assert!(row.contains(".cursor_pointer"), "{row}");
     for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1-working", "space-dot-s2", "This computer", "remote"] {
         assert!(tree.contains(id), "{id}: {tree}");
     }
@@ -1345,6 +1348,8 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         values.insert("layout".into(), json!({"id":"sidebar","type":"column","size":{"px":width},"children":[]}));
         let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
         assert!(tree.contains("sheet-settings"), "{width}: {tree}");
+        // Bottom left when open, centered on the folded rail.
+        assert!(tree.contains(if width == 280 { ".justify_start" } else { ".justify_center" }) && !tree.contains(".justify_end"), "{width}: {tree}");
         for gone in ["sheet-machines", "This computer", "remote"] {
             assert!(!tree.contains(gone), "{width} {gone}: {tree}");
         }
@@ -1627,6 +1632,8 @@ fn machine_stats_line_reads_linux_and_macos_and_fails_quietly(cx: &mut TestAppCo
     let setup = format!("{asked} this.ingest(null, {});", quoted(LINUX_STATS));
     let tree = describe(cx, &staged, "mods/sh-stats", true, json!({}), updates("current", "current"), Some(&setup)).unwrap();
     assert!(tree.contains("This computer \u{b7} RAM 27.7 / 125 GiB (22%) \u{b7} Disk 412 / 930 GiB (44%)"), "{tree}");
+    // The line sits at the right end of the bar.
+    assert!(tree.contains(".justify_end"), "{tree}");
     // macOS (hw.memsize + vm_stat + df), on the shown space's machine: the machine, not the tab.
     let setup = format!("{asked} this.ingest(null, {}); this.ingest('remote', {});", quoted(LINUX_STATS), quoted(MACOS_STATS));
     let mut values = fixture(true, json!({}), updates("current", "current"));

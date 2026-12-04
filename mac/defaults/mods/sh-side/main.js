@@ -75,7 +75,8 @@ export default class SheetSide extends View {
     if (narrow) return h_flex().size_full().items_center().justify_center().child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_end().border_t(1).border_color(t.border).child(settings);
+    // Bottom left (the folded rail keeps it centered).
+    return h_flex().size_full().px(8).items_center().justify_start().border_t(1).border_color(t.border).child(settings);
   }
 
   revealSpace() {
