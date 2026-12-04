@@ -1122,7 +1122,14 @@ export default class Settings extends View {
                   ),
               ),
           )
-          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
+          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0())
+          // Top right, clear of the scrollbar: closes Settings as Esc and a click outside do.
+          .child(div().id("st-close").absolute().top(10).right(16).w(26).h(26).rounded(7).flex().items_center().justify_center()
+            .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .accessibility_label("Close settings").tooltip("Close")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click(() => this.close())
+            .child(svg("mods/workspace-chrome/x.svg").size(14))),
       );
   }
 }

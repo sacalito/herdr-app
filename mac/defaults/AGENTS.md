@@ -236,8 +236,8 @@ stays under its checkout); no core's own order changes. Its footer holds
 the Settings button only: no machine menu (machines are listed and added in
 Settings > Machines).
 
-Each space row ends with a close button (x) while it is the shown space's
-row or the pointer is on it; it takes the git tail's place. It runs
+Each space row ends with a close button (x) only while the pointer is on
+that row (the shown space's row too); it takes the git tail's place. It runs
 `space.close {id}` like the row menu's Close, so the app asks first ("Close
 space?"). A press on it neither selects the row nor starts a drag. The
 row's machine dot pulses (`.loop("opacity", …)`, no timer) while any

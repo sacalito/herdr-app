@@ -6,8 +6,8 @@
 // After a space's name, the repo its first terminal is in now, only where unusual: branch,
 // ahead/behind. Agent state lives in the agents list; here the row's machine dot pulses while a
 // terminal of the space is working. Click to switch, right-click for
-// its menu, drag to reorder. The x on the right (the shown space's row, and the row under the
-// pointer) closes the space after `space.close` asks.
+// its menu, drag to reorder. The x on the right (only on the row under the pointer) closes the
+// space after `space.close` asks.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -500,8 +500,8 @@ export class SpaceList {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
-    // The close button: on the shown space, and on the row under the pointer (not mid-drag).
-    const closable = on || (this.hovered === w.id && this.pressed === null);
+    // The close button: only on the row under the pointer (the shown space's too), not mid-drag.
+    const closable = this.hovered === w.id && this.pressed === null;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -557,7 +557,7 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          // The x takes the git tail's place while it shows (the row under the pointer, the shown space).
+          // The x takes the git tail's place while it shows (the row under the pointer).
           .child(g && !closable ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(Boolean(where), el => el
             .child(div().id(`space-machine-${w.id}`).flex_initial().max_w(96).truncate().text_size(11).text_color(t.dim)

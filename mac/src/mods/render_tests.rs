@@ -1306,12 +1306,12 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     let mut values = fixture(true, json!({"part":"spaces"}), hub());
     values.insert("checking".into(), json!(true));
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
-    // The shown space's row has the close button; another row gets it under the pointer.
+    // No row has the close button until the pointer is on it, the shown space's row included.
     // s1 has a working terminal: its machine dot pulses; s2's (done) is steady.
-    for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1-working", "space-dot-s2", "space-close-s1", "This computer", "remote"] {
+    for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1-working", "space-dot-s2", "This computer", "remote"] {
         assert!(tree.contains(id), "{id}: {tree}");
     }
-    for gone in ["machine-local", "machine-remote", "machine-add-", "machine-new-", "New space there", "space-close-s2", "space-dot-s2-working"] {
+    for gone in ["machine-local", "machine-remote", "machine-add-", "machine-new-", "New space there", "space-close-", "space-dot-s2-working"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
     // Nothing working: every dot is steady. A working terminal in a tab that isn't the space's
@@ -1369,12 +1369,12 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     };
     // Heading 31, then a 30 row per space: Local 31..61, Remote (another machine's) 61..91.
     assert_eq!(order(&calls), None);
-    // The x at the right end of the shown space's row (18 wide, inside the list's and the row's
+    // The x at the right end of the row under the pointer, here the shown space's (18 wide, inside the list's and the row's
     // 8 px): it asks to close that space the way the menu's Close does (`space.close` without
     // `confirmed`, so the app asks first), and neither selects the row nor starts a drag.
     drag((width - 25., 46.), (width - 25., 46.));
     assert_eq!(ran(&calls, "space.close"), vec![json!({"id":"s1"})]);
-    // Another row shows its x under the pointer.
+    // Another row shows its x under the pointer too.
     drag((width - 25., 76.), (width - 25., 76.));
     assert_eq!(ran(&calls, "space.close"), vec![json!({"id":"s1"}), json!({"id":"s2"})]);
     assert!(ran(&calls, "space.select").is_empty() && order(&calls).is_none(), "{:?}", calls.borrow().effects);
@@ -1558,6 +1558,42 @@ fn settings_have_no_keyboard_section_and_no_layout_to_pick(cx: &mut TestAppConte
             }
         }
     }
+}
+
+/// Settings has its own close button, top right: it closes the dialog as Esc does.
+#[gpui::test]
+fn settings_close_button_closes_the_dialog(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let tree = describe(cx, &staged, "frame/settings", true, props(), updates("current", "current"), None).unwrap();
+    assert!(tree.contains("st-close") && tree.contains("Close settings"), "{tree}");
+
+    let mut values = fixture(true, props(), updates("current", "current"));
+    values.insert("unavailableLayoutOptions".into(), json!({}));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-settings-close.json"))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    herdr_shell::policy::set_default(policy);
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(staged.0.join("frame/settings"), window, cx).unwrap()));
+    let mut context = VisualTestContext::from_window(window.into(), cx);
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let width = f32::from(context.update(|window, _| window.viewport_size().width));
+    assert!(!calls.borrow().effects.iter().any(|(name, _)| name == "closeOverlay"));
+    // 26 wide, 16 from the right edge and 10 from the top.
+    context.simulate_click(point(px(width - 29.), px(23.)), Modifiers::default());
+    context.run_until_parked();
+    let closed: Vec<Value> = calls.borrow().effects.iter().filter(|(name, _)| name == "closeOverlay").map(|(_, args)| args[0].clone()).collect();
+    assert_eq!(closed, vec![json!("o1")], "{:?}", calls.borrow().effects);
+    context.update(|window, _| window.remove_window());
+    context.run_until_parked();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
 }
 
 #[gpui::test]

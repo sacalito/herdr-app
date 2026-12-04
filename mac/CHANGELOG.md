@@ -3,6 +3,12 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.6] - 2026-12-04
+
+### Changed
+- The × on a space shows only while the pointer is on it, also on the space you are in.
+- Settings has an × to close it (clicking outside and Esc still work).
+
 ## [1.0.5] - 2026-12-04
 
 ### New
