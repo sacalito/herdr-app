@@ -58,8 +58,17 @@ fi
   printf 'SACHERD_HUB_SSH_OPTS="-o StrictHostKeyChecking=accept-new"\n'
 } > "$HOME/.config/sacherd/hub.env"
 settings="$HOME/.config/sacherd/settings.json"
-[ -s "$settings" ] || printf '{}\n' > "$settings"
-plutil -replace core -string "$HOME/.local/bin/sacherd-hub-core" "$settings"
+# JSON edit with macOS's own JavaScript (no python/jq on a stock Mac; plutil can't write a bare {}).
+osascript -l JavaScript - "$settings" "$HOME/.local/bin/sacherd-hub-core" >/dev/null <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  const text = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  let d = {};
+  try { d = JSON.parse(ObjC.unwrap(text) || "{}"); } catch (e) { d = {}; }
+  d.core = argv[1];
+  $(JSON.stringify(d, null, 2) + "\n").writeToFileAtomicallyEncodingError(argv[0], true, $.NSUTF8StringEncoding, null);
+}
+JS
 
 say "== key: $key"
 if [ "$key" = "$HOME/.ssh/sacherd_hub" ]; then
