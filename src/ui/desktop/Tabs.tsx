@@ -160,12 +160,15 @@ function makePan(start: () => void, update: (dx: number) => void, end: (dropped:
 /** One tab's press-and-drag: a sideways pan, and what tells a drag from a click or a hold. */
 class TabDrag {
   private draggedAt = 0;
+  /** a pan really started (onStart); a plain click also ends in onFinalize and must not count as a drag */
+  private active = false;
   private held = false;
   private onDrag: (dx: number | null) => void = () => {};
   private onDrop: () => void = () => {};
   // The gesture's own callbacks only pass plain values on to these: Reanimated copies what a gesture callback
   // closes over, and a copy of `this` has no methods.
   private start = () => {
+    this.active = true;
     this.draggedAt = Date.now();
     this.held = false;
   };
@@ -174,7 +177,10 @@ class TabDrag {
     this.onDrag(dx);
   };
   private end = (dropped: boolean) => {
-    if (!this.draggedAt) return;
+    // only a pan that started: a click's pan fails and finalizes too, and stamping it here ate the click
+    // whenever this ran before onPress (every click after the first drag, intermittently)
+    if (!this.active) return;
+    this.active = false;
     this.draggedAt = Date.now();
     if (dropped) this.onDrop();
     else this.onDrag(null);
