@@ -83,6 +83,14 @@ fn app_releases() -> String {
 
 /// The version downloaded and waiting for a restart.
 static READY: Mutex<Option<String>> = Mutex::new(None);
+/// Sac Herd: an update found by the check made right at launch is applied at once (restart into it; terminals live
+/// in the core, so nothing is lost). Later checks only offer "Restart". Taken once by the window.
+static LAUNCH_UPDATE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the launch check found an update to apply now (true once).
+pub fn take_launch_update() -> bool {
+    LAUNCH_UPDATE.swap(false, Ordering::Relaxed)
+}
 
 pub fn ready() -> Option<String> {
     READY.lock().unwrap().clone()
@@ -179,7 +187,8 @@ pub fn start() {
     RUNNING.store(true, Ordering::Relaxed);
     CHECKING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
-        sleep(Duration::from_secs(10));
+        // Sac Herd: check right at launch (was after 10 s); a find from this first check is applied at once.
+        let mut first = true;
         loop {
             CHECKING.store(true, Ordering::Relaxed);
             let mut wait = EVERY;
@@ -189,6 +198,9 @@ pub fn start() {
                     Ok(found) => {
                         if found.is_some() {
                             *READY.lock().unwrap() = found;
+                            if first {
+                                LAUNCH_UPDATE.store(true, Ordering::Relaxed);
+                            }
                         }
                     }
                     Err(e) => {
@@ -207,6 +219,7 @@ pub fn start() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
             CHECKING.store(false, Ordering::Relaxed);
+            first = false;
             sleep(wait);
         }
     });

@@ -4567,6 +4567,12 @@ impl AppWindow {
             self.update_ready = ready;
             cx.notify();
         }
+        // Sac Herd: an update found right at launch is installed at once (same path as the Restart pill).
+        if crate::update::take_launch_update() && crate::update::ready().is_some() {
+            tracing::info!("update found at launch: restarting into it");
+            self.dispatch("app.update", &Value::Null, false, window, cx);
+            return;
+        }
         // The settings screen shows versions and progress: redraw mods when they move.
         let status = crate::update::status().to_string();
         if status != self.update_status {

@@ -3,6 +3,13 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.9] - 2026-12-04
+
+### Changed
+- **Updates at launch.** Sac Herd checks for an update as soon as it opens; if there is one, it installs it and
+  restarts right away (your terminals keep running). The hourly check still offers Restart.
+- Signed with Sac Herd's Developer ID.
+
 ## [1.0.8] - 2026-12-04
 
 ### New
