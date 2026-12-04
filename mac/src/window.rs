@@ -579,7 +579,6 @@ pub struct AppWindow {
     update_ready: Option<String>,
     update_dismissed: Option<String>,
     core_update_error_dismissed: Option<String>,
-    update_success: bool,
     update_status: String,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
@@ -694,7 +693,6 @@ impl AppWindow {
             update_ready: None,
             update_dismissed: None,
             core_update_error_dismissed: None,
-            update_success: false,
             update_status: String::new(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
@@ -945,8 +943,6 @@ impl AppWindow {
             cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
         } else if !crate::update_notes::spotlights().is_empty() {
             cx.defer_in(window, |this, window, cx| this.open_whats_new(false, window, cx));
-        } else {
-            w.update_success = crate::update_notes::changed();
         }
         crate::telemetry::window_open();
         w
@@ -5639,11 +5635,12 @@ impl AppWindow {
         }
     }
 
+    /// The pill for an update that is ready ("Sac Herd <v> is ready · Restart"). Nothing is
+    /// shown after an update was installed: no "Updated to <v>" pill.
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app_version = crate::update::ready();
         let app_ready = app_version.is_some();
-        let success = self.update_ready.is_none() && self.update_success;
-        let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
+        let label = self.update_ready.clone()?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
         let pill = div()
@@ -5679,11 +5676,8 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
             .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
-                .child(if app_ready || success { "What changed" } else { "Open Updates" })
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if success { this.update_success = false; }
-                    this.run("app.settings", json!({ "section": "updates" }), w, cx);
-                })))
+                .child(if app_ready { "What changed" } else { "Open Updates" })
+                .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx))))
             .child(
                 div()
                     .id("update-dismiss")

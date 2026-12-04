@@ -257,10 +257,6 @@ pub fn spotlights() -> Vec<Note> {
     notes.into_iter().filter(|n| n.spotlight && !l.record.presented.contains(&n.version)).collect()
 }
 
-pub fn changed() -> bool {
-    LAUNCH.lock().unwrap().as_ref().is_some_and(|l| l.changed)
-}
-
 pub fn presented(versions: &[String]) {
     let known = all();
     if let Some(l) = LAUNCH.lock().unwrap().as_mut() {
