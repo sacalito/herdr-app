@@ -1,5 +1,5 @@
 // main.js under stand-ins for the app's modules ("gpui-kit", "gpui-base", "herdr"): the view starts
-// the hub, follows the focused terminal and describes one row per message. What the real builders
+// the hub, follows the focused terminal and describes the chat (bubbles, tool rows, Markdown). What the real builders
 // accept is checked on a Mac with `herdr-app check`; this catches the view's own logic.
 
 import { afterAll, describe, expect, mock, test } from "bun:test";
@@ -35,16 +35,24 @@ const state = {
   scrolledTo: [] as number[],
 };
 
-mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div") }));
+mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div"), svg: () => element("svg") }));
 mock.module("gpui-base", () => ({
   v_flex: () => element("v_flex"),
   h_flex: () => element("h_flex"),
-  ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => state.scrolledTo.push(i) }) },
+  ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => state.scrolledTo.push(i), offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 0, height: 0 }), content_size: () => ({ width: 0, height: 0 }) }) },
+  // the Markdown element: its source is its text
+  TextView: { markdown: (_id: string, text: string) => element("markdown").child(text) },
+  InputState: { new: () => ({ on: () => true, value: () => "", focus: () => {}, release: () => true }) },
+  Input: { new: () => element("input") },
 }));
 mock.module("herdr", () => ({
   checking: () => state.checking,
   focused: () => state.focused,
   props: () => state.props,
+  agents: () => [],
+  settings: () => ({}),
+  shared: () => null,
+  nextCommand: () => new Promise(() => {}),
   terminals: () => state.terminals,
   theme: () => new Proxy({}, { get: (_t, name) => `#${String(name)}` }),
   window: () => ({ visible: state.visible }),
@@ -66,7 +74,7 @@ const { default: ShChat } = await import("../main.js");
 function mount() {
   const ticks: ((cx: any) => void)[] = [];
   let notified = 0;
-  const cx = { notify: () => notified++, timer: { every: (_ms: number, fn: (cx: any) => void) => ticks.push(fn) } };
+  const cx = { notify: () => notified++, spawn: () => {}, timer: { every: (_ms: number, fn: (cx: any) => void) => ticks.push(fn), after: () => {} } };
   const view: any = new ShChat();
   view.init({}, cx);
   return { view, tick: () => ticks.forEach((fn) => fn(cx)), ticks, notified: () => notified, render: () => view.render(cx) };
@@ -99,15 +107,21 @@ describe("the view", () => {
     const m = mount();
     mounted.push(m);
     expect(m.ticks.length).toBe(1);
-    expect(textOf(m.render())).toEqual(["Focus an agent's terminal to see its chat."]);
+    expect(textOf(m.render())).toEqual(["No chat here", "Focus an agent's terminal to see its chat."]);
     expect(state.hcCalls.length).toBe(0);
 
+    // the first read is on its way: the skeleton, no words
     state.focused = { terminal: "srv/t1", agent: null };
-    expect(textOf(m.render())).toEqual(["api", "Loading…"]);
+    expect(textOf(m.render())).toEqual([]);
     await settle(m, () => m.notified() > 0 && !m.view.hub.feed("srv/t1").loading && !m.view.hub.feed("srv/t1").backfilling);
-    const want = ["api", "6 messages", "You", "question 1", "Agent", "[Bash] echo 1 …", "Agent", "answer 1", "You", "question 2", "Agent", "[Bash] echo 2 …", "Agent", "answer 2"];
-    expect(textOf(m.render())).toEqual(want);
-    expect(state.scrolledTo.at(-1)).toBe(5);
+    // your bubble with its time, the tool call as a thin row (name + summary), the answer as Markdown
+    const want = textOf(m.render());
+    const words = want.filter((w) => !/^\d\d:\d\d$|^[A-Z][a-z]{2} \d+$/.test(w));
+    // the model chip of the meta bar, then per turn: bubble, folded thought, tool row, answer
+    expect(words).toEqual(["m", "question 1", "Thought", "Bash", "echo 1 …", "answer 1", "question 2", "Thought", "Bash", "echo 2 …", "answer 2"]);
+    expect(want.length).toBe(words.length + 2);
+    // the end of the list is in view: children are [top note, 6 rows, the live end]
+    expect(state.scrolledTo.at(-1)).toBe(7);
     expect(state.hcCalls.every((a) => a[0] === "exec" && a.includes("srv"))).toBe(true);
 
     // the chat mod's own pane takes the focus: no terminal, the chat stays
@@ -125,7 +139,7 @@ describe("the view", () => {
     // the terminal goes away: back to the hint
     const kept = state.terminals;
     state.terminals = [];
-    expect(textOf(m.render())).toEqual(["Focus an agent's terminal to see its chat."]);
+    expect(textOf(m.render())).toEqual(["No chat here", "Focus an agent's terminal to see its chat."]);
     state.terminals = kept;
   });
 
@@ -134,7 +148,7 @@ describe("the view", () => {
     state.props = { terminal: "srv/t1" };
     const m = mount();
     mounted.push(m);
-    expect(textOf(m.render()).slice(0, 2)).toEqual(["api", "Loading…"]);
+    expect(textOf(m.render())).toEqual([]);
     await settle(m, () => !m.view.hub.feed("srv/t1").loading);
     expect(textOf(m.render())).toContain("answer 2");
     state.props = {};
