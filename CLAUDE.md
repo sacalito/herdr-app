@@ -50,7 +50,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
   `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
-  hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
+  right at launch (an update found then is installed and restarted into at once, since 1.0.9) and hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
   `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh --dmg <Sac-Herd.dmg> dist/herdr-app-macos-aarch64.tar.gz`
   (`--dmg` = the disk image for first installs: uploaded next to the tarball, `"dmg"` in latest.json, served by
   `sacherd.sacal.dev/mac/download`, the website's "Download for Mac"; without it that link 404s, so pass it every release).
