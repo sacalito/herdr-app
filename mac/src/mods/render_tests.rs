@@ -1447,6 +1447,16 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         assert!(tree.contains(id), "{id}: {tree}");
     }
 
+    // A file opens in a pop-up over the window: a card with its name, machine and path, Download
+    // and a close button (Save / Cancel only once edited).
+    let mut values = fixture(true, json!({"overlay":"o1","viewer":{"path":"/fixture/project/README.md","where":{"on":"remote"},"on":"remote"}}), hub());
+    values.insert("checking".into(), json!(true));
+    let tree = describe_with_values(cx, &staged, "mods/sh-files", values, None).unwrap();
+    for id in ["sh-files-viewer", "sh-files-viewer-card", "files-download", "files-close", "README.md", "remote: /fixture/project/README.md"] {
+        assert!(tree.contains(id), "{id}: {tree}");
+    }
+    assert!(!tree.contains("files-save") && !tree.contains("files-tree"), "{tree}");
+
     let (window, calls) = load(cx, "drag", json!({"part":"spaces"}), hub());
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let width = f32::from(context.update(|window, _| window.viewport_size().width));

@@ -208,7 +208,7 @@ function loadView(host: Record<string, any>) {
   const logic = { PIECE: 4 * 1024 * 1024, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo, claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, crumbBudget, download };
   const names = [...viewSource.matchAll(/^import \{([^}]+)\} from "(?:herdr|gpui-kit|gpui-base|\.\/logic\.js)";$/gms)].flatMap(m => m[1].split(",").map(s => s.trim()).filter(Boolean));
   const body = viewSource.replace(/^import \{[^}]+\} from "[^"]+";$/gms, "").replace("export default class", "class");
-  const scope: Record<string, any> = { View: class {}, ...logic, ...host };
+  const scope: Record<string, any> = { View: class {}, props: () => ({}), run: () => null, ...logic, ...host };
   return new Function(...names, `${body}; return Files;`)(...names.map(n => scope[n] ?? (() => { throw new Error(`unexpected host call ${n}`); })));
 }
 function fakeCx() {
@@ -485,9 +485,10 @@ test("the view: delete asks first, refuses top-level folders, and only then remo
 });
 
 test("the view: Save writes the editor's text against what was opened; Cancel puts it back", async () => {
-  const saves: any[] = [];
+  const saves: any[] = [], ran: string[] = [];
   let reject: string | null = null;
   const Files = loadView({
+    run: (command: string) => { ran.push(command); return null; },
     fileSave: async (...a: any[]) => { saves.push(a); if (reject) throw new Error(reject); return null; },
   });
   const files = new Files();
@@ -514,25 +515,74 @@ test("the view: Save writes the editor's text against what was opened; Cancel pu
   expect(files.saveError).toBeNull();
   expect(files.dirty).toBe(false);
   expect(files.doc.text).toBe("two\n");
+  // Only a save that worked makes the pane behind the pop-up list again.
+  expect(ran).toEqual(["sh-files.reload"]);
   value = "three\n"; files.dirty = true;
   files.cancel(run.cx);
   expect(value).toBe("two\n");
   expect(files.dirty).toBe(false);
 });
 
-test("the view: leaving a file with unsaved edits asks first", () => {
+test("the view: a file opens in a pop-up over the window, from a row, the menu and the path bar", async () => {
   const overlays: any[] = [];
-  const Files = loadView({ openOverlay: (spec: any) => { overlays.push(spec); return "o1"; } });
+  const Files = loadView({
+    openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
+    fileRun: async () => ({ code: 0, stdout: "f\0/srv/docs\0note.md", stderr: "" }),
+    fileText: async () => { throw new Error("the pane itself never reads a file"); },
+  });
+  const files = new Files();
+  Object.assign(files, { context: { key: "k", where: { on: "vps" }, gen: 1 }, root: "/srv", job: null, ask: null, target: null,
+    entries: new Map(), folders: new Set(), pending: new Set(), marks: {}, refresh() {} });
+  files.open("/srv/a.txt");
+  // Over the whole window (it draws its own backdrop and card), for that file on that machine.
+  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1,
+    props: { viewer: { path: "/srv/a.txt", where: { on: "vps" }, on: "vps" } } });
+  // The pane keeps showing its list: it holds no file.
+  expect(files.file ?? null).toBeNull();
+  const run = fakeCx();
+  files.target = { path: "/srv/b.txt", dir: false };
+  files.command("menu-open", run.cx);
+  expect(overlays[1].props.viewer.path).toBe("/srv/b.txt");
+  // A file typed in the path bar: its folder in the pane, the file in the pop-up.
+  files.go("docs/note.md", run.cx);
+  await run.settle();
+  expect(files.root).toBe("/srv/docs");
+  expect(overlays[2].props.viewer.path).toBe("/srv/docs/note.md");
+  expect(overlays.length).toBe(3);
+});
+
+test("the pop-up: closing with unsaved edits asks first; without edits it just closes", () => {
+  const overlays: any[] = [], closed: string[] = [];
+  const Files = loadView({
+    props: () => ({ overlay: "v1", viewer: { path: "/srv/a.txt", where: {}, on: null } }),
+    openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
+    closeOverlay: (id: string) => { closed.push(id); return null; },
+  });
   const files = new Files();
   const { cx } = fakeCx();
-  Object.assign(files, { context: { where: {}, gen: 1 }, file: "/srv/a.txt", code: { release() {} }, doc: {}, dirty: true });
-  files.back(cx);
-  expect(files.file).toBe("/srv/a.txt");
+  Object.assign(files, { context: { where: {} }, file: "/srv/a.txt", code: { release() {} }, doc: {}, dirty: true, ask: null, job: null, handle: { focus() {} } });
+  // ×, Esc and a click beside the card all come here.
+  files.requestClose(cx);
+  expect(closed).toEqual([]);
+  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "dialog" });
   expect(overlays[0].props.dialog.title).toBe("Discard your edits?");
+  // Asked once, however often Esc is pressed meanwhile.
+  files.requestClose(cx);
+  expect(overlays.length).toBe(1);
   files.command("dismiss", cx);
-  expect(files.file).toBe("/srv/a.txt");
-  files.back(cx);
+  expect(closed).toEqual([]);
+  expect(files.dirty).toBe(true);
+  files.requestClose(cx);
   files.command("confirm", cx);
-  expect(files.file).toBeNull();
-  expect(files.dirty).toBe(false);
+  expect(closed).toEqual(["v1"]);
+  // The pane's own commands are not the pop-up's.
+  files.target = { path: "/srv/b.txt", dir: false };
+  files.command("menu-open", cx);
+  files.command("reload", cx);
+  expect(overlays.length).toBe(2);
+  // No edits: no question.
+  closed.length = 0; files.dirty = false;
+  files.requestClose(cx);
+  expect(closed).toEqual(["v1"]);
+  expect(overlays.length).toBe(2);
 });

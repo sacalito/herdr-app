@@ -328,10 +328,16 @@ a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFe
   temporary folder on its machine (`zip`, else python3; a `.tar.gz` when the machine has neither)
   and removed after.
 - Delete asks first, takes a folder with everything in it, and refuses `/` and top-level folders.
-- A text file (UTF-8, up to 400 KB) opens editable: Save (also cmd-s) writes it back only if the
-  file still holds what was opened, Cancel puts the opened text back, and leaving with unsaved
-  edits asks first; while edits are unsaved the pane stays on that file. Larger text (to 1 MiB)
-  is read-only; binary and bigger files show a note and the Download button.
+- A file opens in a pop-up in the middle of the window (about 80% of it), from the pane in the
+  sidebar or in the right panel alike; the list stays as it is behind it. It is this same mod as
+  a `kind: "window"` overlay over the whole window, props `{ viewer: { path, where, on } }`,
+  drawing its own dimmed backdrop and card, so Esc and a click beside the card reach it. Title
+  row: the name, machine and path, Download and ×; Save and Cancel show once the text is edited.
+  A text file (UTF-8, up to 400 KB) opens editable: Save (also cmd-s) writes it back only if the
+  file still holds what was opened, Cancel puts the opened text back, and closing (×, Esc, a
+  click beside it) with unsaved edits asks first. Larger text (to 1 MiB) is read-only; binary and
+  bigger files show a note and the Download button. A save makes the pane list again
+  (`sh-files.reload`). The pane keeps no open file per tab.
 
 Settings has no Keyboard section and no layout picker (Look keeps the
 layout's own options). `terminals` and `main` are not shipped.

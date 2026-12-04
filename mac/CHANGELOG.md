@@ -3,6 +3,12 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.15] - 2026-12-04
+
+### Changed
+- **Files open in a pop-up.** Opening a file shows it in a large window in the middle of the screen, with Download,
+  Save, Cancel and a close button (Esc closes it too). The files list stays where it is.
+
 ## [1.0.14] - 2026-12-04
 
 ### New

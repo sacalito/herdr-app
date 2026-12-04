@@ -1,10 +1,13 @@
 // Sac Herd's files pane: the shipped `files` tree for the shown tab's folder on its machine, plus
 // a path bar (click it to type a path), upload, download (files, and folders as an archive),
-// delete, and editing text files with Save / Cancel. Works on this Mac, on a machine, and on a
+// delete, and a pop-up that shows a file and edits text files with Save / Cancel. Works on this Mac, on a machine, and on a
 // hub's own computer (`where`, see logic.js). Its menu and its questions open in the middle of
 // the window: this same mod, opened as a dialog with props { menu } or { dialog }.
 // It is shown in the right panel, or (Settings > Look > Files pane) under the agents in the left
 // sidebar: props { side: true }, the same pane drawn for a narrow column.
+// A file opens in a pop-up over the window, never inside the pane: this same mod once more, as a
+// window overlay over everything with props { viewer: { path, where, on } } (it draws its own
+// dimmed backdrop and card, so Esc and a click beside it reach it and it can ask about edits).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import {
@@ -68,11 +71,9 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
-const message = e => String(e?.message ?? e).replace(/^Error: /, "");
+const message = e => String(e?.message ?? e).replace(/^Error: /, "").replace(/^`herdr\.\w+`: /, "");
 // Where the save panel opens: the folder of the last download, else ~/Downloads.
 const SAVE_DIR = "save-dir";
-// Under this width (the sidebar's column) the pane's rows are laid out for a narrow column.
-const NARROW = 330;
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export default class Files extends View {
@@ -83,12 +84,22 @@ export default class Files extends View {
       this.handle.focus();
       return;
     }
-    this.saved = new Map();
-    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    this.root = null; this.file = null; this.doc = null; this.code = null; this.dirty = false;
     this.job = null; this.ask = null; this.target = null;
-    this.refresh(cx);
-    cx.timer.every(500, cx => this.tick(cx));
+    this.file = null; this.doc = null; this.code = null; this.dirty = false;
+    if (p?.viewer) {
+      // The pop-up: one file of one place, loaded once.
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.context = { where: p.viewer.where ?? {} };
+      this.show(p.viewer.path, cx);
+      cx.timer.every(500, cx => { if (this.job?.until && Date.now() > this.job.until) { this.job = null; cx.notify(); } });
+    } else {
+      this.saved = new Map();
+      this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+      this.root = null;
+      this.refresh(cx);
+      cx.timer.every(500, cx => this.tick(cx));
+    }
     if (!checking()) cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
@@ -174,17 +185,14 @@ export default class Files extends View {
     const place = location(), next = JSON.stringify(place);
     const visiting = next !== this.context?.key;
     if (visiting) {
-      // Unsaved edits keep their file on screen: the pane follows again after Save or Cancel.
-      if (this.context && this.dirty) return;
       if (this.context) {
-        this.saved.set(this.context.key, { root: this.root, folders: this.folders, file: this.file });
+        this.saved.set(this.context.key, { root: this.root, folders: this.folders });
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd: place.cwd || null, on: place.on, where: whereOf(place.on, Boolean(updates()?.hub)) };
       this.setRoot(saved?.root ?? place.cwd, saved?.folders);
-      this.closeFile(); this.pathEditing = false; this.pathError = null;
-      if (saved?.file) this.show(saved.file, cx);
+      this.pathEditing = false; this.pathError = null;
       // No folder known (a machine's space with none): start at that machine's home.
       if (!this.root && !checking()) this.go("~", cx);
     }
@@ -322,7 +330,7 @@ export default class Files extends View {
         if (!hit) { this.pathError = said(r, "Cannot open that path"); return; }
         this.pathEditing = false;
         this.navigate(hit.folder, cx);
-        if (hit.file) this.show(join(hit.folder, hit.file), cx);
+        if (hit.file) this.open(join(hit.folder, hit.file));
       } catch (e) {
         if (this.context === context) this.pathError = message(e);
       } finally {
@@ -332,7 +340,13 @@ export default class Files extends View {
     });
   }
 
-  // ---- a file: view, edit, save ----
+  // ---- a file: the pop-up (view, edit, save) ----
+
+  // From the pane: shows a file in the pop-up, over the whole window. The list stays as it is.
+  open(path) {
+    openOverlay({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 },
+      props: { viewer: { path, where: this.context?.where ?? {}, on: this.where() } } });
+  }
 
   closeFile() {
     this.code?.release();
@@ -385,7 +399,8 @@ export default class Files extends View {
         doc.text = text;
         if (this.code === code) this.dirty = code.value() !== text;
         this.job = { done: `Saved ${base(doc.path)}`, until: Date.now() + 4000 };
-        if (this.context === context) this.reload(cx);
+        // The pane lists again (a new size, a git mark).
+        run("sh-files.reload");
       } catch (e) {
         if (this.code === code) this.saveError = message(e);
         else this.job = { error: `Not saved: ${message(e)}`, until: Date.now() + 12000 };
@@ -404,16 +419,15 @@ export default class Files extends View {
     cx.notify();
   }
 
-  back(cx) {
-    if (this.dirty) {
-      this.ask = { kind: "discard" };
-      openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
-        title: "Discard your edits?",
-        detail: `${base(this.file)} has edits that are not saved. Leaving drops them.`,
-        confirm: "Discard", cancel: "Keep editing", danger: true } } });
-      return;
-    }
-    this.closeFile();
+  // The pop-up's ×, Esc and a click beside it: with unsaved edits it asks first.
+  requestClose(cx) {
+    if (this.ask) return;
+    if (!this.dirty) { closeOverlay(props().overlay); return; }
+    this.ask = { kind: "discard" };
+    openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
+      title: "Discard your edits?",
+      detail: `${base(this.file)} has edits that are not saved. Closing drops them.`,
+      confirm: "Discard", cancel: "Keep editing", danger: true } } });
     cx.notify();
   }
 
@@ -536,7 +550,6 @@ export default class Files extends View {
       try {
         const r = await fileRun(removeArgv(target.path), { ...context.where, timeout: 300000 });
         if (r.code !== 0) throw new Error(said(r, "rm"));
-        if (this.file === target.path) this.closeFile();
         this.job = { done: `Deleted ${name}`, until: Date.now() + 4000 };
       } catch (e) {
         this.job = { error: `Not deleted: ${message(e)}`, until: Date.now() + 12000 };
@@ -559,14 +572,18 @@ export default class Files extends View {
 
   // What the dialogs answer (run("sh-files.<command>")).
   command(command, cx) {
-    const target = this.target, ask = this.ask;
+    const target = this.target, ask = this.ask, viewer = Boolean(props()?.viewer);
     if (command === "confirm") {
       this.ask = null;
       if (ask?.kind === "delete") this.remove(ask, cx);
-      else if (ask?.kind === "discard") this.closeFile();
-    } else if (command === "dismiss") this.ask = null;
+      else if (ask?.kind === "discard") closeOverlay(props().overlay);
+    } else if (command === "dismiss") {
+      this.ask = null;
+      if (viewer && ask) this.handle.focus();
+    } else if (viewer) return;
+    else if (command === "reload") this.reload(cx);
     else if (!target) return;
-    else if (command === "menu-open") target.dir ? this.navigate(target.path, cx) : this.show(target.path, cx);
+    else if (command === "menu-open") target.dir ? this.navigate(target.path, cx) : this.open(target.path);
     else if (command === "menu-download") this.download(target.path, target.dir, cx);
     else if (command === "menu-delete") this.askDelete(target);
   }
@@ -580,7 +597,7 @@ export default class Files extends View {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path);
       const full = join(this.root, path), mark = this.marks[full], target = { path: full, dir: entry.dir };
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(4).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(full, cx))
+        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(full))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu(target); })
         .child(entry.dir ? svg(`mods/sh-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/sh-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
@@ -635,6 +652,45 @@ export default class Files extends View {
         .on_click((_e, cx) => { this.job = null; cx.notify(); }).child("✕")));
   }
 
+  // The pop-up: a dimmed backdrop over the whole window and the file on a card in its middle.
+  viewer(t, p) {
+    const v = p.viewer, name = base(v.path);
+    const editable = Boolean(this.code && this.doc?.editable);
+    const note = this.saveError ?? this.doc?.note;
+    const font = this.code ? settings() : null;
+    const stop = (_e, cx) => cx.stop_propagation();
+    return h_flex().id("sh-files-viewer").track_focus(this.handle).size_full().items_center().justify_center().bg("#00000066")
+      // A press on the backdrop is not a drag of this overlay; a click on it closes (asking first).
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => this.requestClose(cx))
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") this.requestClose(cx);
+        else if (e.key === "s" && e.modifiers?.platform) { if (editable) this.save(cx); }
+        else return;
+        cx.stop_propagation();
+      })
+      .child(v_flex().id("sh-files-viewer-card").w_4_5().h_4_5().min_w(420).max_w(1500).min_h(260).overflow_hidden()
+        .rounded(10).bg(t.background).border_1().border_color(t.border).shadow_lg().text_color(t.foreground).text_size(13)
+        .on_mouse_down("left", stop).on_click(stop)
+        .child(h_flex().id("sh-files-viewer-title").h(46).flex_none().pl(16).pr(10).gap(8).items_center()
+          .child(div().flex_none().max_w("50%").truncate().text_size(14).font_semibold().child(`${name}${this.dirty ? " •" : ""}`))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`${v.on ? `${v.on}: ` : ""}${v.path}`))
+          .when(editable && this.dirty, el => el
+            .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), this.saving))
+            .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), this.saving)))
+          .child(icon(t, "files-download", "download", "Download…", (_e, cx) => this.download(v.path, false, cx), { off: this.busy() }))
+          .child(h_flex().id("files-close").size(24).flex_none().items_center().justify_center().rounded(6).tooltip("Close (Esc)")
+            .cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.requestClose(cx); })
+            .child(svg("mods/pane/close.svg").size(13).text_color(t.muted))))
+        .when(Boolean(note), el => el.child(div().id("files-note").flex_none().px(16).pb(8).text_size(11.5).text_color(this.saveError ? t.ansi1 : t.dim).child(note)))
+        .child(div().h(1).flex_none().bg(t.border))
+        .child(this.code
+          ? v_flex().id("files-editor").flex_1().min_h(0)
+            .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0))
+          : div().flex_1().min_h(0).p(16).text_color(this.fileError ? t.ansi1 : t.dim).child(this.fileError || (this.doc ? "" : "Loading file…")))
+        .when(Boolean(this.job), el => el.child(this.status(t))));
+  }
+
   dialog(t, p) {
     const close = () => closeOverlay(props().overlay);
     const answer = command => { close(); run(`sh-files.${command}`); };
@@ -669,26 +725,20 @@ export default class Files extends View {
   render(cx) {
     const t = theme(), p = props();
     if (p?.dialog || p?.menu) return this.dialog(t, p);
+    if (p?.viewer) return this.viewer(t, p);
     const pinned = key() !== this.context?.key;
     if (pinned) this.refresh(cx);
     else this.refreshIfDue(cx);
-    const stuck = this.dirty && key() !== this.context?.key;
-    const font = this.code ? settings() : null;
     const bare = p?.bare === true, side = p?.side === true;
-    // The sidebar's column: Save / Cancel get their own row, the path bar shows fewer characters.
-    const narrow = this.width > 0 && this.width < NARROW;
     const on = this.where();
-    const name = this.file ? base(this.file) : null;
-    const editable = Boolean(this.code && this.doc?.editable);
-    const note = this.saveError ?? (stuck ? "Edits not saved: this pane stays on this file until you save or cancel." : this.doc?.note);
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .on_size_change(({ width }, cx) => {
         const w = Math.round(width / (settings().zoom || 1));
         if (w !== this.width) { this.width = w; cx.notify(); }
       })
-      .on_drop((e, cx) => { if (!this.file && e.paths?.length) this.send(e.paths, cx); })
-      .when(!this.file, el => el
+      .on_drop((e, cx) => { if (e.paths?.length) this.send(e.paths, cx); })
+      .child(v_flex().flex_1().min_h(0)
         .child(h_flex().h(side ? 30 : bare ? 32 : 42).flex_none().pl(side ? 16 : 14).pr(8).gap(4).items_center()
           .when(bare, el => el.text_size(side ? 11.5 : 12.5))
           .when(side, el => el.mt(6))
@@ -703,27 +753,6 @@ export default class Files extends View {
         .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).when(side, el => el.px(8)).children(this.root ? this.rows("", 0, [], t) : [])
           .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(this.error || (this.loading || this.going ? "Loading files…" : this.root ? "Empty folder" : "No folder"))))
           .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el
-        .child(h_flex().h(bare ? 32 : 42).flex_none().pl(8).pr(8).gap(6).items_center()
-          .when(bare, el => el.text_size(12.5))
-          .when(side, el => el.mt(4))
-          .child(icon(t, "files-back", "arrow-left", "Back to the folder", (_e, cx) => this.back(cx)))
-          .child(div().flex_1().min_w(0).truncate().font_medium().child(`${name}${this.dirty ? " •" : ""}`))
-          .when(editable && !narrow, el => el
-            .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), !this.dirty || this.saving))
-            .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), !this.dirty || this.saving)))
-          .child(icon(t, "files-download", "download", "Download…", (_e, cx) => this.download(this.file, false, cx), { off: this.busy() })))
-        .when(editable && narrow, el => el.child(h_flex().id("files-edit-row").h(30).flex_none().px(8).pb(6).gap(6).items_center().justify_end()
-          .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), !this.dirty || this.saving))
-          .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), !this.dirty || this.saving))))
-        .child(div().flex_none().px(12).pb(6).truncate().text_size(11.5).text_color(t.dim).child(`${on ? `${on}: ` : ""}${this.file}`))
-        .when(Boolean(note), el => el.child(div().id("files-note").flex_none().px(12).pb(7).text_size(11.5).text_color(this.saveError ? t.ansi1 : stuck ? t.blocked : t.dim).child(note)))
-        .child(div().h(1).flex_none().bg(t.border))
-        .child(this.code
-          ? v_flex().id("files-editor").flex_1().min_h(0).when(side, el => el.bg(t.background))
-            .on_key_down((e, cx) => { if (e.key === "s" && e.modifiers?.platform && editable) { this.save(cx); cx.stop_propagation(); } })
-            .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0))
-          : div().flex_1().min_h(0).p(12).text_color(this.fileError ? t.ansi1 : t.dim).child(this.fileError || (this.doc ? "" : "Loading file…"))))
       .when(Boolean(this.job), el => el.child(this.status(t)));
   }
 }
