@@ -74,25 +74,35 @@ public class SacherdSshModule: Module {
   private let conns = Registry()
   private let grace = BackgroundGrace()
   private var escapeObserver: NSObjectProtocol?
+  private var newTabObserver: NSObjectProtocol?
 
   public func definition() -> ModuleDefinition {
     Name("SacherdSsh")
 
-    Events("onData", "onClose", "onEscape")
+    Events("onData", "onClose", "onEscape", "onNewTab")
 
     // Esc closes a pop-up on the Mac (KeyCommands.swift): JS arms it while one is open
     Function("setEscapeArmed") { (on: Bool) in
       DispatchQueue.main.async { sacherdEscapeArmed = on }
     }
 
+    // Cmd+T = a new terminal tab on the Mac (KeyCommands.swift): JS arms it while the desktop tab strip is up
+    Function("setNewTabArmed") { (on: Bool) in
+      DispatchQueue.main.async { sacherdNewTabArmed = on }
+    }
+
     OnCreate {
       self.escapeObserver = NotificationCenter.default.addObserver(forName: sacherdEscapeNotification, object: nil, queue: .main) { [weak self] _ in
         self?.sendEvent("onEscape", [:])
+      }
+      self.newTabObserver = NotificationCenter.default.addObserver(forName: sacherdNewTabNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.sendEvent("onNewTab", [:])
       }
     }
 
     OnDestroy {
       if let o = self.escapeObserver { NotificationCenter.default.removeObserver(o) }
+      if let o = self.newTabObserver { NotificationCenter.default.removeObserver(o) }
       self.conns.removeAll().forEach { $0.close() }
       let grace = self.grace
       DispatchQueue.main.async { grace.end() }

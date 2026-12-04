@@ -1,6 +1,7 @@
 // What the desktop layout remembers while the app runs: is the Settings pop-up open (and on which section),
 // and the tab and pane looked at last in each space, so a click on a space or a tab goes back to it.
 import { useSyncExternalStore } from "react";
+import Native from "../../../modules/sacherd-ssh/src/SacherdSshModule";
 import type { LayoutNode, Tab, World } from "../../core/contract";
 
 import type { SettingsSection } from "../settings-body";
@@ -39,6 +40,14 @@ export const usePreloadPanes = (): string[] =>
 const newTabListeners = new Set<() => void>();
 export const newTab = () => newTabListeners.forEach((fn) => fn());
 export const onNewTab = (fn: () => void) => (newTabListeners.add(fn), () => void newTabListeners.delete(fn));
+/** The build has the native Cmd+T (KeyCommands.swift): it works wherever the focus is, and the terminal's own
+ * Cmd+T is left to it (one new tab, not two). Builds before 2026-12-04: only the terminal's. */
+export const nativeNewTab = typeof Native?.setNewTabArmed === "function";
+/** Arms the native Cmd+T while the tab strip is up. */
+export function armNewTab(on: boolean) {
+  if (nativeNewTab) Native!.setNewTabArmed!(on);
+}
+Native?.addListener?.("onNewTab", newTab);
 
 const lastTab = new Map<string, string>(); // profile \n space -> tab id
 const lastPane = new Map<string, string>(); // profile \n tab -> terminal address

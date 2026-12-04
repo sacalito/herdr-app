@@ -2,9 +2,11 @@ import ExpoModulesCore
 import ObjectiveC
 import UIKit
 
-// Mac ("Designed for iPad"), two key commands:
+// Mac ("Designed for iPad"), three key commands:
 // - Esc while a pop-up is open (armed from JS, setEscapeArmed): tells JS (event onEscape) to close it. Only armed
 //   then, so Esc otherwise reaches the terminal as always.
+// - Cmd+T while armed (setNewTabArmed, the desktop tab strip): tells JS (event onNewTab) to open a new terminal
+//   tab, wherever the focus is (chat box, terminal, nothing).
 // - Shift+Return in a text view, below.
 //
 // The chat box sends on Return (submitBehavior "submit", src/ui/chat/Composer.tsx),
@@ -23,6 +25,9 @@ nonisolated(unsafe) private var installed = false
 /** set by the module (setEscapeArmed) while a pop-up is open */
 nonisolated(unsafe) var sacherdEscapeArmed = false
 let sacherdEscapeNotification = Notification.Name("SacherdEscape")
+/** set by the module (setNewTabArmed) while the desktop tab strip is up */
+nonisolated(unsafe) var sacherdNewTabArmed = false
+let sacherdNewTabNotification = Notification.Name("SacherdNewTab")
 
 /** Gives `cls` our keyCommands getter (`replacement`), keeping its own (or UIResponder's) as the other name. */
 private func swapKeyCommands(_ cls: AnyClass, _ replacement: Selector) {
@@ -70,15 +75,26 @@ extension UIResponder {
 extension UIWindow {
   /// After the swap this name runs the original keyCommands.
   @objc func sacherd_windowKeyCommands() -> [UIKeyCommand]? {
-    let base = sacherd_windowKeyCommands() ?? []
-    guard sacherdEscapeArmed else { return base }
-    let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(sacherd_escape))
-    esc.wantsPriorityOverSystemBehavior = true
-    return base + [esc]
+    var commands = sacherd_windowKeyCommands() ?? []
+    if sacherdEscapeArmed {
+      let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(sacherd_escape))
+      esc.wantsPriorityOverSystemBehavior = true
+      commands.append(esc)
+    }
+    if sacherdNewTabArmed {
+      let tab = UIKeyCommand(title: "New Tab", action: #selector(sacherd_newTab), input: "t", modifierFlags: .command)
+      tab.wantsPriorityOverSystemBehavior = true
+      commands.append(tab)
+    }
+    return commands
   }
 
   @objc func sacherd_escape() {
     NotificationCenter.default.post(name: sacherdEscapeNotification, object: nil)
+  }
+
+  @objc func sacherd_newTab() {
+    NotificationCenter.default.post(name: sacherdNewTabNotification, object: nil)
   }
 }
 

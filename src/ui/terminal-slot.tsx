@@ -36,7 +36,7 @@ import { clipboardImage } from "./chat/attach";
 import { useChatKey } from "./chat/context";
 import { takeTerminalInserts, useTerminalInserts } from "./drafts";
 import { attempt, sheet, toast } from "./overlay";
-import { newTab } from "./desktop/state";
+import { nativeNewTab, newTab } from "./desktop/state";
 import { isDesktop } from "./platform";
 import { setPrefs, usePrefs } from "./prefs";
 import { useSession, useSessionControl, useWorld } from "./session-context";
@@ -217,7 +217,8 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
       const to = pooledAddresses()[c.n - 1];
       if (to && to !== address) router.setParams({ address: to, view: "terminal" });
     } else if (c.k === "new-tab" && isDesktop) {
-      newTab(); // the same as the tab strip's +: a new terminal tab, switched to
+      // the same as the tab strip's +: a new terminal tab, switched to (the native Cmd+T does it when the build has it)
+      if (!nativeNewTab) newTab();
     } else if (c.k === "new-tab") {
       const w = session.world;
       const tab = w.agents.find((a) => a.address === address)?.tab ?? w.panes.find((p) => p.id === address)?.tab;
