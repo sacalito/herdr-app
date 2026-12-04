@@ -30,12 +30,15 @@ export type NewAgentAt = { machine?: string | null; space?: string };
 export function useNav() {
   const { focus } = useSessionControl();
   const wide = useWide();
+  const path = usePathname();
   return useMemo(() => {
     // wide: the right side shows one thing picked in the sidebar at a time
     const show = (href: Href) => (wide && router.canDismiss() ? router.replace(href) : router.push(href));
     return {
       pane(profileId: string, address: string, view?: "chat" | "terminal") {
         focus(profileId);
+        // desktop, a pane shown already: the same screen takes the new pane (no new screen, nothing slides in)
+        if (isDesktop && path === "/pane") return void router.setParams({ address, profile: profileId, view });
         show({ pathname: "/pane", params: view ? { address, profile: profileId, view } : { address, profile: profileId } });
       },
       space(profileId: string, id: string) {
@@ -52,7 +55,7 @@ export function useNav() {
         router.push({ pathname: "/agent-new", params: { profile: profileId, ...(at.space ? { space: at.space } : {}), ...(at.machine !== undefined ? { machine: at.machine ?? LOCAL } : {}) } });
       },
     };
-  }, [focus, wide]);
+  }, [focus, wide, path]);
 }
 
 /** How "the host itself" (machine null) is written in a route. */

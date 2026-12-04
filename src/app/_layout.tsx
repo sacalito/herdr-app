@@ -80,9 +80,9 @@ export default function RootLayout() {
                 <Alerts />
                 <Bridges />
                 <Columns>
-                  <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.colors.chrome }, animation: Platform.OS === "android" ? "ios_from_right" : "default" }}>
+                  <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.colors.chrome }, animation: isDesktop ? "none" : Platform.OS === "android" ? "ios_from_right" : "default" }}>
                     <Stack.Screen name="index" />
-                    <Stack.Screen name="welcome" options={{ animation: "fade" }} />
+                    <Stack.Screen name="welcome" options={{ animation: isDesktop ? "none" : "fade" }} />
                     <Stack.Screen name="profile" options={{ presentation: "modal" }} />
                     <Stack.Screen name="machine-add" options={{ presentation: "modal" }} />
                     <Stack.Screen name="agent-new" options={{ presentation: "modal" }} />

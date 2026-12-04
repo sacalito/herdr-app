@@ -110,11 +110,13 @@ export function DesktopTabs() {
     if (profileId && shownSpace && shownTab && shown.address) rememberPane(profileId, shownSpace, shownTab, shown.address);
   }, [profileId, shownSpace, shownTab, shown.address]);
 
-  // every tab of every space has its terminal open already (hidden in the pool): a click shows it at once.
+  // every pane of every tab of every space has its terminal open already (hidden in the pool): a click shows it at once.
   // The space shown first, then the others. Only the active host's: the pool holds the active session's terminals.
   const active = hosts.find((h) => h.active);
   const order = active ? [...active.world.spaces].sort((a, b) => Number(b.id === space?.id) - Number(a.id === space?.id)) : [];
-  const preload = active ? order.flatMap((sp) => sp.tabs.flatMap((tab) => paneOfTab(active.world, active.profile.id, tab) ?? [])).join("\n") : "";
+  // a split tab: all its panes, the one a click opens first
+  const panesOf = (tab: Tab, first = active && paneOfTab(active.world, active.profile.id, tab)) => [...(first ? [first] : []), ...leaves(tab.root).filter((id) => id !== first)];
+  const preload = active ? order.flatMap((sp) => sp.tabs.flatMap((tab) => panesOf(tab))).join("\n") : "";
   useEffect(() => preloadTerminals(preload ? preload.split("\n") : []), [preload]);
 
   // the tab picked stays in view

@@ -59,8 +59,9 @@ const viewOnlyKey = (profile: string) => `sacherd.terminal.viewonly.${profile}`;
 const terminalMenus = new Map<string, () => void>();
 export const openTerminalMenu = (address: string) => terminalMenus.get(address)?.();
 
-/** A screen transition with no end event (no animation, an older navigator) counts as over after this. */
-const SETTLE_MS = 650;
+/** A screen transition with no end event (no animation, an older navigator) counts as over after this.
+ * Desktop (Mac): screens change with no animation, so at once. */
+const SETTLE_MS = isDesktop ? 0 : 650;
 type Transitions = { addListener(type: "transitionStart" | "transitionEnd", cb: (e: { data?: { closing?: boolean } }) => void): () => void };
 
 /**
