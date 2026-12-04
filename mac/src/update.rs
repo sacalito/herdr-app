@@ -128,7 +128,7 @@ fn checks_app() -> Option<PathBuf> {
 
 /// A release build checks the core; a source build only when pointed at a test release server.
 fn checks_core() -> bool {
-    option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some()
+    crate::core_bin::hub().is_none() && (option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
 }
 
 /// For the settings screen: both programs, what's waiting, when we last looked.
@@ -137,6 +137,8 @@ pub fn status() -> serde_json::Value {
         "app": { "version": env!("CARGO_PKG_VERSION"), "ready": ready(), "updates": checks_app().is_some() },
         "notes": crate::update_notes::notes(ready().as_deref()),
         "core": core(),
+        // Sac Herd: set when the core is a hub's (never updated from here): the line to show instead.
+        "hub": crate::core_bin::hub(),
         "checked": *CHECKED.lock().unwrap(),
         "checks": RUNNING.load(Ordering::Relaxed),
         "checking": CHECKING.load(Ordering::Relaxed),
@@ -207,6 +209,9 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
 
 /// Looks for a newer core of this app's generation.
 fn check_core() -> Result<(), String> {
+    if crate::core_bin::hub().is_some() {
+        return Ok(());
+    }
     let have = CORE.lock().unwrap().version.clone();
     let Some(have) = have else { return Ok(()) };
     let latest = latest_core()?;
@@ -238,6 +243,9 @@ fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generati
 
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
 pub fn update_core() {
+    if crate::core_bin::hub().is_some() {
+        return;
+    }
     {
         let mut c = CORE.lock().unwrap();
         if c.updating || c.managed.is_some() {
@@ -598,7 +606,7 @@ fn marker() -> PathBuf {
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
-    if std::fs::remove_file(marker()).is_err() {
+    if std::fs::remove_file(marker()).is_err() || crate::core_bin::hub().is_some() {
         return;
     }
     std::thread::spawn(move || {

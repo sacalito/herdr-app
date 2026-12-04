@@ -388,3 +388,36 @@ test("Settings saves Windows as no distro", async () => {
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
 });
+
+// Sac Herd: sizes typed in (app text as a percent = zoom, terminal font in px).
+async function typeSize(raw: string, key: "zoom" | "font_size", shown: string, typed: string) {
+  resetDisk(raw);
+  const view = new Settings();
+  view.sizeInputs = { [key]: { state: { value: () => typed }, focused: false, shown } };
+  let saving: Promise<void> | undefined;
+  view.applySize(key, { notify() {}, spawn: (task: (cx: unknown) => Promise<void>) => { saving = task({ notify() {} }); } });
+  await saving;
+  // The field forgets what it showed, so the next render fills in the saved size.
+  expect(view.sizeInputs[key].shown).toBeNull();
+  return JSON.parse(disk.raw!);
+}
+
+test("a typed app text size saves zoom as a percent, inside 50 to 300", async () => {
+  expect(await typeSize('{"zoom":1,"font_size":15}', "zoom", "100", "137")).toEqual({ zoom: 1.37, font_size: 15 });
+  expect(await typeSize('{"zoom":1}', "zoom", "100", "125%")).toEqual({ zoom: 1.25 });
+  expect(await typeSize('{"zoom":1}', "zoom", "100", "999")).toEqual({ zoom: 3 });
+  expect(await typeSize('{"zoom":1}', "zoom", "100", "7")).toEqual({ zoom: 0.5 });
+});
+
+test("a typed terminal text size saves font_size in px, inside 8 to 32, and leaves zoom alone", async () => {
+  expect(await typeSize('{"zoom":1.2}', "font_size", "14", "17")).toEqual({ zoom: 1.2, font_size: 17 });
+  expect(await typeSize('{"zoom":1.2}', "font_size", "14", "15.6")).toEqual({ zoom: 1.2, font_size: 16 });
+  expect(await typeSize('{"zoom":1.2}', "font_size", "14", "90")).toEqual({ zoom: 1.2, font_size: 32 });
+});
+
+test("a typed size that isn't a number, or is the one shown, writes nothing", async () => {
+  for (const [key, shown, typed] of [["zoom", "100", "abc"], ["zoom", "100", ""], ["zoom", "100", "0"], ["zoom", "120", "120"], ["font_size", "14", "14"]] as const) {
+    expect(await typeSize('{"zoom":1.2}', key, shown, typed)).toEqual({ zoom: 1.2 });
+    expect(disk.writes).toBe(0);
+  }
+});

@@ -42,6 +42,14 @@ export default class Settings extends View {
       const edit = this.machineEdit;
       if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
     });
+    // Sac Herd: sizes typed in, like its Mac layout: the app's text as a percent (zoom), the terminal's font in px.
+    this.sizeInputs = {};
+    for (const key of ["zoom", "font_size"]) {
+      const f = (this.sizeInputs[key] = { state: InputState.new(), focused: false, shown: null });
+      f.state.on("focus", (_e, cx) => { f.focused = true; cx.notify(); });
+      f.state.on("blur", (_e, cx) => { f.focused = false; this.applySize(key, cx); });
+      f.state.on("submit", (_e, cx) => this.applySize(key, cx));
+    }
     this.person = {};
     this.raw = null;
     this.previews = Object.create(null);
@@ -223,6 +231,34 @@ export default class Settings extends View {
       .hover((s) => s.bg(t.hover))
       .on_click(onClick)
       .child(label);
+  }
+
+  // Saves a typed size: zoom as a percent (50 to 300), font_size in px (8 to 32). Anything else: the saved size shows again.
+  applySize(key, cx) {
+    const f = this.sizeInputs[key];
+    const n = Number(f.state.value().replace(/[^0-9.]/g, ""));
+    const was = f.shown;
+    f.shown = null;
+    if (Number.isFinite(n) && n > 0) {
+      const v = key === "zoom" ? Math.max(50, Math.min(300, Math.round(n))) / 100 : Math.max(8, Math.min(32, Math.round(n)));
+      if (String(key === "zoom" ? Math.round(v * 100) : v) !== was) this.change((q) => (q[key] = v), cx);
+    }
+    cx.notify();
+  }
+
+  // [ value ] unit: a size to type; Return or leaving the field saves it.
+  sizeField(t, key, value, unit) {
+    const f = this.sizeInputs[key];
+    const shown = String(value);
+    if (!f.focused && f.shown !== shown) {
+      f.shown = shown;
+      f.state.set_value(shown);
+    }
+    return h_flex()
+      .gap(6)
+      .items_center()
+      .child(Input.new(f.state).w(64).h(28).px(8).rounded(7).border_1().border_color(f.focused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
+      .child(div().text_size(13).text_color(t.muted).child(unit));
   }
 
   // − value +
@@ -628,15 +664,16 @@ export default class Settings extends View {
     const typography = [
       this.row(
         t,
-        "Zoom",
-        "Everything: terminals, panels, text.",
+        "App text size",
+        "Everything, as a percent: panels, text and the terminal's font with it.",
         h_flex()
           .gap(8)
           .items_center()
-          .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
+          .child(this.sizeField(t, "zoom", Math.round(s.zoom * 100), "%"))
           .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
       ),
-      fontRow("font", "font_size", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
+      this.row(t, "Terminal text size", "The terminal's font, on its own (times the app text size).", this.sizeField(t, "font_size", Math.round(s.font_size), "px")),
+      fontRow("font", null, "Terminal font", s.font_family, DEFAULT_FONT),
       this.row(
         t,
         "Terminal font weight",
@@ -1012,7 +1049,10 @@ export default class Settings extends View {
         ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
         : [result, check("st-check-app")];
     const c = u.core;
-    const core = c.managed
+    // Sac Herd: a hub's core (u.hub) is never updated from here.
+    const core = u.hub
+      ? [`${u.hub}: update it there.`, null]
+      : c.managed
       ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
       : c.updating
         ? ["Updating\u2026 your terminals keep running.", null]
@@ -1031,7 +1071,7 @@ export default class Settings extends View {
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], "Sac Herd looks for herdr-core updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      ], u.hub ? "Sac Herd never installs, updates, stops or restarts the hub's herdr-core." : "Sac Herd looks for herdr-core updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
   }
 
 
@@ -1102,7 +1142,7 @@ export default class Settings extends View {
   render(cx) {
     const t = theme();
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed && !u.hub));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;

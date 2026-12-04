@@ -1102,6 +1102,10 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
     use std::io::Read;
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
+    // Sac Herd: a hub's core is never updated, stopped or restarted from here.
+    if command == "hc" && crate::core_bin::changes_core(args) && let Some(hub) = crate::core_bin::hub() {
+        return Err(hub);
+    }
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
     let mut cmd = if wsl_host {
         wsl_host_command(args, cwd.as_deref())?

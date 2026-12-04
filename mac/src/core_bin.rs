@@ -34,6 +34,63 @@ pub fn path() -> PathBuf {
     BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_else(|| PathBuf::from("hc"))
 }
 
+// Sac Herd: the core may be a hub's, reached through a wrapper set as `core`
+// in settings.json (scripts/sacherd-hub-core runs every call over ssh). The
+// app must never install, update, stop or restart that one.
+static HUB: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+/// True unless `bin` is a herdr-core on this computer: a real core is a binary
+/// named `herdr-core` or `hc` (links followed). Any other name, or a script
+/// (`#!`), is a wrapper around somebody else's core. In doubt: a wrapper.
+fn is_wrapper(bin: &Path) -> bool {
+    let real = bin.canonicalize().unwrap_or_else(|_| bin.to_path_buf());
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = name.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(&name);
+    if name != "herdr-core" && name != "hc" {
+        return true;
+    }
+    let mut head = [0u8; 2];
+    std::fs::File::open(&real).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && &head == b"#!"
+}
+
+/// "herdr-core runs on your hub (host)": the host from hub.env's SACHERD_HUB, when it says.
+fn hub_line(env: Option<&str>) -> String {
+    let target = env.into_iter().flat_map(str::lines).find_map(|l| l.trim().trim_start_matches("export ").strip_prefix("SACHERD_HUB="));
+    let host = target.map(|t| t.trim().trim_matches(['"', '\'']).rsplit('@').next().unwrap_or_default().to_owned()).filter(|h| !h.is_empty());
+    format!("herdr-core runs on your hub ({})", host.as_deref().unwrap_or("the hub"))
+}
+
+/// Some(line to show) when the core isn't a herdr-core on this computer: the
+/// one the app runs, or the one settings.json names, is a wrapper. Then every
+/// install, update and server stop/restart is off (setup.rs, update.rs, mods).
+pub fn hub() -> Option<String> {
+    if crate::wsl::active().is_some() {
+        return None;
+    }
+    let mut hub = HUB.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    hub.get_or_insert_with(|| {
+        let home = crate::mods::home();
+        let configured = crate::settings::load_connection_choices().ok().and_then(|c| c.core).map(|c| expand(&c, &home));
+        if !is_wrapper(&path()) && !configured.as_deref().is_some_and(is_wrapper) {
+            return None;
+        }
+        let env = std::env::var_os("SACHERD_HUB_ENV").map(PathBuf::from).unwrap_or_else(|| home.join(".config/sacherd/hub.env"));
+        Some(hub_line(std::fs::read_to_string(env).ok().as_deref()))
+    })
+    .clone()
+}
+
+/// True for the `hc` calls that change the core itself: `update`, and `server`
+/// anything but `status`. Mods' `hc()` refuses them when the core is a hub's.
+pub fn changes_core(args: &[String]) -> bool {
+    let mut words = args.iter().map(String::as_str).filter(|a| !a.starts_with('-'));
+    match words.next() {
+        Some("update") => true,
+        Some("server") => words.next() != Some("status"),
+        _ => false,
+    }
+}
+
 /// A command that runs the active `herdr-core` (on the host or inside WSL).
 pub fn command() -> Command {
     let bin = path();
@@ -59,6 +116,7 @@ pub fn use_core(bin: PathBuf) {
         }
     }
     *BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin);
+    *HUB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// PATH where `hc` finds `bin`, or None if it already does. The folder goes
@@ -235,6 +293,9 @@ fn login_path_answer(out: &str) -> Option<std::ffi::OsString> {
 /// Installs the core's latest release with its own installer (into
 /// ~/.local/bin, or HC_INSTALL_DIR), then finds it. Err: what went wrong.
 pub fn install() -> Result<PathBuf, String> {
+    if let Some(hub) = hub() {
+        return Err(hub);
+    }
     let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
     if crate::wsl::active().is_some() {
         return crate::wsl::install_core(&releases);
@@ -274,6 +335,9 @@ pub fn update() -> Result<String, String> {
 
 /// `hc update --version X`: at least X (a newer core stays). Cores before 0.1.5 lack it.
 pub fn update_to(at_least: Option<&str>) -> Result<String, String> {
+    if let Some(hub) = hub() {
+        return Err(hub);
+    }
     let mut cmd = command();
     cmd.args(["update", "--json"]);
     if let Some(v) = at_least {
@@ -358,6 +422,91 @@ fn ensure_core_bundle(version: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_binary_named_herdr_core_or_hc_is_a_core_on_this_computer() {
+        let root = std::env::temp_dir().join(format!("herdr-core-wrapper-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let p = root.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let binary = b"\xcf\xfa\xed\xfe core";
+        // Real cores: the binary under either name, a link to it, and one that isn't there yet.
+        assert!(!is_wrapper(&file("herdr-core", binary)));
+        assert!(!is_wrapper(&file("hc", binary)));
+        std::os::unix::fs::symlink(root.join("herdr-core"), root.join("core-link")).unwrap();
+        assert!(!is_wrapper(&root.join("core-link")));
+        assert!(!is_wrapper(Path::new("hc")));
+        assert!(!is_wrapper(Path::new("/nonexistent/herdr-core")));
+        // Wrappers: the hub shim, any other name, a script under a core's name, a link to the shim.
+        let shim = file("sacherd-hub-core", b"#!/bin/sh\nexec ssh hub herdr-core \"$@\"\n");
+        assert!(is_wrapper(&shim));
+        assert!(is_wrapper(&file("my-core", binary)));
+        assert!(is_wrapper(&file("bin/herdr-core", b"#!/bin/sh\nexec ssh hub herdr-core \"$@\"\n")));
+        std::os::unix::fs::symlink(&shim, root.join("bin/hc")).unwrap();
+        assert!(is_wrapper(&root.join("bin/hc")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_hub_line_names_the_host_from_hub_env() {
+        assert_eq!(hub_line(Some("# hub\nSACHERD_HUB=root@hub.example\nSACHERD_HUB_CONTAINER=web\n")), "herdr-core runs on your hub (hub.example)");
+        assert_eq!(hub_line(Some("export SACHERD_HUB=\"me@box\"\n")), "herdr-core runs on your hub (box)");
+        assert_eq!(hub_line(Some("SACHERD_HUB=box\n")), "herdr-core runs on your hub (box)");
+        for none in [None, Some(""), Some("SACHERD_HUB=\n"), Some("SACHERD_HUB_KEY=~/.ssh/key\n")] {
+            assert_eq!(hub_line(none), "herdr-core runs on your hub (the hub)", "{none:?}");
+        }
+    }
+
+    #[test]
+    fn hc_calls_that_change_the_core_are_told_apart() {
+        let args = |line: &str| line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for line in ["update", "update --json", "--json update --version 0.1.30", "server stop", "server restart", "server", "server --json start"] {
+            assert!(changes_core(&args(line)), "{line}");
+        }
+        for line in ["", "server status", "server --json status", "exec --json --on box -- git status", "machine ls", "doc get herdr-app", "read 1 --lines 5", "--version"] {
+            assert!(!changes_core(&args(line)), "{line}");
+        }
+    }
+
+    /// One process: the hub rule, end to end, with a wrapper as the active core.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_core_is_never_installed_or_updated() {
+        const CHILD: &str = "HERDR_TEST_HUB_CORE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-core-hub-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("hub.env"), "SACHERD_HUB=root@hub.example\n").unwrap();
+            // A shim that would leave a mark if anything ran it.
+            let shim = root.join("sacherd-hub-core");
+            std::fs::write(&shim, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", root.join("ran").display())).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "core_bin::tests::a_hub_core_is_never_installed_or_updated", "--nocapture"])
+                .env(CHILD, &shim).env("SACHERD_HUB_ENV", root.join("hub.env")).env("HERDR_APP_HOME", root.join("home"))
+                .env("HERDR_RELEASES_URL", "http://127.0.0.1:9").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(!root.join("ran").exists(), "the hub's core was run: {}", std::fs::read_to_string(root.join("ran")).unwrap_or_default());
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let line = "herdr-core runs on your hub (hub.example)";
+        assert_eq!(hub(), None, "no core chosen yet: the plain `hc`");
+        use_core(PathBuf::from(std::env::var_os(CHILD).unwrap()));
+        assert_eq!(hub().as_deref(), Some(line));
+        assert_eq!(install().unwrap_err(), line);
+        assert_eq!(update().unwrap_err(), line);
+        assert_eq!(update_to(Some("0.1.30")).unwrap_err(), line);
+        crate::update::set_core(Some("0.1.1".into()), None);
+        crate::update::update_core();
+        assert!(!crate::update::core().updating);
+        assert_eq!(crate::update::status()["hub"], line);
+        assert_eq!(crate::mods::run_blocking("hc", &["update".into()], None, Duration::from_secs(5)).unwrap_err(), line);
+        assert_eq!(crate::mods::run_blocking("hc", &["server".into(), "stop".into()], None, Duration::from_secs(5)).unwrap_err(), line);
+    }
 
     #[test]
     fn a_login_shell_answer_is_the_path_inside_the_frame() {

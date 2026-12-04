@@ -177,6 +177,15 @@ impl Setup {
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
         let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
+        // Sac Herd: a hub's core is never installed or updated from here.
+        if let Some(hub) = crate::core_bin::hub() {
+            match &self.need {
+                Need::Install => return ("Sac Herd can't reach herdr-core".into(), format!("{hub}. It didn't answer."), "Check the hub and the connection to it, then try again.".into()),
+                Need::Fix(Mismatch::TooOld { have, need }) => return ("Sac Herd needs a newer herdr-core".into(), format!("{hub}. It is {have}; this Sac Herd needs {need} or newer."), "Update herdr-core on the hub, then open Sac Herd again.".into()),
+                Need::Fix(Mismatch::Missing(methods)) => return ("Sac Herd needs a newer herdr-core".into(), format!("{hub}. It can't do everything this Sac Herd needs ({}).", methods.join(", ")), "Update herdr-core on the hub, then open Sac Herd again.".into()),
+                _ => {}
+            }
+        }
         match &self.need {
             Need::Install => (
                 match wsl {
@@ -263,19 +272,20 @@ impl Render for Setup {
         let busy = matches!(self.state, State::Busy(_));
         let (title, body, foot) = self.words();
         let wsl = crate::wsl::active().is_some();
+        let hub = crate::core_bin::hub().is_some();
         let actions = match &self.need {
-            Need::Install => div()
+            Need::Install if !hub => div()
                 .flex()
                 .gap(px(10.0))
                 .child(button("install", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
                 .child(button("choose", "I have it somewhere…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
-            Need::Connect(_) => div()
+            Need::Connect(_) | Need::Install => div()
                 .flex()
                 .gap(px(10.0))
                 .child(button("retry", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
-            Need::Fix(Mismatch::Newer { .. }) => div()
+            Need::Fix(m) if hub || matches!(m, Mismatch::Newer { .. }) => div()
                 .flex()
                 .gap(px(10.0))
                 .child(button("quit", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
