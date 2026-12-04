@@ -16,7 +16,9 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   write `t.d(phoneSize, desktopSize)` in shared styles and `t.z(size)` in desktop-only ones (`src/ui/theme.ts`), never
   a second hard-coded size. Terminal on a Mac: no key bar, its menu is in the pane's "...", the wheel / trackpad
   scrolls (`wheel` handler in `tools/terminal/bridge.ts`; the WebView's scroll view is on only there). Tabs are
-  dragged in the strip (`tab.move`). Every pane reopens on Chat or Terminal as it was left (`paneViews`, all platforms).
+  dragged in the strip (`tab.move`). Every tab of the space shown has its terminal open already, hidden in the pool
+  (`preloadTerminals`, from `Tabs.tsx`, 2026-12-03): a click on a tab shows it at once. Chats are preloaded on every
+  platform (`syncFeeds`, `src/core/session.ts`). Every pane reopens on Chat or Terminal as it was left (`paneViews`, all platforms).
 - 🚨 **Public repo: nothing private, ever.** No keys, tokens, `.env`, hostnames, IPs, emails, account IDs or
   personal notes. Host, SSH key and Cloudflare service token are entered in the app and kept on the phone only
   (Keychain / Keystore). Examples use `server-1`, `user@host`, `herdr.example.com`.

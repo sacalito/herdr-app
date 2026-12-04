@@ -13,6 +13,7 @@ import { tabTitle } from "../names";
 import { useNav, useShown } from "../nav";
 import { attempt, confirm, prompt, sheet } from "../overlay";
 import { useHosts, type HostView } from "../session-context";
+import { preloadTerminals } from "../terminal-slot";
 import { font, themed, useTheme } from "../theme";
 import { Click, IconClick } from "./click";
 import { leaves, paneOfTab, rememberPane } from "./state";
@@ -108,6 +109,11 @@ export function DesktopTabs() {
   useEffect(() => {
     if (profileId && shownSpace && shownTab && shown.address) rememberPane(profileId, shownSpace, shownTab, shown.address);
   }, [profileId, shownSpace, shownTab, shown.address]);
+
+  // every tab of the space shown has its terminal open already (hidden in the pool): a click shows it at once.
+  // Only the active host's: the pool holds the active session's terminals.
+  const preload = host?.active && space ? space.tabs.flatMap((tab) => paneOfTab(host.world, host.profile.id, tab) ?? []).join("\n") : "";
+  useEffect(() => preloadTerminals(preload ? preload.split("\n") : []), [preload]);
 
   // the tab picked stays in view
   useEffect(() => {

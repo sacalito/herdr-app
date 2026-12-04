@@ -60,3 +60,4 @@ export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly 
 export const openMacroEditor = () => {};
 export const getPoolMax = () => 0;
 export const setPoolMax = (_n: number | null) => {};
+export const preloadTerminals = (_addresses: string[]) => {};

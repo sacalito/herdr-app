@@ -46,7 +46,7 @@ import { font, useTheme } from "./theme";
 // For the rest of the app (Settings, the pane's "..." menu): the macro editor, the macro store, view only.
 export { openMacroEditor } from "./terminal-slot-macros";
 export { getMacros, setMacros, useMacros, type Macro } from "../terminal/macros";
-export { getPoolMax, setPoolMax } from "../terminal/TerminalPool";
+export { getPoolMax, preloadTerminals, setPoolMax } from "../terminal/TerminalPool";
 /** View only for one terminal: `const on = useTerminalViewOnly(address)`, `setTerminalViewOnly(address, !on)`. */
 export { setViewOnly as setTerminalViewOnly, useViewOnly as useTerminalViewOnly } from "../terminal/view-only";
 
