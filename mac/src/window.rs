@@ -153,15 +153,19 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
 }
 
 /// The shipped layouts (defaults/layouts): `main` is Herdr's window (spaces
-/// sidebar, tab bar).
+/// sidebar, tab bar); `sacherd` is Sac Herd's own (main + Chat | Terminal per
+/// pane) and the one a new install starts on. sacherd: win98 is not shipped.
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
+    ("sacherd", include_str!("../defaults/layouts/sacherd.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
-    ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
 
+/// The layout shown when none was chosen yet, and after the escape hatch.
+const START_LAYOUT: &str = "sacherd";
+
 /// Pictures shipped layouts name as their `preview`, written beside them.
-const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("win98.svg", include_str!("../defaults/layouts/win98.svg"))];
+const LAYOUT_PREVIEWS: &[(&str, &str)] = &[];
 
 pub fn shipped_layouts() -> Vec<&'static str> {
     LAYOUTS.iter().map(|(n, _)| *n).collect()
@@ -200,7 +204,7 @@ pub(crate) fn layout_names() -> Vec<String> {
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
         .filter(|n| missing_mods(n).is_empty())
         .collect();
-    names.sort_by_key(|n| (n != "main", n.clone()));
+    names.sort_by_key(|n| (n != START_LAYOUT, n != "main", n.clone()));
     names
 }
 
@@ -1164,7 +1168,7 @@ impl AppWindow {
         let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
         // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
-        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or(START_LAYOUT) } else { START_LAYOUT });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
         self.read_config(cx);
@@ -4414,7 +4418,7 @@ impl AppWindow {
         self.watched.keys = None;
         install_layouts();
         self.drop_layout_copies(window, cx);
-        self.load_layout("main");
+        self.load_layout(START_LAYOUT);
         self.apply_look(window, cx);
         self.focused_pane = None;
         self.agent_focused = None;

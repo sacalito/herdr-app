@@ -205,8 +205,20 @@ helper that needs you always shows. These choices are saved under
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
-Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
-a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
+Sac Herd starts on `sacherd` ("Sac Herd"), not `main` ("Classic"): the same
+window with the `sh-tabs` tab row instead of `sheet-tabs`, and the tab block
+inside the stack `pane-view` beside the `sh-chat` mod (child `chat`).
+`sh-tabs` adds a Chat | Terminal switch that selects that stack's child per
+terminal (kept in its `localStorage`, Terminal unless chosen) and publishes
+the terminal it is about as `shared("sacherd.pane")`, which `sh-chat` shows.
+Its + opens a terminal tab at once (`tab.new {space}`); the agents menu is
+on the +'s right click. Its menus open centered (`kind: "dialog"`). Keys can
+run `sh-tabs.view` (flip; `cmd-j` on macOS), `sh-tabs.chat`,
+`sh-tabs.terminal`, `sh-tabs.new` (agents menu) and `sh-tabs.menu` (the
+shown tab's menu). `win98` ("Herdr 98") is not shipped as a layout.
+
+It also ships `terminals` ("Terminals", with tabs in the title bar and
+a space picker).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load

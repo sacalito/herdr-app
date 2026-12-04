@@ -1676,8 +1676,10 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         references(&serde_json::from_str::<Value>(&text).unwrap(), &mods);
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
+    // sacherd: the win98 file stays in the tree (upstream's), but is not shipped.
+    layouts.remove("win98");
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next"];
+    let mod_commands = ["ribbon.next", "sh-tabs.view"];
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

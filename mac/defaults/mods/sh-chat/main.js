@@ -6,11 +6,12 @@
 // machine through `hc` (core/adapter.ts) and keeps its own timers in a queue this view pumps
 // (core/clock.ts), because mods have no setTimeout.
 //
-// Props: { terminal? } shows that terminal's chat; without it the mod follows focused().terminal.
+// Props: { terminal? } shows that terminal's chat; without it the mod follows shared("sacherd.pane")
+// (set by sh-tabs in the sacherd layout), else focused().terminal.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { hc, terminals, focused, props, theme, checking, window } from "herdr";
+import { hc, terminals, focused, props, shared, theme, checking, window } from "herdr";
 import { ChatHub, clock, rowsOf } from "./core/sh-chat-core.js";
 
 // How often the chat core's timers are looked at. Nothing is drawn or run unless one is due.
@@ -58,6 +59,9 @@ export default class ShChat extends View {
   target() {
     const fixed = props()?.terminal;
     if (typeof fixed === "string" && fixed) return this.hub.terminal(fixed) ? fixed : null;
+    // the sacherd layout's tab row (sh-tabs) says which terminal its Chat | Terminal switch is on
+    const pane = shared("sacherd.pane");
+    if (typeof pane === "string" && pane && this.hub.terminal(pane)) return (this.last = pane);
     const f = focused();
     const now = f?.terminal ?? f?.agent ?? null;
     if (now && this.hub.terminal(now)) this.last = now;

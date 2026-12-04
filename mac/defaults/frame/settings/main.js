@@ -15,7 +15,7 @@ const SECTIONS = [
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
 
-const LOOKS = { main: "Sac Herd", terminals: "Terminals", win98: "Herdr 98" };
+const LOOKS = { sacherd: "Sac Herd", main: "Classic", terminals: "Terminals" };
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
