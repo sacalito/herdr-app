@@ -51,6 +51,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
   `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh dist/herdr-app-macos-aarch64.tar.gz`.
+  Install on a Mac: `mac/scripts/sacherd-install.sh <user@hub> [container] [ssh key]` (app + hub link + key).
   Version = `mac/Cargo.toml` (+ `Cargo.lock`), Sac Herd's own (1.0.0 on 2026-12-04): bump it for every release; an
   upstream subtree pull that changes it keeps ours.
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
