@@ -72,8 +72,5 @@
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015",
     "cmd-k": "send:\u000c"
-  },
-  "layout:sacherd": {
-    "cmd-j": "sh-tabs.view"
   }
 }

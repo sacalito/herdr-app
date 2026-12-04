@@ -1,29 +1,13 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
-// Sac Herd's tab row: the shipped sheet-tabs with three changes.
+// Sac Herd's tab row: the shipped sheet-tabs with two changes.
 // 1. + (and cmd-t, bound to tab.new) opens a terminal tab at once and shows it; the agents menu
 //    is on the +'s right click.
-// 2. Chat | Terminal: the layout's "pane-view" stack shows the tab's terminals or the sh-chat
-//    mod. The choice is kept per terminal (localStorage "views"), Terminal unless chosen, and
-//    the terminal it is about is published as shared("sacherd.pane") for sh-chat.
-//    `sh-tabs.view` (a key) flips it; `sh-tabs.chat` / `sh-tabs.terminal` set it.
-// 3. Its menus open in the middle of the window: `sh-tabs.new` (the agents menu) and
+// 2. Its menus open in the middle of the window: `sh-tabs.new` (the agents menu) and
 //    `sh-tabs.menu` (the shown tab's menu) open them from a key.
-
-const VIEW_STACK = "pane-view";
-const VIEW_CHILD = { terminal: "main", chat: "chat" };
-const VIEW_KEY = "sacherd.pane";
-
-function savedViews() {
-  try {
-    const views = JSON.parse(localStorage.getItem("views") ?? "{}");
-    if (views && typeof views === "object" && !Array.isArray(views)) return views;
-  } catch {}
-  return {};
-}
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -72,15 +56,10 @@ function savedPanels() {
 
 export default class Tabs extends View {
   init(_props, cx) {
-    this.viewTerminal = null; // the terminal the Chat | Terminal switch is about
-    this.viewShown = undefined; // what the stack was last asked to show
-    this.viewReported = undefined; // what layout() last said it shows
     if (!checking()) cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "view") this.setView(this.viewOf(this.viewTerminal) === "chat" ? "terminal" : "chat");
-        else if (command === "chat" || command === "terminal") this.setView(command);
-        else if (command === "new") this.newMenu();
+        if (command === "new") this.newMenu();
         else if (command === "menu") this.tabMenu(this.selected, this.space);
         cx.notify();
       }
@@ -97,47 +76,6 @@ export default class Tabs extends View {
 
   tabMenu(id, space) {
     if (id && space) openOverlay({ mod: "menu", kind: "dialog", width: 220, props: { tab: "tab", target: { id, space } } });
-  }
-
-  viewOf(terminal) {
-    return terminal && savedViews()[terminal] === "chat" ? "chat" : "terminal";
-  }
-
-  selectView(view) {
-    this.viewShown = view;
-    run("layout.select", { stack: VIEW_STACK, child: VIEW_CHILD[view] });
-  }
-
-  setView(view) {
-    const terminal = this.viewTerminal;
-    if (!terminal || checking()) return;
-    const views = savedViews();
-    // Only chats are written down, and only for terminals that still exist.
-    const live = new Set(panes().map(p => p.terminal));
-    for (const key of Object.keys(views)) if (!live.has(key)) delete views[key];
-    if (view === "chat") views[terminal] = "chat";
-    else delete views[terminal];
-    localStorage.setItem("views", JSON.stringify(views));
-    this.selectView(view);
-  }
-
-  // Each terminal reopens as it was left: the stack follows the focused pane of the shown tab.
-  syncView(stack, onTab) {
-    if (!stack || checking()) return;
-    const f = focused();
-    const terminal = onTab.find(p => p.terminal && p.terminal === f?.terminal)?.terminal
-      ?? onTab.find(p => p.focused && p.terminal)?.terminal
-      // the chat can hold the focus: keep the terminal it is about while its tab shows
-      ?? onTab.find(p => p.terminal && p.terminal === this.viewTerminal)?.terminal
-      ?? onTab.find(p => p.terminal)?.terminal ?? null;
-    this.viewTerminal = terminal;
-    if ((shared(VIEW_KEY) ?? null) !== terminal) setShared(VIEW_KEY, terminal);
-    // layout() can report a select late: what this row last asked for counts, and the
-    // layout's own word only when it changes (a start, a layout switch).
-    const reported = stack.active === VIEW_CHILD.chat ? "chat" : "terminal";
-    if (reported !== this.viewReported) this.viewShown = this.viewReported = reported;
-    const want = this.viewOf(terminal);
-    if (want !== this.viewShown) this.selectView(want);
   }
 
   savePanel(space, value) {
@@ -265,11 +203,7 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const viewStack = findNode(root, VIEW_STACK);
-    this.syncView(viewStack, allPanes.filter(p => p.tab === selected));
-    const view = this.viewOf(this.viewTerminal);
-    const viewSwitch = Boolean(viewStack && this.viewTerminal);
-    const tabRoom = rowWidth - left - right - restore - captionWidth - 28 - (viewSwitch ? 136 : 0);
+    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
     const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
@@ -335,13 +269,6 @@ export default class Tabs extends View {
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
     };
-    const viewButton = (id, label) => {
-      const on = view === id;
-      return div().id(`view-${id}`).h(22).px(9).flex_none().flex().items_center().rounded(6).text_size(12)
-        .accessibility_label(label).when(on, el => el.bg(t.selected).font_medium()).text_color(on ? t.foreground : t.muted)
-        .when(!on, el => el.hover(s => s.text_color(t.foreground))).cursor_pointer().on_mouse_down("left", stop)
-        .on_click((_e, cx) => { this.setView(id); cx.notify(); }).child(label);
-    };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -368,8 +295,6 @@ export default class Tabs extends View {
           .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.newMenu(); })))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .when(viewSwitch && panelIcons, el => el.child(h_flex().h(28).p(3).mr(8).gap(2).flex_none().items_center().rounded(8).bg(t.raised)
-          .child(viewButton("terminal", "Terminal")).child(viewButton("chat", "Chat"))))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()

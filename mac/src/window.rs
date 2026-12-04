@@ -153,8 +153,8 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
 }
 
 /// The shipped layouts (defaults/layouts): `main` is Herdr's window (spaces
-/// sidebar, tab bar); `sacherd` is Sac Herd's own (main + Chat | Terminal per
-/// pane) and the one a new install starts on. sacherd: win98 is not shipped.
+/// sidebar, tab bar); `sacherd` is Sac Herd's own (main with the `sh-tabs`
+/// tab row) and the one a new install starts on. sacherd: win98 is not shipped.
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
     ("sacherd", include_str!("../defaults/layouts/sacherd.json")),

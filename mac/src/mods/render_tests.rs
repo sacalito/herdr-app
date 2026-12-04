@@ -1679,7 +1679,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     // sacherd: the win98 file stays in the tree (upstream's), but is not shipped.
     layouts.remove("win98");
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "sh-tabs.view"];
+    let mod_commands = ["ribbon.next"];
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

@@ -17,12 +17,6 @@ check: test
 notices:
     bun scripts/notices.ts
 
-# The sh-chat mod's chat core: bundle src/core (the phone app's, unchanged) + the mod adapter into
-# defaults/mods/sh-chat/core/sh-chat-core.js, then run its tests. Run after changing either.
-sh-chat:
-    bun scripts/build-sh-chat.ts
-    bun test defaults/mods/sh-chat/test
-
 # Before a release: tests, docs, the next version's notes and clips, then what
 # changed since the last release, to review by hand.
 [unix]
