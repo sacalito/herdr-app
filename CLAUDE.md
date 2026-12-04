@@ -36,12 +36,13 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - `mac/` = the Herdr desktop app (`herdrdev/herdr-app`, Apache-2.0: Rust + GPUI + libghostty, JS mods for panels),
   imported 2026-12-04 with `git subtree --squash` (upstream `5878172`), to become Sac Herd for macOS. Goal: every
   feature and every edit of the Mac desktop layout above, natively. Ships as a signed DMG (Mac App Store tried too).
-- Hub link (2026-12-04, no Rust change): `"core"` in `~/.config/sacherd/settings.json` = `mac/scripts/sacherd-hub-core`,
-  which runs every herdr-core call on the hub like the phone (`ssh <hub> docker exec -i herdr-web herdr-core <args>`,
-  config `~/.config/sacherd/hub.env`). The hub's machines, spaces and agents all show; "This computer" = the hub's core.
-  A local core + `hc machine add --via` does NOT work: the hub's own core has no spaces, they live on the machines
-  behind it, which a Mac core can't see through the hub. 🚨 The app's "Update herdr-core" / server restart act on the
-  HUB's core through the shim: never press them (to hide when the core is a hub shim, open item).
+- Connection (2026-12-04, Sacal): DEFAULT = this Mac's own herdr-core ("This computer" = the Mac) + each machine
+  added to it directly (`hc machine add user@host --name <name>`, the Mac's ssh keys). Spaces live on each machine's
+  core, so the phone and herdr-web see the same ones. Installer: `mac/scripts/sacherd-install.sh name=user@host ...`.
+  Alternative `--hub <user@hub> [container] [key]`: `"core"` in `~/.config/sacherd/settings.json` =
+  `mac/scripts/sacherd-hub-core` (every herdr-core call on the hub like the phone, config `hub.env`; `put` copies the
+  Mac file into the hub first); then "This computer" is the hub's own core, not the Mac, and `core_bin::hub()` blocks
+  core updates / server commands. A local core with only the HUB added does not work (the hub's own core has no spaces).
 - The core doc stays `herdr-app` (same as herdr-web and the phone): that is how the three share spaces and tabs.
 - 🚨 It never touches the iPhone / iPad / Android app: excluded from `tsc` and eslint; never edit root `package.json`,
   `app.json`, `.gitignore`, `plugins/`, `modules/` for it. After any change here, `node tools/ota/ota.mjs runtime ios`
@@ -51,7 +52,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   hourly (`app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
   `OTA_ENV_FILE=<env with OTA_PUBLISH_TOKEN> mac/scripts/sacherd-publish.sh dist/herdr-app-macos-aarch64.tar.gz`.
-  Install on a Mac: `mac/scripts/sacherd-install.sh <user@hub> [container] [ssh key]` (app + hub link + key).
+  Install on a Mac: `mac/scripts/sacherd-install.sh [name=user@host ...]` or `--hub ...` (see Connection).
   Version = `mac/Cargo.toml` (+ `Cargo.lock`), Sac Herd's own (1.0.0 on 2026-12-04): bump it for every release; an
   upstream subtree pull that changes it keeps ours.
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
