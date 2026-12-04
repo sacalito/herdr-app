@@ -4,13 +4,14 @@
 import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from "expo-router";
 import { Ellipsis, FolderOpen, History, Search, TextSearch, MessagesSquare, Pencil, SquareTerminal, X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
+import type { HerdrSession, World } from "../core/contract";
 import { AppState, StyleSheet, Text, View } from "react-native";
 import { ProgramIcon, ProgramTile, STATUS_LABEL, StatusDot, statusColor } from "../ui/bits";
 import { ChatView } from "../ui/chat/ChatView";
 import { openResume } from "../ui/chat/commands";
 import { useChatKey } from "../ui/chat/context";
 import { Click, IconClick } from "../ui/desktop/click";
-import { leaves } from "../ui/desktop/state";
+import { leaves, usePreloadPanes } from "../ui/desktop/state";
 import { setSearching } from "../ui/chat/store";
 import { useTerminalInserts } from "../ui/drafts";
 import { Button, Center, Header, IconButton, Screen, Segmented } from "../ui/kit";
@@ -231,17 +232,59 @@ export default function PaneScreen() {
           <Button label="Back" kind="ghost" small onPress={() => router.back()} />
         </View>
       ) : (
-        <>
-          <View style={{ flex: 1, display: view === "chat" ? "flex" : "none" }}>
-            <ChatView session={session} address={address} agent={agent} folder={pane?.path} onOpenTerminal={() => setView("terminal")} active={view === "chat" && focused && foreground} />
-          </View>
+        <View style={{ flex: 1 }}>
+          {isDesktop ? (
+            // desktop: every chat stays laid out under the terminal (never display none), so showing one is instant
+            <View pointerEvents={view === "chat" ? "box-none" : "none"} style={[StyleSheet.absoluteFill, { opacity: view === "chat" ? 1 : 0 }]}>
+              <ChatPool session={session} world={world} address={address} onOpenTerminal={() => setView("terminal")} active={view === "chat" && focused && foreground} />
+            </View>
+          ) : (
+            <View style={{ flex: 1, display: view === "chat" ? "flex" : "none" }}>
+              <ChatView session={session} address={address} agent={agent} folder={pane?.path} onOpenTerminal={() => setView("terminal")} active={view === "chat" && focused && foreground} />
+            </View>
+          )}
           {terminalMounted && (
             <View style={{ flex: 1, display: view === "terminal" ? "flex" : "none" }}>
               <TerminalSlot session={session} address={address} active={view === "terminal"} />
             </View>
           )}
-        </>
+        </View>
       )}
     </Screen>
+  );
+}
+
+/** a chat mounted every this many ms, so opening many at once never holds the window */
+const CHAT_PRELOAD_GAP_MS = 300;
+
+/**
+ * Desktop (Mac): the chat of every agent in every tab stays mounted, hidden at full size, so switching to a tab
+ * or to Chat shows it at once (like the terminal pool). Only the one shown is `active` (reads fast, takes clicks).
+ */
+function ChatPool({ session, world, address, active, onOpenTerminal }: { session: HerdrSession; world: World; address: string; active: boolean; onOpenTerminal: () => void }) {
+  const wanted = usePreloadPanes().filter((a) => world.agents.some((x) => x.address === a));
+  const [mounted, setMounted] = useState<string[]>([]);
+  // the shown one at once, the others one by one; gone agents go
+  const want = [address, ...wanted.filter((a) => a !== address)];
+  const next = want.find((a) => !mounted.includes(a));
+  const keep = mounted.filter((a) => want.includes(a));
+  if (keep.length !== mounted.length || (address && !mounted.includes(address))) setMounted(address && !keep.includes(address) ? [...keep, address] : keep);
+  useEffect(() => {
+    if (!next) return;
+    const id = setTimeout(() => setMounted((m) => (m.includes(next) ? m : [...m, next])), CHAT_PRELOAD_GAP_MS);
+    return () => clearTimeout(id);
+  }, [next]);
+
+  return (
+    <>
+      {mounted.map((a) => {
+        const on = a === address;
+        return (
+          <View key={a} pointerEvents={on ? "auto" : "none"} accessibilityElementsHidden={!on} importantForAccessibility={on ? "auto" : "no-hide-descendants"} style={[StyleSheet.absoluteFill, { opacity: on ? 1 : 0 }]}>
+            <ChatView session={session} address={a} agent={world.agents.find((x) => x.address === a)} folder={world.panes.find((p) => p.id === a)?.path} onOpenTerminal={onOpenTerminal} active={on && active} />
+          </View>
+        );
+      })}
+    </>
   );
 }

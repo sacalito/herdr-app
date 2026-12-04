@@ -24,6 +24,17 @@ export function useSettingsOpen(): SettingsSection | null {
   return useSyncExternalStore(subscribe, () => settings, () => null);
 }
 
+/** Desktop: every pane of every tab of the active host, the space shown first (Tabs.tsx). Their terminals and chats are kept ready. */
+let preloadPanes: string[] = [];
+const panesListeners = new Set<() => void>();
+export function setPreloadPanes(list: string[]) {
+  if (list.join("\n") === preloadPanes.join("\n")) return;
+  preloadPanes = list;
+  for (const fn of panesListeners) fn();
+}
+export const usePreloadPanes = (): string[] =>
+  useSyncExternalStore((fn) => (panesListeners.add(fn), () => void panesListeners.delete(fn)), () => preloadPanes, () => preloadPanes);
+
 const lastTab = new Map<string, string>(); // profile \n space -> tab id
 const lastPane = new Map<string, string>(); // profile \n tab -> terminal address
 
