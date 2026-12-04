@@ -25,10 +25,12 @@ export function setPoolMax(n: number | null) {
   const entries = trim(pool.entries, pool.shown?.address);
   if (entries.length !== pool.entries.length) set({ ...pool, entries });
 }
-/** Drops the least recently shown entries past the limit, never `keep`. */
+/** Drops the least recently shown entries past the limit, never `keep`. Preloaded (wanted) ones do not count and stay. */
 function trim(entries: Entry[], keep: string | undefined): Entry[] {
-  while (entries.length > getPoolMax()) {
-    const oldest = entries.reduce((a, b) => (b.address !== keep && (a.address === keep || b.used < a.used) ? b : a));
+  const spare = (e: Entry) => e.address !== keep && !wanted.includes(e.address);
+  while (entries.filter((e) => !wanted.includes(e.address)).length > getPoolMax()) {
+    const oldest = entries.filter(spare).sort((a, b) => a.used - b.used)[0];
+    if (!oldest) break;
     entries = entries.filter((e) => e !== oldest);
   }
   return entries;
@@ -73,17 +75,19 @@ export function showTerminal(slot: number, address: string, rect: PoolRect) {
   // entries keep their order (new ones at the end): the native views are never moved, only added and removed
   const entries = trim(old ? pool.entries.map((e) => (e === old ? { ...e, rect, used: same ? e.used : ++clock } : e)) : [...pool.entries, { address, rect, used: ++clock }], address);
   set({ entries, shown: { slot, address } });
-  // a wanted one dropped to make room for this one comes back once there is room again
+  // the first shown terminal gives the preloaded ones their size
   preloadSoon(PRELOAD_GAP_MS);
 }
 
 /**
- * Keeps these terminals open, hidden, before they are shown (desktop: every tab of the space shown), so the
- * first click on one shows it at once. Added one by one, after a terminal was shown once (their size), up to
- * the pool's size; to make room only a terminal that is neither shown nor wanted is dropped. [] = none.
+ * Keeps these terminals open, hidden, before they are shown (desktop: every tab of every space), so the first
+ * click on one shows it at once. Added one by one, in this order, after a terminal was shown once (their size).
+ * They do not count against the pool's size: all of them stay. [] = none (the ones past the size go).
  */
 export function preloadTerminals(addresses: string[]) {
   wanted = addresses;
+  const entries = trim(pool.entries, pool.shown?.address);
+  if (entries.length !== pool.entries.length) set({ ...pool, entries });
   preloadSoon(0);
 }
 
@@ -99,14 +103,8 @@ function preloadOne() {
   const rect = lastRect;
   const missing = wanted.find((a) => !pool.entries.some((e) => e.address === a));
   if (!rect || !missing) return;
-  let entries = pool.entries;
-  if (entries.length >= getPoolMax()) {
-    const spare = entries.filter((e) => e.address !== pool.shown?.address && !wanted.includes(e.address)).sort((a, b) => a.used - b.used)[0];
-    if (!spare) return;
-    entries = entries.filter((e) => e !== spare);
-  }
-  // used 0: never shown, so first to go and last for Cmd+1..9
-  set({ ...pool, entries: [...entries, { address: missing, rect, used: 0 }] });
+  // used 0: never shown, last for Cmd+1..9
+  set({ ...pool, entries: [...pool.entries, { address: missing, rect, used: 0 }] });
   preloadSoon(PRELOAD_GAP_MS);
 }
 
