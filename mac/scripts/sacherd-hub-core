@@ -7,12 +7,37 @@
 conf=${SACHERD_HUB_ENV:-$HOME/.config/sacherd/hub.env}
 [ -f "$conf" ] && . "$conf"
 [ -n "${SACHERD_HUB:-}" ] || { echo "sacherd-hub-core: set SACHERD_HUB in $conf" >&2; exit 2; }
-q=""
-for a in "$@"; do q="$q '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"; done
-if [ -n "${SACHERD_HUB_CONTAINER:-}" ]; then run="docker exec -i $SACHERD_HUB_CONTAINER herdr-core$q"; else run="herdr-core$q"; fi
-# One SSH connection reused by every call (the app runs a new `herdr-core ...` per panel request).
+
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+in_hub=""
+[ -n "${SACHERD_HUB_CONTAINER:-}" ] && in_hub="docker exec -i $SACHERD_HUB_CONTAINER "
 mkdir -p "$HOME/.ssh/sacherd-mux" && chmod 700 "$HOME/.ssh/sacherd-mux"
-set -- -T -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR -o ServerAliveInterval=15 \
-  -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/sacherd-mux/%C" -o ControlPersist=10m
-[ -n "${SACHERD_HUB_KEY:-}" ] && set -- "$@" -i "$SACHERD_HUB_KEY"
-exec ssh "$@" ${SACHERD_HUB_SSH_OPTS:-} "$SACHERD_HUB" "$run"
+
+# hub <remote command line>: one SSH connection, reused by every call (the app runs a new `herdr-core ...` per request).
+hub() {
+  set -- "$1" -T -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR -o ServerAliveInterval=15 \
+    -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/sacherd-mux/%C" -o ControlPersist=10m
+  line=$1; shift
+  [ -n "${SACHERD_HUB_KEY:-}" ] && set -- "$@" -i "$SACHERD_HUB_KEY"
+  # shellcheck disable=SC2086
+  ssh "$@" ${SACHERD_HUB_SSH_OPTS:-} "$SACHERD_HUB" "$line"
+}
+
+# `put [--json] <terminal> <file>`: the file is on THIS Mac (a pasted image, a dropped file). Copy it into the hub
+# first, let the hub's core send it on to the terminal's machine, then remove the copy.
+if [ "${1:-}" = put ] && [ $# -ge 3 ]; then
+  for last in "$@"; do :; done
+  if [ -f "$last" ]; then
+    name=$(basename "$last" | tr -c 'A-Za-z0-9._-\n' _)
+    dir="/tmp/sacherd-put-$$-$(date +%s)"
+    hub "${in_hub}sh -c $(quote "mkdir -p $dir && cat > $dir/$name")" < "$last" || exit 1
+    q=""; i=0
+    for a in "$@"; do i=$((i + 1)); [ "$i" -lt $# ] && q="$q $(quote "$a")"; done
+    hub "${in_hub}sh -c $(quote "herdr-core$q $dir/$name; s=\$?; rm -rf $dir; exit \$s")" < /dev/null
+    exit $?
+  fi
+fi
+
+q=""
+for a in "$@"; do q="$q $(quote "$a")"; done
+hub "${in_hub}herdr-core$q"
