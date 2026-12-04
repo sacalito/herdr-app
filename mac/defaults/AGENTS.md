@@ -211,6 +211,13 @@ Its + opens a terminal tab at once (`tab.new {space}`); the agents menu is
 on the +'s right click. Its menus open centered (`kind: "dialog"`). Keys can
 run `sh-tabs.new` (agents menu) and `sh-tabs.menu` (the
 shown tab's menu). `win98` ("Herdr 98") is not shipped as a layout.
+Its sidebar is `sh-side`, the shipped `sheet-side` with machine blocks you can
+put in any order: press a machine's header and drag it onto another block (the
+line shows where it lands), or run `sh-side.machine-up` / `sh-side.machine-down`
+for the shown space's machine. That order is this computer's own, in shared
+`"sacherd.machines.order"` (block keys: machine names, `""` for this computer;
+a block never placed follows in the usual order); a space still only moves
+within its machine (`space.move`), which every screen of that core sees.
 
 It also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker).

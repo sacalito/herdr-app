@@ -1,4 +1,28 @@
-# Herdr changelog
+# Sac Herd changelog
+
+Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
+are the Herdr team's.
+
+## [1.0.3] - 2026-12-04
+
+### New
+- **Rearrange the sidebar.** Drag a machine's header to put its block where you want it; the order is kept.
+
+## [1.0.2] - 2026-12-04
+
+### Fixed
+- A new space on your hub starts in the hub's home folder instead of failing with your Mac's folder.
+- Pasted images and dropped files reach the terminal through your hub.
+
+## [1.0.1] - 2026-12-04
+
+### New
+- **Sac Herd updates itself.**
+
+## [1.0.0] - 2026-12-04
+
+### New
+- **Sac Herd for Mac.** Your hub's machines, spaces, agents and terminals in a native Mac window, like the phone app.
 
 ## [0.1.20] - 2026-12-03
 

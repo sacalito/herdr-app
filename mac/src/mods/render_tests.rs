@@ -604,7 +604,7 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
     for entry in &entries {
         for populated in [false, true] {
             let mut values = fixture(populated, props(), updates("current", "current"));
-            if matches!(entry.as_str(), "mods/sheet-side" | "mods/sheet-tabs") {
+            if matches!(entry.as_str(), "mods/sheet-side" | "mods/sh-side" | "mods/sheet-tabs") {
                 values.insert("checking".into(), json!(true));
             }
             describe_with_values(cx, &staged, entry, values, None)
@@ -1252,6 +1252,60 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     assert!(empty.contains(".min_w[Number(0.0)]"), "an empty git tail must not take room from the name: {empty}");
     let icon = lines.iter().find(|l| l.contains("branch.svg")).expect("the worktree space is nested");
     assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
+}
+
+// Sac Herd: a machine's header pressed and dragged onto another block (its header or
+// one of its spaces) takes that block's place; the order is saved in shared state.
+#[gpui::test]
+fn sac_herd_sidebar_drags_machine_blocks_into_a_saved_order(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({"part":"spaces"}), updates("current", "current"));
+    values.insert("checking".into(), json!(true));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-drag.json"))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    herdr_shell::policy::set_default(policy);
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| {
+        RootedView(runtime.try_load(staged.0.join("mods/sh-side"), window, cx).unwrap())
+    });
+    let mut context = VisualTestContext::from_window(window.into(), cx);
+    let order = |calls: &Rc<RefCell<Calls>>| calls.borrow().shared.get("sacherd.machines.order").cloned();
+    let mut drag = |from: f32, to: f32| {
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let (from, to) = (point(px(60.), px(from)), point(px(60.), px(to)));
+        context.simulate_mouse_move(from, None, Modifiers::default());
+        context.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        context.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        context.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        context.run_until_parked();
+    };
+    // Heading 31, then per block a 26 header and a 30 row: this computer 31..87, remote 87..143.
+    assert_eq!(order(&calls), None);
+    // A press and release on one header is a click (a fold), not a move.
+    drag(100., 100.);
+    assert_eq!(order(&calls), None);
+    drag(100., 100.);
+    // The remote header onto this computer's header: remote goes first.
+    drag(100., 44.);
+    assert_eq!(order(&calls), Some(json!(["remote", ""])));
+    // This computer's header (now second) onto the remote block's space row: back in front.
+    drag(100., 72.);
+    assert_eq!(order(&calls), Some(json!(["", "remote"])));
+    // A space dragged onto another machine's block moves nothing: spaces stay on their machine.
+    drag(72., 128.);
+    assert_eq!(order(&calls), Some(json!(["", "remote"])));
+    assert!(!calls.borrow().effects.iter().any(|(name, args)| name == "run" && args.first() == Some(&json!("space.move"))), "{:?}", calls.borrow().effects);
+    context.update(|window, _| window.remove_window());
+    context.run_until_parked();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
 }
 
 #[gpui::test]
