@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -119,12 +119,8 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow) {
-    const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
-      `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
+      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))

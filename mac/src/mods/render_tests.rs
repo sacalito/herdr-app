@@ -134,6 +134,11 @@ struct Calls {
     shared: BTreeMap<String, Value>,
 }
 
+/// What sh-stats' command prints on Linux (/proc/meminfo, then `df -kP /`) and on macOS
+/// (hw.memsize, vm_stat, then df).
+const LINUX_STATS: &str = "MemTotal:       131072000 kB\nMemFree:         2000000 kB\nMemAvailable:   102000000 kB\nCached:         90000000 kB\n--df--\nFilesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/nvme0n1p2   975000000 432000000 493000000      47% /\n";
+const MACOS_STATS: &str = "hw.memsize: 17179869184\nMach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               20000.\nPages active:                            300000.\nPages inactive:                          280000.\nPages wired down:                        150000.\nPages occupied by compressor:            100000.\n--df--\nFilesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/disk3s1s1   482797652 11000000 200000000     6% /\n";
+
 fn updates(app: &str, core: &str) -> Value {
     json!({
         "app": {"version":"0.1.0", "updates":app != "source", "ready": (app == "ready").then_some("0.1.1")},
@@ -247,6 +252,14 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 }
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
+                }
+                // The machine line (sh-stats) asks a machine for its memory and disk: a Linux answer.
+                "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("sh-stats")) => {
+                    Some(json!({"code":0,"stdout":LINUX_STATS,"stderr":""}))
+                }
+                // The same, asked of a hub's own core: base64 of "MemTotal: 2097152 kB\nMemAvailable: 1048576 kB\n".
+                "hc" if first.get(0) == Some(&json!("exec")) && first.as_array().is_some_and(|a| a.last() == Some(&json!("sh-stats"))) => {
+                    Some(json!({"code":0,"stdout":"{\"code\":0,\"stdout\":\"TWVtVG90YWw6IDIwOTcxNTIga0IKTWVtQXZhaWxhYmxlOiAxMDQ4NTc2IGtCCg==\",\"stderr\":\"\"}","stderr":""}))
                 }
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
@@ -1293,12 +1306,37 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     let mut values = fixture(true, json!({"part":"spaces"}), hub());
     values.insert("checking".into(), json!(true));
     let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
-    for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1", "space-dot-s2", "This computer", "remote"] {
+    // The shown space's row has the close button; another row gets it under the pointer.
+    // s1 has a working terminal: its machine dot pulses; s2's (done) is steady.
+    for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1-working", "space-dot-s2", "space-close-s1", "This computer", "remote"] {
         assert!(tree.contains(id), "{id}: {tree}");
     }
-    for gone in ["machine-local", "machine-remote", "machine-add-", "machine-new-", "New space there"] {
+    for gone in ["machine-local", "machine-remote", "machine-add-", "machine-new-", "New space there", "space-close-s2", "space-dot-s2-working"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
+    // Nothing working: every dot is steady. A working terminal in a tab that isn't the space's
+    // shown one still counts.
+    let mut values = fixture(true, json!({"part":"spaces"}), hub());
+    values.insert("checking".into(), json!(true));
+    for pane in values.get_mut("panes").unwrap().as_array_mut().unwrap() { pane["status"] = json!("idle"); }
+    for space in values.get_mut("spaces").unwrap().as_array_mut().unwrap() {
+        space["status"] = json!("idle");
+        space["tabs"][0]["status"] = json!("idle");
+    }
+    let idle = values.clone();
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+    assert!(!tree.contains("-working") && tree.contains("space-dot-s1") && tree.contains("space-dot-s2"), "{tree}");
+    let mut values = idle;
+    values.get_mut("spaces").unwrap()[1]["tabs"].as_array_mut().unwrap().push(json!({"id":"tab3","index":2,"name":"Other","active":false,"status":"idle","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null}));
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p3","terminal":"t3","tab":"tab3","title":"Other","cwd":"/remote/project","branch":null,"status":"working","app":"pi","program":null,"focused":false,"zoomed":false}));
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+    assert!(tree.contains("space-dot-s2-working") && !tree.contains("space-dot-s1-working"), "{tree}");
+
+    // The Agents heading: the title only, no sort button.
+    let mut values = fixture(true, json!({"part":"agents"}), hub());
+    values.insert("checking".into(), json!(true));
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+    assert!(tree.contains("Agents") && !tree.contains("sheet-agent-sort"), "{tree}");
 
     // The footer: Settings only, expanded or folded; no machine menu.
     for width in [280, 44] {
@@ -1321,6 +1359,9 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         context.update(|window, cx| window.draw(cx).clear(cx));
         let (from, to) = (point(px(from.0), px(from.1)), point(px(to.0), px(to.1)));
         context.simulate_mouse_move(from, None, Modifiers::default());
+        // The row under the pointer draws its close button: press what is there now.
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
         context.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
         context.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
         context.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
@@ -1328,6 +1369,19 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     };
     // Heading 31, then a 30 row per space: Local 31..61, Remote (another machine's) 61..91.
     assert_eq!(order(&calls), None);
+    // The x at the right end of the shown space's row (18 wide, inside the list's and the row's
+    // 8 px): it asks to close that space the way the menu's Close does (`space.close` without
+    // `confirmed`, so the app asks first), and neither selects the row nor starts a drag.
+    drag((width - 25., 46.), (width - 25., 46.));
+    assert_eq!(ran(&calls, "space.close"), vec![json!({"id":"s1"})]);
+    // Another row shows its x under the pointer.
+    drag((width - 25., 76.), (width - 25., 76.));
+    assert_eq!(ran(&calls, "space.close"), vec![json!({"id":"s1"}), json!({"id":"s2"})]);
+    assert!(ran(&calls, "space.select").is_empty() && order(&calls).is_none(), "{:?}", calls.borrow().effects);
+    // A press on the x dragged to another row moves nothing either.
+    drag((width - 25., 76.), (60., 46.));
+    assert!(ran(&calls, "space.select").is_empty() && order(&calls).is_none(), "{:?}", calls.borrow().effects);
+    assert_eq!(ran(&calls, "space.close").len(), 2);
     // A press and release on one row selects it, moves nothing.
     drag((60., 76.), (60., 76.));
     assert_eq!(order(&calls), None);
@@ -1482,19 +1536,103 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
+fn settings_have_no_keyboard_section_and_no_layout_to_pick(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for platform in ["linux", "windows", "macos"] {
-        let mut p = props();
-        p["section"] = json!("keyboard");
-        let mut values = fixture(true, p, updates("current", "current"));
-        values.insert("window".into(), json!({"platform":platform}));
-        let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
-        for value in ["auto", "on", "off", "left", "right"] {
-            assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
+        // Asked for the section that is gone, Settings opens on Look.
+        for section in ["keyboard", "look"] {
+            let mut p = props();
+            p["section"] = json!(section);
+            let mut values = fixture(true, p, updates("current", "current"));
+            values.insert("window".into(), json!({"platform":platform}));
+            // Layouts an older version left on disk are not offered either.
+            values.insert("layouts".into(), json!(["sacherd", "main", "terminals", "mine"]));
+            let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
+            for gone in ["st-s-keyboard", "st-option-", "Option key", "st-l-", "Other layouts"] {
+                assert!(!tree.contains(gone), "{platform} {section} {gone}: {tree}");
+            }
+            // The one layout's own options stay.
+            for kept in ["st-s-look", "st-opt-pane_gaps", "Theme"] {
+                assert!(tree.contains(kept), "{platform} {section} {kept}: {tree}");
+            }
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn palette_offers_no_layout_to_pick(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    // Typing "layout" lists what is left for it; a match is drawn in pieces ("Reset", "layout").
+    let mut values = fixture(true, props(), updates("current", "current"));
+    values.insert("layouts".into(), json!(["sacherd", "main", "terminals"]));
+    let tree = describe_with_values(cx, &staged, "frame/palette", values, Some("this.query = 'layout';")).unwrap();
+    for gone in ["text \"Next", "text \"Switch", "text \"Clone", "Sac Herd", "Classic", "Terminals"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    assert!(tree.contains("text \"Reset"), "{tree}");
+}
+
+/// The machine line under the terminals: the shown tab's machine, its memory and disk.
+#[gpui::test]
+fn machine_stats_line_reads_linux_and_macos_and_fails_quietly(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    let remote_shown = |values: &mut BTreeMap<String, Value>| {
+        let spaces = values.get_mut("spaces").unwrap();
+        spaces[0]["active"] = json!(false);
+        spaces[1]["active"] = json!(true);
+    };
+    // Linux (/proc/meminfo + df), on this computer.
+    // (Asked just now, so the fixture's own answer doesn't replace these.)
+    let asked = "this.asked[''] = this.asked.remote = Date.now();";
+    let setup = format!("{asked} this.ingest(null, {});", quoted(LINUX_STATS));
+    let tree = describe(cx, &staged, "mods/sh-stats", true, json!({}), updates("current", "current"), Some(&setup)).unwrap();
+    assert!(tree.contains("This computer \u{b7} RAM 27.7 / 125 GiB (22%) \u{b7} Disk 412 / 930 GiB (44%)"), "{tree}");
+    // macOS (hw.memsize + vm_stat + df), on the shown space's machine: the machine, not the tab.
+    let setup = format!("{asked} this.ingest(null, {}); this.ingest('remote', {});", quoted(LINUX_STATS), quoted(MACOS_STATS));
+    let mut values = fixture(true, json!({}), updates("current", "current"));
+    remote_shown(&mut values);
+    let tree = describe_with_values(cx, &staged, "mods/sh-stats", values, Some(&setup)).unwrap();
+    assert!(tree.contains("remote \u{b7} RAM 8.4 / 16.0 GiB (52%) \u{b7} Disk 270 / 460 GiB (59%)") && !tree.contains("This computer"), "{tree}");
+    // A machine that can't be asked, or answers nonsense: its name and "stats unavailable".
+    for answer in ["null", "'sh: 1: df: not found'"] {
+        let setup = format!("{asked} this.ingest('remote', {answer});");
+        let mut values = fixture(true, json!({}), updates("current", "current"));
+        remote_shown(&mut values);
+        let tree = describe_with_values(cx, &staged, "mods/sh-stats", values, Some(&setup)).unwrap();
+        assert!(tree.contains("remote \u{b7} stats unavailable"), "{answer}: {tree}");
+    }
+    // No space shown: an empty line. Before the first answer: the name alone.
+    let tree = describe(cx, &staged, "mods/sh-stats", false, json!({}), updates("current", "current"), None).unwrap();
+    assert!(tree.contains("sh-stats") && !tree.contains("RAM") && !tree.contains("unavailable"), "{tree}");
+
+    // Asked for real: the machine's own answer is read; a hub's core is asked through hc.
+    let mut hub = updates("current", "current");
+    hub["hub"] = json!("herdr-core runs on your hub (hub.example)");
+    for (update, expected) in [(updates("current", "current"), "This computer \u{b7} RAM 27.7 / 125 GiB (22%) \u{b7} Disk 412 / 930 GiB (44%)"), (hub, "This computer \u{b7} RAM 1.0 / 2.0 GiB (50%)")] {
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let policy = Policy::new()
+            .with_storage_path(staged.0.join("store-stats.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(module(fixture(true, json!({}), update), calls.clone())).unwrap();
+        let root = staged.0.join("mods/sh-stats");
+        let window = cx.add_window(|_, _| Empty);
+        let mut session = window.update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap();
+            session.describe(window, cx).unwrap();
+            session
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            assert!(tree.contains(expected), "{tree}");
+            window.remove_window();
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
     }
 }
 
@@ -1794,8 +1932,10 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         references(&serde_json::from_str::<Value>(&text).unwrap(), &mods);
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
-    // sacherd: the win98 file stays in the tree (upstream's), but is not shipped.
-    layouts.remove("win98");
+    // sacherd: upstream's other layout files stay in the tree, but only Sac Herd's is shipped.
+    for kept in ["main", "terminals", "win98"] {
+        assert!(layouts.remove(kept), "{kept}");
+    }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
     let mod_commands = ["ribbon.next"];
     for text in [

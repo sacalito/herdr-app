@@ -62,7 +62,7 @@ commands. They're rewritten on every start to match this version.
   in the app.
 - **Escape hatch:** `ctrl-alt-shift-escape` always works: it sets the shown
   layout and `keys.json` aside (`*.reset-<time>`) and goes back to the
-  default `main` layout. Nothing can rebind it.
+  shipped `sacherd` layout. Nothing can rebind it.
 
 ## Seeing the window
 
@@ -181,9 +181,20 @@ the highlighted line shows where it will land.
 
 ## Layouts: `layouts/<name>.json`
 
-Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
-through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Herdr"). Its active tab joins
+**Sac Herd has one layout: `sacherd`.** It is the only one shipped and the
+only one shown: a saved choice of another layout is ignored at start,
+Settings, the palette and the menu bar offer no layout to pick, no key is
+bound to `layout.switch`, and `layout.switch` / `layout.clone` do nothing
+(a script gets an error). `shared("layout")` is always `"sacherd"` and
+`layouts()` lists only it. Untouched `main.json` / `terminals.json` files an
+older version installed are removed on start; edited ones stay on disk,
+unused. To change the window, the person asks for a change to Sac Herd
+itself (the layout file and mods in its repo), not for a new layout. What
+follows about several layouts, switching and cloning describes upstream
+Herdr and does not apply.
+
+Each file is one whole window. The layout is `sacherd` ("Sac Herd"), upstream's
+`main` with Sac Herd's own sidebar, tab row and machine line. Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
@@ -200,7 +211,7 @@ color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or
 folded; a person's own fold per agent is kept across restarts, and a
 helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
+`settings.json`'s `layouts.sacherd` as `pane_gaps`, `sidebar_button`,
 `space_marks` and `helpers`. The sidebar remembers its size, and machine
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
@@ -225,8 +236,31 @@ stays under its checkout); no core's own order changes. Its footer holds
 the Settings button only: no machine menu (machines are listed and added in
 Settings > Machines).
 
-It also ships `terminals` ("Terminals", with tabs in the title bar and
-a space picker).
+Each space row ends with a close button (x) while it is the shown space's
+row or the pointer is on it; it takes the git tail's place. It runs
+`space.close {id}` like the row menu's Close, so the app asks first ("Close
+space?"). A press on it neither selects the row nor starts a drag. The
+row's machine dot pulses (`.loop("opacity", …)`, no timer) while any
+terminal in any tab of that space is working (`panes()` status, or the
+space's or a tab's `working` status), and is steady otherwise. The Agents
+heading holds the title and count only: no sort button (the list follows
+shared `"agents.sort"`: priority unless it is `"grouped"`).
+
+Under the terminals, the `stats` block (22 px) shows `sh-stats`: the memory
+and disk use of the machine the shown tab runs on (the machine, not the
+tab), e.g. `debian-desktop · RAM 27.7 / 125 GiB (22%) · Disk 412 / 930 GiB (44%)`.
+It runs one read-only `sh -c` per machine (`exec(..., { on: machine })`;
+this computer: local; a hub's own core: `hc exec`) that prints
+`/proc/meminfo` on Linux (used = MemTotal - MemAvailable) or
+`sysctl hw.memsize` + `vm_stat` on macOS (used = active + wired +
+compressed pages), then `df -kP /` (on macOS used = size - available).
+It asks about every 10 s while the window is visible, one request per
+machine at a time, and keeps each machine's last answer so switching tabs
+shows it at once. A machine that can't be asked shows its name and "stats
+unavailable"; no notification. The parsing is `mods/sh-stats/stats.js`.
+
+Settings has no Keyboard section and no layout picker (Look keeps the
+layout's own options). `terminals` and `main` are not shipped.
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
@@ -1044,7 +1078,7 @@ What's about the user, never a look:
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard.
+  Set it in `settings.json` (Settings has no Keyboard section).
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native

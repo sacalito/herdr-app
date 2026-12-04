@@ -152,17 +152,27 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is Herdr's window (spaces
-/// sidebar, tab bar); `sacherd` is Sac Herd's own (main with the `sh-side` sidebar and the `sh-tabs`
-/// tab row) and the one a new install starts on. sacherd: win98 is not shipped.
-const LAYOUTS: &[(&str, &str)] = &[
-    ("main", include_str!("../defaults/layouts/main.json")),
-    ("sacherd", include_str!("../defaults/layouts/sacherd.json")),
-    ("terminals", include_str!("../defaults/layouts/terminals.json")),
-];
+/// The shipped layout (defaults/layouts): Sac Herd has one, `sacherd` (spaces sidebar `sh-side`,
+/// tab row `sh-tabs`, machine line `sh-stats`). Upstream's `main`, `terminals` and `win98` files
+/// stay in the tree for tests but are not shipped: an untouched copy from an older version is
+/// removed from the person's layouts on start (mods::sync_layouts).
+const LAYOUTS: &[(&str, &str)] = &[("sacherd", include_str!("../defaults/layouts/sacherd.json"))];
 
-/// The layout shown when none was chosen yet, and after the escape hatch.
+/// The one layout Sac Herd shows.
 const START_LAYOUT: &str = "sacherd";
+
+/// Sac Herd shows `sacherd` only: a saved choice of another layout is ignored at start, none is
+/// offered (`layouts()`, the menu bar), and `layout.switch` / `layout.clone` do nothing. Window
+/// tests show layouts of their own, so they run unlocked unless they turn this on.
+#[cfg(test)]
+static LOCK_LAYOUT_IN_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn layout_locked() -> bool {
+    #[cfg(test)]
+    return LOCK_LAYOUT_IN_TESTS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    true
+}
 
 /// Pictures shipped layouts name as their `preview`, written beside them.
 const LAYOUT_PREVIEWS: &[(&str, &str)] = &[];
@@ -175,7 +185,7 @@ fn shipped_layout(name: &str) -> &'static str {
     LAYOUTS.iter().find(|(n, _)| *n == name).unwrap_or(&LAYOUTS[0]).1
 }
 
-/// A layout as shipped (main for names Herdr doesn't ship).
+/// A layout as shipped (Sac Herd's for any other name).
 fn default_layout(name: &str) -> Node {
     serde_json::from_str(shipped_layout(name)).expect("defaults/layouts are valid")
 }
@@ -193,10 +203,12 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
-/// Layout names on disk, in order: main first, then the rest alphabetically.
-/// A layout whose mods are gone (Zen after the update) isn't offered;
-/// `layout.switch {name}` still reaches it.
+/// The layouts on offer: Sac Herd's only. (Unlocked, in tests: the names on disk, Sac Herd's
+/// first, without those whose mods are gone.)
 pub(crate) fn layout_names() -> Vec<String> {
+    if layout_locked() {
+        return vec![START_LAYOUT.to_owned()];
+    }
     let mut names: Vec<String> = std::fs::read_dir(file("layouts"))
         .into_iter()
         .flatten()
@@ -1165,7 +1177,9 @@ impl AppWindow {
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        // Locked: whatever layout was saved (an older version's choice), Sac Herd's shows.
+        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists())
+            .filter(|n| !layout_locked() || n == START_LAYOUT);
         // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or(START_LAYOUT) } else { START_LAYOUT });
@@ -3789,6 +3803,13 @@ impl AppWindow {
                 self.focus_agent(&addr);
             }
             // ---- layout
+            // A key someone still has bound to it does nothing; a script is told why.
+            "layout.switch" | "layout.clone" if layout_locked() => {
+                if !person {
+                    self.fail("Sac Herd has one layout: there is no other to show");
+                }
+                return;
+            }
             "layout.switch" => {
                 self.switch_layout(Self::arg(a, "name"), window, cx);
                 return;
@@ -7059,6 +7080,45 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_is_locked_to_sac_herds() {
+        in_own_process("layout_lock");
+    }
+
+    #[gpui::test]
+    fn layout_lock(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("layout_lock") { return; }
+        let other = json!({"id":"test","type":"row","children":[]});
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", other.clone());
+        // An older version's layouts are still on disk, and one of them was the saved choice.
+        for name in ["main", "terminals"] {
+            std::fs::write(super::layout_path(name), other.to_string()).unwrap();
+        }
+        super::LOCK_LAYOUT_IN_TESTS.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(super::layout_names(), ["sacherd"]);
+        for saved in ["main", "terminals", "test", "gone"] {
+            crate::mods::set_shared("layout".into(), json!(saved));
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.load_initial_layout(window, cx).is_none());
+                assert_eq!(this.layout_name, "sacherd", "saved {saved}");
+            });
+            assert_eq!(crate::mods::shared("layout"), Some(json!("sacherd")));
+        }
+        // No command shows or makes another one.
+        for (command, args) in [("layout.switch", json!({"name":"main"})), ("layout.switch", json!({})), ("layout.clone", json!({"name":"sacherd"})), ("layout.clone", json!({"name":"main","as":"mine"}))] {
+            view.update_in(cx, |this, window, cx| {
+                this.dispatch(command, &args, false, window, cx);
+                assert!(this.reply.take().unwrap()["error"].as_str().unwrap().contains("one layout"), "{command} {args}");
+                // From a key or a click: nothing happens, nothing is shown.
+                this.dispatch(command, &args, true, window, cx);
+                assert!(this.reply.take().is_none(), "{command} {args}");
+                assert_eq!(this.layout_name, "sacherd", "{command} {args}");
+            });
+        }
+        assert!(!super::layout_path("sacherd-copy").exists() && !super::layout_path("mine").exists());
+    }
+
+    #[test]
     fn initial_mods_see_saved_options_and_snapshot() {
         in_own_process("startup_mod_inputs");
     }
@@ -7372,7 +7432,7 @@ export default class Probe extends View {
             (tree, clicks)
         };
 
-        for name in ["test", "main"] {
+        for name in ["test", "sacherd"] {
             for gap in ["off", "4", "6"] {
                 for meter in [false, true] {
                     for command in ["unchanged", "background", "hide-detail"] {
@@ -7435,10 +7495,10 @@ export default class Probe extends View {
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["children"][0]["content"]["pane"]["gap"], 6.0);
         });
 
-        seed(cx, "main", true, "6", true);
-        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"main"}), window, cx));
-        assert_eq!(std::fs::read_to_string(super::layout_path("main")).unwrap(), include_str!("../defaults/layouts/main.json"));
-        assert!(!super::state_path("main").exists());
+        seed(cx, "sacherd", true, "6", true);
+        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"sacherd"}), window, cx));
+        assert_eq!(std::fs::read_to_string(super::layout_path("sacherd")).unwrap(), include_str!("../defaults/layouts/sacherd.json"));
+        assert!(!super::state_path("sacherd").exists());
     }
 
     #[test]
@@ -7633,11 +7693,11 @@ export default class TestSettings extends Settings {
         cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
         assert!(!settings_order(cx));
 
-        let shipped = super::layout_path("main");
+        let shipped = super::layout_path("sacherd");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
         std::fs::write(&shipped, &shipped_text).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.switch_layout(Some("main"), window, cx);
+            this.switch_layout(Some("sacherd"), window, cx);
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
         }));
         round_trip(cx);
@@ -9943,10 +10003,16 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
-        let terminals = super::default_layout("terminals");
+        // Sac Herd ships one layout; any other name gets it too.
+        assert_eq!(super::shipped_layouts(), ["sacherd"]);
+        for name in ["sacherd", "main", "terminals"] {
+            let main = super::default_layout(name);
+            assert!(main.find("main").is_some() && main.find("sidebar").is_some() && main.find("stats").is_some());
+            assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        }
+        // Upstream's other layouts stay in the tree, unshipped, and still parse.
+        let _: super::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let terminals: super::Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
     }

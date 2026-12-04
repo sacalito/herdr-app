@@ -1,7 +1,7 @@
 // The frame's command palette: everything you can do, by name, with its key.
 // Places (spaces, tabs) stay in the picker. Fuzzy: your letters in
 // order, word starts and runs rank higher. Empty: recent first, then every
-// group. Choices are entries of their own ("Layout: Zen"); commands that need
+// group. Choices are entries of their own ("Theme: ink"); commands that need
 // a name ask for it. Mods add entries of their own with `palette` in their
 // mod.json. Enter runs, ↑/↓ move, Esc closes.
 // The app's own mod: rewritten from the binary on every start.
@@ -40,9 +40,7 @@ const NAMED = [
   ["space.close", {}, "Space", "Close space", "workspace kill"],
   ["space.next", {}, "Space", "Next space", "workspace"],
   ["space.prev", {}, "Space", "Previous space", "workspace"],
-  ["layout.switch", {}, "Layout", "Next layout", "look switch"],
   ["layout.reset", {}, "Layout", "Reset layout", "new version default restore herdr's"],
-  ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
   ["mod.clone", {}, "Layout", "Duplicate mod", "clone copy customize"],
   ["terminal.open", {}, "Terminal", "New terminal", "shell"],
   ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
@@ -67,6 +65,7 @@ const NAMED = [
 const HIDDEN = new Set([
   "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
   "terminal.park", "terminal.kill", "terminal.show", "agent.focus", "layout.set", "layout.toggle",
+  "layout.switch", "layout.clone",
   "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
   "tab.settle", "tab.unsettle",
   "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
@@ -151,11 +150,8 @@ function entries(mods = []) {
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+  // Sac Herd has one layout: none to pick here.
   const shown = layouts();
-  for (const l of shown) {
-    const t = { sacherd: "Sac Herd", main: "Classic", terminals: "Terminals" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
-    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
-  }
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
   // light one. A theme named like a layout is that layout's own (as in Settings).
@@ -311,7 +307,7 @@ export default class Palette extends View {
         command: { name: "mod.clone", args: {} },
       } });
     } else {
-      run(e.name, e.name === "layout.clone" && !e.args.name ? { name: shared("layout") ?? "main" } : e.args);
+      run(e.name, e.args);
     }
   }
 

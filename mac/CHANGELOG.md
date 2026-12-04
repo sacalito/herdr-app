@@ -3,6 +3,17 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.5] - 2026-12-04
+
+### New
+- **Machine stats.** The bar under the terminal shows RAM and disk use of the machine the tab runs on.
+- **Close a space from the sidebar.** The × on a space (on hover and on the selected one) asks, then closes it.
+- **A working space pulses.** Its dot pulses while any of its terminals is working.
+
+### Changed
+- One layout only: the layout picker is gone. The machine menu at the bottom of the sidebar, the clock next to
+  Agents and Settings > Keyboard are gone too; machines are in Settings > Machines.
+
 ## [1.0.4] - 2026-12-04
 
 ### New

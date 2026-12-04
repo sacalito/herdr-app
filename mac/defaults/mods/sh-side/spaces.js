@@ -4,8 +4,10 @@
 // `sh-side.space-up` / `sh-side.space-down` for keys; `sh-side.new-space` opens the + menu).
 // Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout.
 // After a space's name, the repo its first terminal is in now, only where unusual: branch,
-// ahead/behind. Agent state lives in the agents list, not here. Click to switch, right-click for
-// its menu, drag to reorder.
+// ahead/behind. Agent state lives in the agents list; here the row's machine dot pulses while a
+// terminal of the space is working. Click to switch, right-click for
+// its menu, drag to reorder. The x on the right (the shown space's row, and the row under the
+// pointer) closes the space after `space.close` asks.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -144,6 +146,7 @@ export class SpaceList {
     this.born = {};
     this.pressed = null;
     this.over = null;
+    this.hovered = null; // the row under the pointer: it shows its close button
     this.heads = []; // the list as last drawn: the id of each top row (a space with its worktrees under it)
     this.headOf = new Map(); // space -> the top row it is drawn under
     this.complete = false; // every machine's spaces are in: one not listed is gone
@@ -438,6 +441,11 @@ export class SpaceList {
       return { name: m ?? "This computer", connected, state: connected ? "connected" : stateText(machine?.state), warn: machine?.keeps_running_after_logout === false };
     };
     const fromAt = this.pressed === null ? -1 : this.heads.indexOf(this.pressed);
+    // Spaces with a working terminal, in any tab: every pane is asked, not the space's one status
+    // (a blocked agent beside a working one would hide it).
+    const { spaceByTab } = spaceLocations(sp, []);
+    const working = new Set(panes().filter(p => p.status === "working").map(p => spaceByTab.get(p.tab)));
+    for (const s of sp) if (s.status === "working" || (s.tabs ?? []).some(tab => tab.status === "working")) working.add(s.id);
     // The list scrolls by its direct children: the active space's row is one of them.
     this.activeAt = rows.findIndex(r => r.w.active);
     const loading = m => {
@@ -453,7 +461,7 @@ export class SpaceList {
     return [...rows.map(r => {
       const fill = markFill(t, colors[r.w.id]);
       const on = where(r.w.machine ?? null);
-      return collapsed ? this.compact(r, t, fill, on) : this.row(r, t, fill, fromAt, on);
+      return collapsed ? this.compact(r, t, fill, on) : this.row(r, t, fill, fromAt, on, working.has(r.w.id));
     }), ...waiting];
   }
 
@@ -487,13 +495,21 @@ export class SpaceList {
   }
 
   // `where`: the row's machine (its name, connection), null when this computer is the only one.
-  row({ w, g, tree, at, head, first, last }, t, fill, fromAt, where) {
+  // `busy`: a terminal in one of the space's tabs is working.
+  row({ w, g, tree, at, head, first, last }, t, fill, fromAt, where, busy) {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
+    // The close button: on the shown space, and on the row under the pointer (not mid-drag).
+    const closable = on || (this.hovered === w.id && this.pressed === null);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
+      .on_hover((over, cx) => {
+        if (over) this.hovered = w.id;
+        else if (this.hovered === w.id) this.hovered = null;
+        cx.notify();
+      })
       .px(8)
       .h(tree ? 28 : 30)
       .flex_none()
@@ -541,13 +557,24 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          // The x takes the git tail's place while it shows (the row under the pointer, the shown space).
+          .child(g && !closable ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(Boolean(where), el => el
             .child(div().id(`space-machine-${w.id}`).flex_initial().max_w(96).truncate().text_size(11).text_color(t.dim)
               .tooltip(where.warn ? `${where.name} · ${where.state} · agents stop when you disconnect` : `${where.name} · ${where.state}`)
               .child(where.name))
             .when(where.warn, el => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("⚠")))
-            .child(div().id(`space-dot-${w.id}`).size(6).rounded(3).flex_none().bg(where.connected ? t.ansi2 : t.dim))),
+            // The dot pulses while any terminal of the space is working (drawn natively: no timer).
+            .child(div().id(busy ? `space-dot-${w.id}-working` : `space-dot-${w.id}`).size(6).rounded(3).flex_none().bg(where.connected ? t.ansi2 : t.dim)
+              .when(busy, dot => dot.loop("opacity", { from: 0.25, to: 1, period: 1400 }))))
+          // Closes the space the way its menu's Close does: `space.close` asks first. Its press
+          // stops here, so it neither selects the row nor starts a drag.
+          .when(closable, el => el.child(h_flex().id(`space-close-${w.id}`).size(18).flex_none().items_center().justify_center().rounded(5)
+            .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+            .accessibility_label("Close space").tooltip("Close space")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { cx.stop_propagation(); run("space.close", { id: w.id }); })
+            .child(svg("mods/pane/close.svg").size(12)))),
       );
   }
 

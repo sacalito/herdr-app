@@ -64,10 +64,8 @@ pub fn dispatch_edit(action: &ShellAction, terminal_focused: bool, window: &mut 
 /// GPUI registers the menu named "Window" as the app's windows menu, so
 /// macOS adds its own window items there (tiling, the window list).
 pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
-    let layout_items = layouts
-        .iter()
-        .map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
-        .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
+    // Sac Herd has one layout: View has no Layout submenu.
+    let _ = (layouts, shown);
     vec![
         Menu::new("Sac Herd").items([
             command("What's New", "app.whats_new"),
@@ -104,7 +102,6 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Find…", "terminal.search"),
         ]),
         Menu::new("View").items([
-            MenuItem::submenu(Menu::new("Layout").items(layout_items)),
             command("Toggle Sidebar", "layout.toggle:sidebar"),
             command("Zoom Pane", "pane.zoom"),
             MenuItem::separator(),
@@ -205,18 +202,13 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_menu_marks_the_shown_layout() {
-        let menus = menus(&["main".into(), "terminals".into()], Some("terminals"));
+    fn the_menu_bar_offers_no_layouts() {
+        let menus = menus(&["sacherd".into()], Some("sacherd"));
         let view = menus.iter().find(|m| m.name == "View").unwrap();
-        let Some(MenuItem::Submenu(layouts)) = view.items.first() else { panic!("View starts with Layout") };
-        let checked: Vec<String> = layouts
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                MenuItem::Action { name, checked: true, .. } => Some(name.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(checked, ["terminals"]);
+        assert!(!view.items.iter().any(|i| matches!(i, MenuItem::Submenu(_))), "View has no Layout submenu");
+        for (title, action) in all(&menus) {
+            let Some(shell) = action.as_any().downcast_ref::<ShellAction>() else { continue };
+            assert!(!shell.id().starts_with("layout.switch"), "{title}");
+        }
     }
 }

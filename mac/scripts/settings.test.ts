@@ -213,38 +213,20 @@ function layoutChoice(view: InstanceType<typeof Settings>) {
   return captureChoice(view, () => view.layoutOptionRows({}));
 }
 
-test("the Layout card follows a pick and brings its options with it", () => {
+test("Look offers no layout to pick: only the one layout's options", () => {
   resetDisk(null);
-  otherLayouts = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [
-    `other-${i}`, { title: `Other ${i}` },
-  ]));
+  otherLayouts = { "other-0": { title: "Other 0" } };
   record = true;
   try {
     const view = new Settings();
-    view.previews = {};
-    view.layoutTitles = Object.fromEntries(Object.entries(otherLayouts).map(([name, { title }]) => [name, title]));
-    const cx = { spawn() {}, notify() {} };
-    const first = view.layoutPicker({}, cx);
-    const firstActive = activeLayout(first, "example");
-    expect(Array.from(renderedItems(firstActive))).toContain("Zebra");
-    expect(control(firstActive, "st-opt-zebra")).toBeDefined();
-    expect(control(firstActive, "st-l-other-0")).toBeUndefined();
-    expect(Array.from(renderedItems(first))).toContain("11");
-    const next = control(first, "st-l-other-0");
-    expect(next).toBeDefined();
-    next!.click!(null, cx);
-
-    const second = view.layoutPicker({}, cx);
-    const active = activeLayout(second, "other-0");
-    expect(Array.from(renderedItems(active))).toContain("Other 0");
-    expect(Array.from(renderedItems(active))).toContain("This layout has no options.");
-    expect(control(second, "st-opt-zebra")).toBeUndefined();
-    expect(control(active, "st-l-example")).toBeUndefined();
-    expect(Array.from(renderedItems(second))).toContain("11");
-
-    otherLayouts = { "other-0": otherLayouts["other-0"], "other-1": otherLayouts["other-1"] };
-    const third = Array.from(renderedItems(view.layoutPicker({}, cx)));
-    expect(third).toContain("2");
+    expect((view as any).layoutPicker).toBeUndefined();
+    const group = view.layoutOptionsGroup({});
+    expect(Array.from(renderedItems(group))).toContain("Zebra");
+    expect(control(group, "st-opt-zebra")).toBeDefined();
+    expect(control(group, "st-l-example")).toBeUndefined();
+    expect(control(group, "st-l-other-0")).toBeUndefined();
+    expect(Array.from(renderedItems(group))).not.toContain("Other layouts");
+    expect(commands).not.toContain("layout.switch");
   } finally {
     record = false;
     otherLayouts = {};
