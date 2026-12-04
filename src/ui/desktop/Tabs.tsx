@@ -1,8 +1,9 @@
 // The tab strip across the top of the desktop layout (Mac), like the Herdr desktop app's: the tabs of the
-// space being looked at. Click = open it, double click = rename, x (or the menu) = close, + = new agent or tab.
+// space being looked at. Click = open it, double click = rename, x (or the menu) = close, + = a new terminal tab,
+// opened at once.
 // Press a tab and drag it sideways to move it: the others slide out of its way, letting go saves the order
 // (tab.move). Held without moving and let go = its menu.
-import { ArrowLeft, ArrowRight, Bot, FolderOpen, LayoutGrid, Pencil, Plus, SquareTerminal, X } from "lucide-react-native";
+import { ArrowLeft, ArrowRight, FolderOpen, LayoutGrid, Pencil, Plus, X } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -129,16 +130,27 @@ export function DesktopTabs() {
     if (box) scroll.current?.scrollTo({ x: Math.max(0, box.x - 60), animated: true });
   }, [shownTab, boxes]);
 
+  // + = a new shell tab right away (no menu), opened as soon as the world has it
+  const [opening, setOpening] = useState<{ profile: string; space: string; before: string[] } | null>(null);
+  useEffect(() => {
+    if (!opening) return;
+    // never showed up: stop waiting
+    const id = setTimeout(() => setOpening(null), 15_000);
+    return () => clearTimeout(id);
+  }, [opening]);
+  if (opening && host?.profile.id === opening.profile) {
+    const sp = host.world.spaces.find((x) => x.id === opening.space);
+    const made = sp?.tabs.find((x) => !opening.before.includes(x.id));
+    const address = made && paneOfTab(host.world, host.profile.id, made);
+    if (address) {
+      setOpening(null);
+      setTimeout(() => nav.pane(host.profile.id, address, "terminal"), 0);
+    }
+  }
   const add = () => {
     if (!host || !space) return;
-    sheet({
-      title: `New in ${space.name}`,
-      actions: [
-        { label: "New agent", icon: Bot, onPress: () => nav.newAgent(host.profile.id, { machine: space.machine, space: space.id }) },
-        { label: "New tab", icon: SquareTerminal, hint: "shell", onPress: () => attempt("New tab", () => host.session.do({ command: "tab.new", args: { space: space.id } })) },
-        { label: "Overview of the space", icon: LayoutGrid, hint: "all tabs, swap panes", onPress: () => nav.space(host.profile.id, space.id) },
-      ],
-    });
+    setOpening({ profile: host.profile.id, space: space.id, before: space.tabs.map((x) => x.id) });
+    void attempt("New tab", () => host.session.do({ command: "tab.new", args: { space: space.id } }).then(() => true)).then((ok) => !ok && setOpening(null));
   };
 
   return (
@@ -151,7 +163,7 @@ export function DesktopTabs() {
                 <TabChip key={tab.id} tab={tab} index={i} count={tabs.length} space={space} host={host} on={tab.id === shownTab} shift={shiftOf(i)} lifted={drag?.id === tab.id} onBox={(box) => void boxes.set(tab.id, box)} onDrag={(dx) => dragTo(tab.id, dx)} onDrop={() => drop(tab.id)} />
               ))}
             </ScrollView>
-            <IconClick icon={Plus} label="New agent or tab" size={16} onPress={add} />
+            <IconClick icon={Plus} label="New terminal" size={16} onPress={add} />
             {!!shown.address && <IconClick icon={FolderOpen} label="Files in this folder" onPress={() => nav.files(host.profile.id, shown.address!)} />}
           </>
         ) : (

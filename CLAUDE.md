@@ -16,7 +16,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   write `t.d(phoneSize, desktopSize)` in shared styles and `t.z(size)` in desktop-only ones (`src/ui/theme.ts`), never
   a second hard-coded size. Terminal on a Mac: no key bar, its menu is in the pane's "...", the wheel / trackpad
   scrolls (`wheel` handler in `tools/terminal/bridge.ts`; the WebView's scroll view is on only there). Tabs are
-  dragged in the strip (`tab.move`). Every pane of every tab of every space has its terminal open already, hidden in the pool
+  dragged in the strip (`tab.move`); its + opens a new terminal tab at once, no menu. Every pane of every tab of every space has its terminal open already, hidden in the pool
   (`preloadTerminals`, from `Tabs.tsx`, 2026-12-03; they do not count against the pool's size): a click on a tab shows it at once. Their chats too: `ChatPool` (`src/app/pane.tsx`) keeps every agent's
   ChatView mounted, hidden at full size, only the shown one `active`. No screen animations on a Mac;
   a pane clicked while a pane is shown = `router.setParams` on the same screen (`useNav`, `src/ui/nav.ts`). Chats are preloaded on every
