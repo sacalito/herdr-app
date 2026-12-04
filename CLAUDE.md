@@ -35,8 +35,14 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 ## mac/ = the native Mac app (Rust, in progress)
 - `mac/` = the Herdr desktop app (`herdrdev/herdr-app`, Apache-2.0: Rust + GPUI + libghostty, JS mods for panels),
   imported 2026-12-04 with `git subtree --squash` (upstream `5878172`), to become Sac Herd for macOS. Goal: every
-  feature and every edit of the Mac desktop layout above, natively. Hub link = SSH to `herdr-core connect` like the
-  phone (`mac/src/hc.rs` `Core::connect`). Ships as a signed DMG (Mac App Store tried too).
+  feature and every edit of the Mac desktop layout above, natively. Ships as a signed DMG (Mac App Store tried too).
+- Hub link (2026-12-04, no Rust change): `"core"` in `~/.config/sacherd/settings.json` = `mac/scripts/sacherd-hub-core`,
+  which runs every herdr-core call on the hub like the phone (`ssh <hub> docker exec -i herdr-web herdr-core <args>`,
+  config `~/.config/sacherd/hub.env`). The hub's machines, spaces and agents all show; "This computer" = the hub's core.
+  A local core + `hc machine add --via` does NOT work: the hub's own core has no spaces, they live on the machines
+  behind it, which a Mac core can't see through the hub. 🚨 The app's "Update herdr-core" / server restart act on the
+  HUB's core through the shim: never press them (to hide when the core is a hub shim, open item).
+- The core doc stays `herdr-app` (same as herdr-web and the phone): that is how the three share spaces and tabs.
 - 🚨 It never touches the iPhone / iPad / Android app: excluded from `tsc` and eslint; never edit root `package.json`,
   `app.json`, `.gitignore`, `plugins/`, `modules/` for it. After any change here, `node tools/ota/ota.mjs runtime ios`
   and `android` must print the same runtimes as before (no new native build, OTA keeps working).

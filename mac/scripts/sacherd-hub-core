@@ -1,0 +1,15 @@
+#!/bin/sh
+# Sac Herd for Mac: the app's "herdr-core" is the hub's core, like the phone app.
+# Set as "core" in ~/.config/sacherd/settings.json; every call (connect, exec --on, doc, ...) runs on the hub:
+#   ssh <hub> docker exec -i <container> herdr-core <args>   (no container: ssh <hub> herdr-core <args>)
+# Config: ~/.config/sacherd/hub.env with SACHERD_HUB=user@host, optional SACHERD_HUB_KEY (ssh key file),
+# SACHERD_HUB_CONTAINER (e.g. herdr-web). stdin/stdout pass through untouched (hc connect is a framed protocol).
+conf=${SACHERD_HUB_ENV:-$HOME/.config/sacherd/hub.env}
+[ -f "$conf" ] && . "$conf"
+[ -n "${SACHERD_HUB:-}" ] || { echo "sacherd-hub-core: set SACHERD_HUB in $conf" >&2; exit 2; }
+q=""
+for a in "$@"; do q="$q '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"; done
+if [ -n "${SACHERD_HUB_CONTAINER:-}" ]; then run="docker exec -i $SACHERD_HUB_CONTAINER herdr-core$q"; else run="herdr-core$q"; fi
+set -- -T -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR -o ServerAliveInterval=15
+[ -n "${SACHERD_HUB_KEY:-}" ] && set -- "$@" -i "$SACHERD_HUB_KEY"
+exec ssh "$@" ${SACHERD_HUB_SSH_OPTS:-} "$SACHERD_HUB" "$run"
