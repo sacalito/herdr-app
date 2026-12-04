@@ -48,7 +48,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Releases = CI `.github/workflows/mac-release.yml` on the Mac mini runners (2026-12-04): commit, then
   `git push origin main:mac-release` = UPDATE. The version is AUTOMATIC (`mac/scripts/sacherd-version.py`: live + 1
   patch, "What's new" from the commit subjects under `mac/` since the last `mac/v*` tag, or a `## [Unreleased]` section
-  you write on top of `mac/CHANGELOG.md`; stamped in CI, never committed; raise `mac/Cargo.toml` by hand only for a
+  you write on top of `mac/CHANGELOG.md` — after that release, rename it to the version in a `changelog: ...` commit,
+  or the next release repeats it; stamped in CI, never committed; raise `mac/Cargo.toml` by hand only for a
   minor/major jump). UPDATE = (tests, package
   signed with Developer ID, publish to the feed, tag `mac/v<v>`; a few minutes). The notarized DMG only when Sacal
   asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,

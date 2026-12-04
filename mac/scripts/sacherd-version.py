@@ -69,7 +69,7 @@ elif not re.search(rf"^## \[{re.escape(version)}\]", log, re.M):
                                   capture_output=True, text=True).stdout.splitlines()
         for s in subjects:
             s = re.sub(r"^mac( \d+\.\d+\.\d+)?:\s*", "", s).strip()
-            if not s or s.startswith(("mac release ci", "claude.md")):
+            if not s or s.startswith(("mac release ci", "claude.md", "changelog")):
                 continue
             items.append(f"- {s[:1].upper()}{s[1:]}")
         body = "### Changed\n" + ("\n".join(items) if items else "- Improvements.")
