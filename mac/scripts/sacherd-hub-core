@@ -10,6 +10,9 @@ conf=${SACHERD_HUB_ENV:-$HOME/.config/sacherd/hub.env}
 q=""
 for a in "$@"; do q="$q '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"; done
 if [ -n "${SACHERD_HUB_CONTAINER:-}" ]; then run="docker exec -i $SACHERD_HUB_CONTAINER herdr-core$q"; else run="herdr-core$q"; fi
-set -- -T -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR -o ServerAliveInterval=15
+# One SSH connection reused by every call (the app runs a new `herdr-core ...` per panel request).
+mkdir -p "$HOME/.ssh/sacherd-mux" && chmod 700 "$HOME/.ssh/sacherd-mux"
+set -- -T -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR -o ServerAliveInterval=15 \
+  -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/sacherd-mux/%C" -o ControlPersist=10m
 [ -n "${SACHERD_HUB_KEY:-}" ] && set -- "$@" -i "$SACHERD_HUB_KEY"
 exec ssh "$@" ${SACHERD_HUB_SSH_OPTS:-} "$SACHERD_HUB" "$run"
