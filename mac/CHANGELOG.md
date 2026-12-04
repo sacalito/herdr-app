@@ -3,6 +3,13 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.4] - 2026-12-04
+
+### New
+- **The sidebar shows only your spaces.** Each space shows its machine and its connection dot; drag any space to
+  any place, the order is kept.
+- **One + for new spaces.** It asks which machine the space goes on.
+
 ## [1.0.3] - 2026-12-04
 
 ### New

@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
-import { coreMachines, DEFAULT_COLOR, PALETTE, machineOrder, markFill, place } from "./spaces.js";
+import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place, spaceTargets } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -95,8 +95,7 @@ export class SidebarMenu {
       if (!next.has(remote)) next.set(remote, null);
     }
     return [
-      // The same order as the sidebar's machine blocks.
-      ...machineOrder([...next.keys()]).map(name => [name, next.get(name)]).map(([name, space]) => ({
+      ...[...next].map(([name, space]) => ({
         label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
         action: () => {
           close();
@@ -107,6 +106,23 @@ export class SidebarMenu {
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
+  }
+
+  // The sidebar's +: the machines a new space can go on, each with its connection dot. Only a
+  // connected one takes it. `options.machines`: what the sidebar knew, until this one's own read is in.
+  newSpace() {
+    const close = () => closeOverlay(props().overlay);
+    const targets = spaceTargets(this.coreMachines ?? this.options.machines);
+    if (!targets.length) return [{ label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } }];
+    return targets.map(({ name, state }) => ({
+      label: name ?? "This computer", icon: name ? "server" : "monitor", dot: state === "connected" ? "ansi2" : "dim",
+      note: state === "connected" ? null : state.replace(/_/g, " "), off: state !== "connected",
+      action: () => {
+        if (state !== "connected") return;
+        close();
+        run("space.new", { machine: name ?? "" });
+      },
+    }));
   }
 
   spaceItems() {
@@ -138,7 +154,7 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "new-space" ? this.newSpace() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
@@ -161,10 +177,12 @@ export class SidebarMenu {
         cx.stop_propagation();
         cx.notify();
       })
+      .when(this.options.menu === "new-space", el => el.child(div().h(24).px(8).flex_none().text_size(11.5).font_medium().text_color(t.dim).child("New space on")))
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .text_color(item.off ? t.dim : t.foreground).when(i === this.at, el => el.bg(t.selected))
+          .when(!item.off, el => el.hover(s => s.bg(t.hover)).cursor_pointer())
           .on_click((_e, cx) => {
             this.at = i;
             item.action();
@@ -173,6 +191,8 @@ export class SidebarMenu {
           .child(icon(item.icon, 14).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
+          .when(Boolean(item.note), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.note)))
+          .when(Boolean(item.dot), el => el.child(div().size(6).rounded(3).flex_none().bg(t[item.dot])))
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];

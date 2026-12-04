@@ -13,7 +13,7 @@ export default class SheetSide extends View {
     this.part = options?.part ?? "spaces";
     const persist = !checking();
     if (this.part === "spaces") {
-      this.spaces = new SpaceList(cx, persist);
+      this.spaces = new SpaceList(cx);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
@@ -93,9 +93,8 @@ export default class SheetSide extends View {
   }
 
   cancelSpaceDrag(cx) {
-    if (this.spaces.pressed === null && this.spaces.block === undefined) return;
+    if (this.spaces.pressed === null) return;
     this.spaces.pressed = this.spaces.over = null;
-    this.spaces.block = this.spaces.blockOver = undefined;
     cx.notify();
   }
 
@@ -117,7 +116,7 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
+        .child(this.button(t, "sheet-new-space", "plus", "New space", () => this.spaces.newSpace())))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {

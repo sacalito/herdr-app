@@ -243,7 +243,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                     .filter(|n| crate::window::shipped_layouts().contains(n))
                     .map(|_| json!("{}")),
                 "hc" if first == json!(["machine", "ls", "--json"]) => {
-                    Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"state\":\"online\"}]}","stderr":""}))
+                    Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"state\":\"connected\"}]}","stderr":""}))
                 }
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
@@ -1254,55 +1254,107 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
 }
 
-// Sac Herd: a machine's header pressed and dragged onto another block (its header or
-// one of its spaces) takes that block's place; the order is saved in shared state.
+// Sac Herd: one flat list of spaces (no machine headers), each row with its machine's name and
+// dot; a row dragged onto another takes its place and the order is saved in shared state; the +
+// asks which machine, and a hub's own core ("This computer") isn't offered.
 #[gpui::test]
-fn sac_herd_sidebar_drags_machine_blocks_into_a_saved_order(cx: &mut TestAppContext) {
+fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
 
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    let mut values = fixture(true, json!({"part":"spaces"}), updates("current", "current"));
+    let hub = || {
+        let mut update = updates("current", "current");
+        update["hub"] = json!("herdr-core runs on your hub (hub.example)");
+        update
+    };
+    let load = |cx: &mut TestAppContext, name: &str, props: Value, update: Value| {
+        let mut values = fixture(true, props, update);
+        values.insert("checking".into(), json!(true));
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let policy = Policy::new()
+            .with_storage_path(staged.0.join(format!("store-{name}.json")))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(module(values, calls.clone()))
+            .unwrap();
+        herdr_shell::policy::set_default(policy);
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|window, cx| {
+            RootedView(runtime.try_load(staged.0.join("mods/sh-side"), window, cx).unwrap())
+        });
+        (window, calls)
+    };
+    let ran = |calls: &Rc<RefCell<Calls>>, name: &str| -> Vec<Value> {
+        calls.borrow().effects.iter().filter(|(effect, args)| effect == "run" && args.first() == Some(&json!(name)))
+            .map(|(_, args)| args.get(1).cloned().unwrap_or(Value::Null)).collect()
+    };
+
+    // The list: spaces only, machine and dot on the row.
+    let mut values = fixture(true, json!({"part":"spaces"}), hub());
     values.insert("checking".into(), json!(true));
-    let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new()
-        .with_storage_path(staged.0.join("store-drag.json"))
-        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(module(values, calls.clone()))
-        .unwrap();
-    herdr_shell::policy::set_default(policy);
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(staged.0.join("mods/sh-side"), window, cx).unwrap())
-    });
+    let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+    for id in ["space-s1", "space-s2", "space-machine-s1", "space-machine-s2", "space-dot-s1", "space-dot-s2", "This computer", "remote"] {
+        assert!(tree.contains(id), "{id}: {tree}");
+    }
+    for gone in ["machine-local", "machine-remote", "machine-add-", "machine-new-", "New space there"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+
+    let (window, calls) = load(cx, "drag", json!({"part":"spaces"}), hub());
     let mut context = VisualTestContext::from_window(window.into(), cx);
-    let order = |calls: &Rc<RefCell<Calls>>| calls.borrow().shared.get("sacherd.machines.order").cloned();
-    let mut drag = |from: f32, to: f32| {
+    let width = f32::from(context.update(|window, _| window.viewport_size().width));
+    let order = |calls: &Rc<RefCell<Calls>>| calls.borrow().shared.get("sacherd.spaces.order").cloned();
+    let mut drag = |from: (f32, f32), to: (f32, f32)| {
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
-        let (from, to) = (point(px(60.), px(from)), point(px(60.), px(to)));
+        let (from, to) = (point(px(from.0), px(from.1)), point(px(to.0), px(to.1)));
         context.simulate_mouse_move(from, None, Modifiers::default());
         context.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
         context.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
         context.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
         context.run_until_parked();
     };
-    // Heading 31, then per block a 26 header and a 30 row: this computer 31..87, remote 87..143.
+    // Heading 31, then a 30 row per space: Local 31..61, Remote (another machine's) 61..91.
     assert_eq!(order(&calls), None);
-    // A press and release on one header is a click (a fold), not a move.
-    drag(100., 100.);
+    // A press and release on one row selects it, moves nothing.
+    drag((60., 76.), (60., 76.));
     assert_eq!(order(&calls), None);
-    drag(100., 100.);
-    // The remote header onto this computer's header: remote goes first.
-    drag(100., 44.);
-    assert_eq!(order(&calls), Some(json!(["remote", ""])));
-    // This computer's header (now second) onto the remote block's space row: back in front.
-    drag(100., 72.);
-    assert_eq!(order(&calls), Some(json!(["", "remote"])));
-    // A space dragged onto another machine's block moves nothing: spaces stay on their machine.
-    drag(72., 128.);
-    assert_eq!(order(&calls), Some(json!(["", "remote"])));
-    assert!(!calls.borrow().effects.iter().any(|(name, args)| name == "run" && args.first() == Some(&json!("space.move"))), "{:?}", calls.borrow().effects);
+    assert_eq!(ran(&calls, "space.select"), vec![json!({"id":"s2"})]);
+    // Remote onto Local, across machines: it goes first.
+    drag((60., 76.), (60., 46.));
+    assert_eq!(order(&calls), Some(json!(["s2", "s1"])));
+    // Remote (now first) onto Local: back to second.
+    drag((60., 46.), (60., 76.));
+    assert_eq!(order(&calls), Some(json!(["s1", "s2"])));
+    // The order is this computer's own: no core is asked to move a space.
+    assert!(ran(&calls, "space.move").is_empty(), "{:?}", calls.borrow().effects);
+    // The one + (right end of the heading) opens the machine picker, centered.
+    drag((width - 29., 16.), (width - 29., 16.));
+    let opened = calls.borrow().effects.iter().find(|(name, _)| name == "openOverlay").map(|(_, args)| args[0].clone());
+    let opened = opened.unwrap_or_else(|| panic!("{:?}", calls.borrow().effects));
+    assert_eq!((&opened["mod"], &opened["kind"], &opened["props"]["menu"]), (&json!("sh-side"), &json!("dialog"), &json!("new-space")), "{opened}");
+    assert!(ran(&calls, "space.new").is_empty(), "{:?}", calls.borrow().effects);
+    context.update(|window, _| window.remove_window());
+    context.run_until_parked();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+
+    // The picker: every machine; not "This computer" when the core is a hub's.
+    for (update, local) in [(updates("current", "current"), true), (hub(), false)] {
+        let mut values = fixture(true, json!({"menu":"new-space","overlay":"o1"}), update);
+        values.insert("checking".into(), json!(true));
+        let tree = describe_with_values(cx, &staged, "mods/sh-side", values, None).unwrap();
+        assert!(tree.contains("New space on") && tree.contains("remote"), "{tree}");
+        assert_eq!(tree.contains("This computer"), local, "{tree}");
+    }
+    // Picking a machine makes the space there, as its own + did.
+    let (window, calls) = load(cx, "pick", json!({"menu":"new-space","overlay":"o1"}), hub());
+    let mut context = VisualTestContext::from_window(window.into(), cx);
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    // Padding 5, the "New space on" line 24, then 31 a machine: remote is the first.
+    context.simulate_click(point(px(60.), px(44.)), Modifiers::default());
+    context.run_until_parked();
+    assert_eq!(ran(&calls, "space.new"), vec![json!({"machine":"remote"})], "{:?}", calls.borrow().effects);
     context.update(|window, _| window.remove_window());
     context.run_until_parked();
     assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
