@@ -535,38 +535,78 @@ class Session implements HerdrSession, SessionExtras {
     return r.text ?? "";
   }
 
+  /**
+   * hc gives a terminal the size of its active viewer (last focused/typing: herdr-web, the Mac app, another phone)
+   * and tells only watch-only viewers when it changes. So the screen comes from a watch-only attach with
+   * `resize_notifications` (RESIZE before the repaint at that size, handed on with `onSize`), and keys, resize and
+   * focus go on a normal attach whose output is dropped. A path without notifications (an old core): the normal
+   * attach's output, as before.
+   */
   async attach(address: string, opts: { cols: number; rows: number; history?: number }): Promise<TermStream> {
     const hc = this.need();
+    const params = { terminal: address, cols: opts.cols, rows: opts.rows, history: Math.min(10_000, Math.max(0, Math.floor(opts.history ?? 500))) };
     const dataCbs: ((b: Uint8Array) => void)[] = [];
+    const sizeCbs: ((cols: number, rows: number) => void)[] = [];
     const closeCbs: ((r: string) => void)[] = [];
-    // output before the UI registered (the history replay comes at once) is held for it
-    let held: Uint8Array[] | null = [];
+    // output before the UI registered (the history replay comes at once) is held for it, sizes in order with it
+    let held: (Uint8Array | [number, number])[] | null = [];
     let closedWith: string | null = null;
     let ch: Channel | null = null;
-    const { channel } = await hc.open(
-      "terminal.attach",
-      { terminal: address, cols: opts.cols, rows: opts.rows, history: Math.min(10_000, Math.max(0, Math.floor(opts.history ?? 500))) },
-      {
-        onData: (b) => {
-          if (held) held.push(b);
-          else for (const cb of dataCbs) cb(b);
-        },
-        onClose: (reason) => {
-          const code = typeof reason?.exit_code === "number" ? reason.exit_code : null;
-          closedWith = code === null ? String(reason?.reason ?? "detached") : `exit ${code}`;
-          for (const cb of closeCbs) cb(closedWith);
-        },
-      },
-    );
-    ch = channel;
+    let watch: Channel | null = null;
+    const out = (x: Uint8Array | [number, number]) => {
+      if (held) held.push(x);
+      else if (x instanceof Uint8Array) for (const cb of dataCbs) cb(x);
+      else for (const cb of sizeCbs) cb(x[0], x[1]);
+    };
+    const onClose = (reason: Record<string, unknown> | null) => {
+      if (closedWith !== null) return;
+      const code = typeof reason?.exit_code === "number" ? reason.exit_code : null;
+      closedWith = code === null ? String(reason?.reason ?? "detached") : `exit ${code}`;
+      ch?.close();
+      watch?.close();
+      for (const cb of closeCbs) cb(closedWith);
+    };
+    // the watch-only attach's frames come before its answer says whether hc notifies sizes: kept until then
+    let watching: boolean | null = null;
+    const early: (Uint8Array | [number, number])[] = [];
+    const watched = (x: Uint8Array | [number, number]) => {
+      if (watching === null) early.push(x);
+      else if (watching) out(x);
+    };
+    let w: { result: { resize_notifications?: boolean }; channel: Channel } | null = null;
+    try {
+      w = await hc.open<{ resize_notifications?: boolean }>(
+        "terminal.attach",
+        { ...params, observe: true, resize_notifications: true },
+        { onData: (b) => watched(b), onResize: (c, r) => watched([c, r]), onClose },
+      );
+    } catch {
+      // an old core without observe: the normal attach alone
+    }
+    watching = w?.result?.resize_notifications === true;
+    if (w && !watching) w.channel.close();
+    if (watching) {
+      watch = w!.channel;
+      for (const x of early.splice(0)) out(x);
+    }
+    try {
+      ({ channel: ch } = await hc.open("terminal.attach", params, { onData: (b) => !watching && out(b), onClose }));
+    } catch (e) {
+      watch?.close();
+      throw e;
+    }
+    if (closedWith !== null) ch.close();
     return {
       onData(cb) {
         dataCbs.push(cb);
         if (held) {
           const h = held;
           held = null;
-          for (const b of h) cb(b);
+          for (const x of h) out(x);
         }
+      },
+      onSize(cb) {
+        sizeCbs.push(cb);
       },
       onClose(cb) {
         closeCbs.push(cb);
@@ -577,7 +617,10 @@ class Session implements HerdrSession, SessionExtras {
         if (cols > 0 && rows > 0) ch!.resize(cols, rows);
       },
       focus: (on) => ch!.focus(on),
-      close: () => ch!.close(),
+      close: () => {
+        ch!.close();
+        watch?.close();
+      },
     };
   }
 

@@ -377,6 +377,12 @@ export function TerminalView({
           // wipe the old screen; the replay is drawn hidden and shown once it is all there ("shown")
           send({ t: "begin", keep });
           setStatus({ kind: "busy", text: "Loading history" });
+          // another viewer's size (herdr-web, the Mac app): the output queued so far goes first, it was drawn
+          // at the old size. Registered before onData, which hands on what came during the attach.
+          s.onSize?.((cols, rows) => {
+            flush();
+            send({ t: "size", cols, rows });
+          });
           s.onData(push);
           s.onClose((reason) => {
             if (gone || mine !== s) return;

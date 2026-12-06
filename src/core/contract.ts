@@ -191,6 +191,11 @@ export interface ChatFeed {
 export interface TermStream {
   /** program output, raw bytes for xterm.js; the first chunk is the history replay */
   onData(cb: (bytes: Uint8Array) => void): void;
+  /**
+   * The shared terminal's size now (hc's RESIZE, in order with the output; register before onData). Another viewer
+   * may be the active one, and the program then draws for its size. Never called on a path without notifications.
+   */
+  onSize?(cb: (cols: number, rows: number) => void): void;
   onClose(cb: (reason: string) => void): void;
   /** keys typed, raw bytes */
   write(bytes: Uint8Array | string): void;

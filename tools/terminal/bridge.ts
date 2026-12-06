@@ -478,15 +478,38 @@ function schedule() {
 
 let pinching = false;
 let lastSize = "";
+/**
+ * The shared terminal's real size, from hc (React Native's "size"): another viewer (herdr-web, the Mac app) may be
+ * the active one, and the program then draws for its size. xterm is kept at that size, not at what fits, or the
+ * program's output lands in the wrong columns. null = not told (an old core): what fits, as before.
+ */
+let hcSize: { cols: number; rows: number } | null = null;
+function sizeTo(cols: number, rows: number) {
+  if (cols === t.cols && rows === t.rows) return;
+  const atBottom = t.buffer.active.viewportY >= t.buffer.active.baseY;
+  t.resize(cols, rows);
+  if (atBottom) t.scrollToBottom();
+}
 function refit(report = true) {
   if (!t.element || !el.clientWidth || !el.clientHeight) return;
-  const atBottom = t.buffer.active.viewportY >= t.buffer.active.baseY;
-  fit.fit();
-  if (atBottom) t.scrollToBottom();
-  const size = `${t.cols}x${t.rows}`;
+  const fits = fit.proposeDimensions();
+  if (!fits || !(fits.cols > 0) || !(fits.rows > 0)) return;
+  // a pinch shows the new font at what fits; once it ends, React Native resizes and hc answers with the size
+  const want = pinching ? fits : (hcSize ?? fits);
+  sizeTo(want.cols, want.rows);
+  const size = `${fits.cols}x${fits.rows}`;
   if (!report || pinching || size === lastSize) return;
   lastSize = size;
-  post({ t: "resize", cols: t.cols, rows: t.rows });
+  post({ t: "resize", cols: fits.cols, rows: fits.rows });
+}
+/** hc says the terminal is this size now: applied after the output already queued (drawn at the old size). */
+function hcResized(cols: number, rows: number) {
+  scheduled = true;
+  flush();
+  t.write("", () => {
+    hcSize = { cols, rows };
+    sizeTo(cols, rows);
+  });
 }
 function setFont(size: number) {
   size = clampFont(size);
@@ -762,6 +785,8 @@ function recv(m: ToPage) {
       return t.focus();
     case "blur":
       return t.blur();
+    case "size":
+      return hcResized(m.cols, m.rows);
     case "fit":
       // sent when the view is shown: a lost WebGL context gets another try, the screen is drawn again
       repaint();

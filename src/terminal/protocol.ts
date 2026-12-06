@@ -107,6 +107,8 @@ export type ToPage =
   | { t: "focus" }
   | { t: "blur" }
   | { t: "fit" }
+  /** the shared terminal's size now (hc's RESIZE): xterm keeps that size, so output from another viewer's size fits */
+  | { t: "size"; cols: number; rows: number }
   | { t: "font"; size: number }
   | { t: "theme"; theme: TermTheme }
   | { t: "bottom" }
