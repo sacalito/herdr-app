@@ -531,6 +531,12 @@ Show what this release brought (it opens once by itself after an update).
 
 No arguments.
 
+## `app.reconnect`
+
+Try the connection to herdr-core again now, while it is lost (the Disconnected notice's click; otherwise the app retries by itself after 1 s, 2 s, 4 s … at most 30 s, and at once when the computer wakes up or the network comes back).
+
+No arguments.
+
 ## `app.feedback`
 
 Draft feedback for the person to review and send (from: person or agent).

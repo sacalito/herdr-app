@@ -1,6 +1,7 @@
 // Windows: a window app, but tests inherit Cargo's console for their child processes.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod attention;
 mod badge;
 mod bench;
 mod commands;
@@ -26,13 +27,16 @@ mod macos_check;
 mod mods;
 mod mod_files;
 mod process_cwd;
+mod notify;
 mod programs;
+mod reconnect;
 mod remote_shell;
 mod settings;
 mod sh_files;
 mod setup;
 mod sound;
 mod spawn;
+mod status_item;
 mod sprites;
 mod telemetry;
 mod feedback;

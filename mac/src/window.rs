@@ -5,6 +5,7 @@
 //! anything: keys, mods, menus and agents all run them.
 
 use crate::hc::Core;
+mod attention_clicks;
 mod corners;
 mod floats;
 mod movable;
@@ -899,26 +900,39 @@ impl AppWindow {
                 let Ok(core) = this.update(cx, |this, _| this.core.clone()) else { break };
                 core.closed().await;
                 tracing::warn!("lost the core; reconnecting");
+                crate::reconnect::watch_system();
                 crate::telemetry::count("core_lost");
                 let mut failures = 0u32;
-                let notice = crate::wsl::active().map(|_| mods::new_overlay_id());
+                let mut reason: Option<String> = None;
+                // The banner up now: (its overlay, what it says). It stays until the core is back.
+                let mut notice: Option<(String, (String, String))> = None;
                 let fresh = loop {
                     let (delay, message) = reconnect_wait(crate::wsl::active(), failures);
-                    if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
+                    let banner = crate::reconnect::banner(failures, message, reason.as_deref());
+                    if let Some(banner) = banner && notice.as_ref().is_none_or(|(_, shown)| *shown != banner) {
+                        // A new overlay each time: a clicked banner closes its own a moment later.
+                        let (id, old) = (mods::new_overlay_id(), notice.take().map(|(id, _)| id));
                         if this.update_in(cx, |this, window, cx| {
+                            if let Some(old) = &old { this.close_overlay(old, window, cx); }
                             this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Sac Herd will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                "title":banner.0, "body":banner.1, "level":"warning", "timeout":DISCONNECTED_BANNER_MS,
+                                "action":{"name":"app.reconnect"}
                             }}), window, cx);
                         }).is_err() { return; }
+                        notice = Some((id, banner));
                     }
-                    cx.background_executor().timer(delay).await;
-                    if let Ok(core) = cx.background_executor().spawn(async { Core::connect() }).await {
-                        break core;
+                    // Cut short by the banner's click, the Mac waking up or the network coming back.
+                    let asked = crate::reconnect::wait(cx.background_executor(), delay).await;
+                    match cx.background_executor().spawn(async { Core::connect() }).await {
+                        Ok(core) => break core,
+                        Err(e) => reason = Some(format!("{e:#}")),
                     }
-                    failures = failures.saturating_add(1);
+                    // Asked to try now: quick tries again, and the banner back if the click closed it.
+                    failures = if asked { 1 } else { failures.saturating_add(1) };
+                    if asked && let Some((_, shown)) = &mut notice { shown.0.clear(); }
                 };
                 if this.update_in(cx, |this, window, cx| {
-                    if let Some(id) = &notice { this.close_overlay(id, window, cx); }
+                    if let Some((id, _)) = &notice { this.close_overlay(id, window, cx); }
                     this.reconnected(fresh, cx);
                 }).is_err() {
                     break;
@@ -2217,6 +2231,7 @@ impl AppWindow {
         })).collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_spaces(Value::Array(spaces));
+        crate::attention::sync(&agents, self.window_active);
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
@@ -2612,6 +2627,9 @@ impl AppWindow {
         if looking {
             return;
         }
+        if alert == model::Alert::Blocked {
+            crate::badge::bounce();
+        }
         let rec = self.live.get(addr);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
         let name = rec
@@ -2628,6 +2646,15 @@ impl AppWindow {
             model::Alert::Blocked => (format!("{name} needs you"), "error"),
             model::Alert::Done => (format!("{name} finished"), "info"),
         };
+        // Outside the window too: it may be hidden or on another Space.
+        crate::notify::post(crate::notify::Note {
+            address: addr.to_owned(), title: title.clone(), body: place.clone(),
+            posted: crate::notify::Posted {
+                kind: if alert == model::Alert::Blocked { "blocked" } else { "done" }.into(),
+                turn: rec.and_then(|r| r.get("turn")).and_then(Value::as_u64).unwrap_or(0),
+                since: rec.and_then(crate::hc::agent_since),
+            },
+        });
         let notification = json!({
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
@@ -3966,6 +3993,10 @@ impl AppWindow {
                 self.open_whats_new(true, window, cx);
                 return;
             }
+            "app.reconnect" => {
+                crate::reconnect::now();
+                return;
+            }
             "app.palette" => {
                 // Once: a second press closes the palette instead of stacking another.
                 if self.overlays.iter().any(|o| o.id == "palette") {
@@ -4458,6 +4489,7 @@ impl AppWindow {
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Sac Herd")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
+            Request::Attention(event) => self.attention_clicked(event, window, cx),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -5922,9 +5954,12 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
             Duration::from_secs(u64::from(failures.saturating_add(1).min(5))),
             (failures >= 3).then(|| format!("Waiting for WSL ({distro})…")),
         ),
-        None => (Duration::from_secs(1), None),
+        None => (crate::reconnect::backoff(failures), None),
     }
 }
+
+/// The "Disconnected" toast stays until the core is back: a week is forever here.
+const DISCONNECTED_BANNER_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
 
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
@@ -6401,7 +6436,8 @@ mod tests {
         assert_eq!(super::reconnect_wait(Some("Ubuntu"), 2), (Duration::from_secs(3), None));
         assert_eq!(super::reconnect_wait(Some("Ubuntu"), 3), (Duration::from_secs(4), Some("Waiting for WSL (Ubuntu)…".into())));
         assert_eq!(super::reconnect_wait(Some("Ubuntu"), u32::MAX).0, Duration::from_secs(5));
-        assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
+        assert_eq!(super::reconnect_wait(None, 0), (Duration::from_secs(1), None));
+        assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(30), None));
     }
 
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};

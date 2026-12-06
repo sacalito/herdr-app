@@ -1024,7 +1024,7 @@ The main ones:
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
   (sections: `look`, `machines`, `alerts`, `updates`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
-  never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
+  never one a package manager owns), `app.welcome`, `app.whats_new`, `app.reconnect` (try the lost herdr-core connection again now; the app retries by itself after 1 s, 2 s, 4 s … at most 30 s, at once when the computer wakes or the network returns, and shows a Disconnected notice whose click does this), `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
@@ -1191,6 +1191,13 @@ What's about the user, never a look:
   click still selects the word or line, and a program that tracks the mouse
   (tmux mouse mode, vim, btop) gets the click. Cmd+click (Ctrl+click elsewhere)
   opens links in every case. `false` leaves only that.
+- `menu_bar`: `false` removes Sac Herd's menu bar item (macOS; default `true`).
+  It shows how many agents need you (only the icon at none) and lists every
+  agent by state (Needs you, Working, Done, Idle) with its space, tab and
+  machine: a click shows the window on that agent. It stays there while the
+  window is hidden (the red button hides the app). The Dock badge shows the
+  same count, and the Dock icon bounces once when an agent starts needing you
+  while another app is in front.
 - `pane_scrollbars`: `false` hides the scroll position thumb at a terminal
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and

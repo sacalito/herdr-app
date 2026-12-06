@@ -23,11 +23,24 @@ pub fn set(text: Option<&str>) {
     }
 }
 
+/// Bounces the Dock icon once (macOS), unless the app is in front. Runs on the UI thread.
+pub fn bounce() {
+    platform::bounce();
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
     use objc2_foundation::NSString;
+
+    pub fn bounce() {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let app = NSApplication::sharedApplication(mtm);
+        if !app.isActive() {
+            app.requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+        }
+    }
 
     pub fn set(text: Option<&str>) {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -42,4 +55,5 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     pub fn set(_text: Option<&str>) {}
+    pub fn bounce() {}
 }
