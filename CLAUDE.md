@@ -62,6 +62,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   Install on a Mac: `mac/scripts/sacherd-install.sh [name=user@host ...]` or `--hub ...` (see Connection).
   Version: automatic in CI (above); `mac/Cargo.toml` holds the floor (Sac Herd's own, 1.x); an upstream subtree pull
   that changes it keeps ours.
+- Tests like CI: `T=$(mktemp -d); HERDR_APP_HOME=$T cargo test --locked --bin herdr-app`. Without it the tests read the
+  real `~/.config/sacherd` (hub mode on the Mac mini) and 2 fail (`terminal_folders_retry_…`, `managed_cores_report_…`).
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
   mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
 
