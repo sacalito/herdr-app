@@ -54,8 +54,8 @@ these again (and what the pull adds beside them):
   `defaults/mods/terminals-pane/`, `defaults/mods/workspace-status/` (and
   their tests in `src/mods/render_tests.rs`, `src/settings.rs`,
   `src/window.rs`). `defaults/layouts/main.json` and its mods stay: tests
-  use them. `defaults/mods/win98/` stays: `THIRD-PARTY-NOTICES` and
-  `licenses/inventory.json` name its font licenses.
+  use them. `defaults/mods/win98/` and `licenses/CC-BY-SA-3.0.txt` (its font
+  license; entries cut from `licenses/inventory.json` + `THIRD-PARTY-NOTICES`).
 - Upstream CI and release files: `.github/` (workflows, issue templates,
   dependabot), `scripts/ci-apt`, `scripts/ci-sources`, `scripts/test-base`,
   `scripts/gpui-base.Cargo.lock`, `scripts/test_distribution.py`.
