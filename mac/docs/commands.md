@@ -537,15 +537,6 @@ Try the connection to herdr-core again now, while it is lost (the Disconnected n
 
 No arguments.
 
-## `app.feedback`
-
-Draft feedback for the person to review and send (from: person or agent).
-
-| Argument | Required |
-|---|---|
-| `message` | no |
-| `from` | no |
-
 ## `app.palette`
 
 Toggle the command palette: every command by name, with its key; calling again closes it.

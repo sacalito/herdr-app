@@ -1,5 +1,3 @@
-set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
-
 default:
     @just --list
 
@@ -50,20 +48,6 @@ pre-release: test docs-check
 build:
     cargo build --locked
 
-# Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside herdr-shell).
-[linux]
-test-base *args:
-    bash scripts/test-base {{args}}
-
-[linux]
-test:
-    bun install --frozen-lockfile
-    bun run test:scripts
-    cargo test --locked -p herdr-app -p herdr-shell
-    bash scripts/test-base
-
-[macos]
-[windows]
 test:
     bun install --frozen-lockfile
     bun run test:scripts
@@ -82,14 +66,5 @@ docs-check: build
     bun test scripts/docs.test.ts
     bun scripts/docs.ts check
 
-[linux]
-install:
-    bash scripts/install-linux
-
-[macos]
 install:
     bash scripts/install-macos
-
-[windows]
-install:
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1

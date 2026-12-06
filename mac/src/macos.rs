@@ -126,8 +126,6 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
         Menu::new("Help").items([
             command("Keyboard Shortcuts", "app.help"),
             command("Welcome to Sac Herd", "app.welcome"),
-            MenuItem::separator(),
-            command("Send Feedback…", "app.feedback"),
         ]),
     ]
 }

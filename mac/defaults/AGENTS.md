@@ -79,7 +79,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 
 | File | What it decides | Applied |
 |---|---|---|
-| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
+| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`sacherd`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
@@ -87,6 +87,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
+| `last-crash.json` | the report of the last crash, waiting to be sent at the next start (release builds only; `src/crash.rs`) | written by Sac Herd, deleted once sent |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr |
 
@@ -223,7 +224,7 @@ window with the `sh-tabs` tab row instead of `sheet-tabs`.
 Its + opens a terminal tab at once (`tab.new {space}`); the agents menu is
 on the +'s right click. Its menus open centered (`kind: "dialog"`). Keys can
 run `sh-tabs.new` (agents menu) and `sh-tabs.menu` (the
-shown tab's menu). `win98` ("Herdr 98") is not shipped as a layout.
+shown tab's menu).
 Its sidebar is `sh-side`, the shipped `sheet-side` with one flat list of
 spaces: no machine headers. Once there is more than this computer, each row
 ends with its machine's name and that machine's connection dot. The one + by
@@ -340,7 +341,7 @@ a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFe
   (`sh-files.reload`). The pane keeps no open file per tab.
 
 Settings has no Keyboard section and no layout picker (Look keeps the
-layout's own options). `terminals` and `main` are not shipped.
+layout's own options). Upstream's `main`, `terminals` and `win98` layouts are not shipped.
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
@@ -351,7 +352,7 @@ panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
 
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
-`pane`, `workspace-chrome`, and `workspace-status` mods.
+`pane` and `workspace-chrome` mods.
 
 **Herdr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
@@ -618,9 +619,9 @@ layout's look and a block can differ:
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
-  are upgraded to readable terminal colors; edited theme files are kept.
-  A theme named like a layout (`themes/win98.json`) is
+  `atom-one-dark`. The original unedited Atom One Dark theme file
+  is upgraded to readable terminal colors; edited theme files are kept.
+  A theme named like a layout (`themes/<layout>.json`) is
   that layout's own: Settings offers it only there.
 - `terminal_line_height`: row height multiplier (default 1, clamped to 0.8..2).
   Text stays centred; joining characters, cursors and images follow the rows.
@@ -648,8 +649,7 @@ layout's look and a block can differ:
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
   folder (or the home's `fonts/`) load at start and on the next look change,
-  so a layout and its mod folder travel together (Herdr 98's do: its pixel
-  fonts are in `mods/win98/fonts/`).
+  so a layout and its mod folder travel together.
 - `font_weight` (100..900): the terminals' text weight. Default 500
   (Medium); 400 is Regular, 300 Light, using the family's nearest face.
 - `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
@@ -1024,7 +1024,7 @@ The main ones:
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
   (sections: `look`, `machines`, `alerts`, `updates`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
-  never one a package manager owns), `app.welcome`, `app.whats_new`, `app.reconnect` (try the lost herdr-core connection again now; the app retries by itself after 1 s, 2 s, 4 s … at most 30 s, at once when the computer wakes or the network returns, and shows a Disconnected notice whose click does this), `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
+  never one a package manager owns), `app.welcome`, `app.whats_new`, `app.reconnect` (try the lost herdr-core connection again now; the app retries by itself after 1 s, 2 s, 4 s … at most 30 s, at once when the computer wakes or the network returns, and shows a Disconnected notice whose click does this), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
@@ -1202,14 +1202,6 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
-- `telemetry`: `false` stops anonymous usage data and deletes what wasn't
-  sent (on when absent upstream; Sac Herd collects and sends nothing, so Settings has no Privacy
-  page; `telemetry()` in mods). Once a day the app sends counts:
-  version, OS, which known agents ran, how many spaces, tabs and
-  terminals, which layouts, shipped mods and commands were used. Never
-  terminal content, names of files, folders, spaces or the person's own
-  mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `HERDR_TELEMETRY=0`
-  turns it off for one run. A build from source never sends.
 
 ## Programs: `programs.json`
 
@@ -1301,9 +1293,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   mod showing it, including images that were missing or invalid on first load.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.
-  The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
-  and `workspace-status` are available for personal layouts. Other examples
-  include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
+  The shipped `spaces`, `agents`, `tabs`, `pane` and `workspace-chrome`
+  are available for personal layouts. Other examples
+  include `menu`, `prompt`, `confirm`, `help`, `toast`,
   `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
@@ -1483,8 +1475,7 @@ definite height from their container: a `flex_1()` chain with no explicit
 plain scroll area and the virtual-list pair; `list` and `uniform_list` keep
 their own position, so pair a `Scrollbar` of the same id instead.
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as
-`event.paths` (absolute paths). The feedback form accepts dropped images with
-the same limits, previews and removal as picked images.
+`event.paths` (absolute paths).
 `.id("file-row").drag_paths([absolutePath], { on: machine })` makes a plain layout
 element a file/folder drag source for terminals. Omit `on` (or use null)
 for local paths; remote paths retain their source machine. Ordinary clicks

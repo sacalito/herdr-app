@@ -154,8 +154,8 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
 }
 
 /// The shipped layout (defaults/layouts): Sac Herd has one, `sacherd` (spaces sidebar `sh-side`,
-/// tab row `sh-tabs`, machine line `sh-stats`). Upstream's `main`, `terminals` and `win98` files
-/// stay in the tree for tests but are not shipped: an untouched copy from an older version is
+/// tab row `sh-tabs`, machine line `sh-stats`). Upstream's `main` file
+/// stays in the tree for tests but is not shipped (`terminals` and `win98` are removed): an untouched copy from an older version is
 /// removed from the person's layouts on start (mods::sync_layouts).
 const LAYOUTS: &[(&str, &str)] = &[("sacherd", include_str!("../defaults/layouts/sacherd.json"))];
 
@@ -901,7 +901,6 @@ impl AppWindow {
                 core.closed().await;
                 tracing::warn!("lost the core; reconnecting");
                 crate::reconnect::watch_system();
-                crate::telemetry::count("core_lost");
                 let mut failures = 0u32;
                 let mut reason: Option<String> = None;
                 // The banner up now: (its overlay, what it says). It stays until the core is back.
@@ -958,29 +957,7 @@ impl AppWindow {
         } else if !crate::update_notes::spotlights().is_empty() {
             cx.defer_in(window, |this, window, cx| this.open_whats_new(false, window, cx));
         }
-        crate::telemetry::window_open();
         w
-    }
-
-    /// What telemetry.rs counts: how much is open, never what's in it.
-    fn observe(&self) {
-        if !crate::telemetry::collecting() {
-            return;
-        }
-        let m = &self.model;
-        let agents: Vec<&model::Agent> = m.agents.iter().filter(|(a, _)| self.live.contains_key(*a) && m.status(a).is_some()).map(|(_, a)| a).collect();
-        crate::telemetry::observe(crate::telemetry::Observation {
-            foreground: self.window_active,
-            agents_working: agents.iter().filter(|a| a.word.as_deref() == Some("working")).count(),
-            agents: agents.iter().map(|a| a.app.clone()).collect(),
-            spaces: m.spaces.len(),
-            tabs: m.spaces.iter().map(|p| p.tabs.len()).sum(),
-            terminals: m.spaces.iter().flat_map(|p| &p.tabs).map(|c| model::addresses(&c.root).len()).sum(),
-            layout: self.layout_name.clone(),
-            mods: self.visible().1.into_iter().map(|(_, i)| i.name).collect(),
-            theme: settings::get().theme.clone(),
-            welcome: mods::shared("frame.welcomed").and_then(|v| v.as_str().map(str::to_owned)),
-        });
     }
 
     /// After an update: unseen spotlights. Asked for: the pending range, or this version's notes.
@@ -1128,7 +1105,6 @@ impl AppWindow {
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
             let loaded = settings::load_person();
-            crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
@@ -3362,9 +3338,6 @@ impl AppWindow {
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
-        if person {
-            crate::telemetry::command(command.name);
-        }
         if name == "space.new" {
             let machine = new_space_machine(&args, person, &self.model);
             if !args.is_object() { args = json!({}); }
@@ -4007,17 +3980,6 @@ impl AppWindow {
                 }
                 return;
             }
-            "app.feedback" => {
-                let from = Self::owned(a, "from").unwrap_or_else(|| "person".into());
-                if !matches!(from.as_str(), "person" | "agent") {
-                    return self.fail("from must be person or agent");
-                }
-                // A window, not a dialog: the app stays usable behind it (copy an error, paste it in).
-                let spec = json!({ "mod": "frame-feedback", "kind": "window", "key": "feedback", "width": 680,
-                    "props": { "message": Self::owned(a, "message").unwrap_or_default(), "from": from, "layout": self.layout_name } });
-                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
-                return;
-            }
             "app.settings" => {
                 // Once: a second press doesn't stack another; asking for a section opens it there.
                 let section = Self::owned(a, "section");
@@ -4614,9 +4576,6 @@ impl AppWindow {
         // With file events the disk is only checked now and then, in case one
         // was missed.
         self.polls += 1;
-        if self.polls.is_multiple_of(25) {
-            self.observe();
-        }
         if self.file_events.is_none() || self.polls.is_multiple_of(25) {
             self.reload_config(window, cx);
             self.check_layout_file(window, cx);
@@ -10079,16 +10038,13 @@ export default class Probe extends View { render() { return div().child("probe")
     fn shipped_layouts_parse_and_show_what_they_promise() {
         // Sac Herd ships one layout; any other name gets it too.
         assert_eq!(super::shipped_layouts(), ["sacherd"]);
-        for name in ["sacherd", "main", "terminals"] {
+        for name in ["sacherd", "main"] {
             let main = super::default_layout(name);
             assert!(main.find("main").is_some() && main.find("sidebar").is_some() && main.find("stats").is_some());
             assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
         }
-        // Upstream's other layouts stay in the tree, unshipped, and still parse.
+        // Upstream's `main` layout stays in the tree, unshipped, for tests, and still parses.
         let _: super::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
-        let terminals: super::Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
-        assert!(terminals.find("tabs").is_some());
-        assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
     }
 
     #[test]

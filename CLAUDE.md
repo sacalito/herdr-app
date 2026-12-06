@@ -131,6 +131,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Token: Actions secret `SACHERD_CRASH_TOKEN` -> `EXPO_PUBLIC_SACHERD_CRASH_TOKEN` (job env of `ota.yml`,
   `testflight.yml`, `android-release.yml`), inlined in the bundle. Not in the fingerprint. Local / CI builds have
   none and send nothing.
+- Mac app (2026-12-06): `mac/src/crash.rs` panic hook saves `last-crash.json` in the app home, the next launch POSTs it
+  (same JSON, `platform: "macos"`); token `SACHERD_CRASH_TOKEN` inlined at build (`mac-release.yml`), release builds only.
 - Read them (env `OTA_PUBLISH_TOKEN`): `node tools/crash.mjs list [n]`, `node tools/crash.mjs show <id>`.
 - Privacy: what a report holds is written in the site's `app/routes/privacy.tsx` and the App Store / Play forms
   (Crash Data, not linked, no tracking). Add a field = update those first.

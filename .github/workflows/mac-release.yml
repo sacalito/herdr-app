@@ -125,6 +125,8 @@ jobs:
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # Inlined in the binary (mac/src/crash.rs): crash reports to sacherd.sacal.dev/crashes. None = none sent.
+          SACHERD_CRASH_TOKEN: ${{ secrets.SACHERD_CRASH_TOKEN }}
         run: |
           rm -rf dist
           scripts/package
