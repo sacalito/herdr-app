@@ -158,6 +158,12 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
   (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s
   `terminal.read`.
+- **Terminal size follows the active viewer** (2026-12-06, same as herdr-web `server/terminal.ts`): hc gives a terminal
+  the size of its last focused/typing viewer and tells only watch-only viewers. So every pane attaches twice: screen
+  from `observe` + `resize_notifications` (RESIZE before the repaint), keys/resize/focus on a normal attach whose output
+  is dropped. Phone: `attach` in `src/core/session.ts` -> `onSize` -> page `{t: "size"}` (xterm keeps hc's size,
+  `tools/terminal/bridge.ts`). Mac: `Core::attach` in `mac/src/hc.rs` (`watch_of`, `Stream::Resize`), `Grid.fitted` vs
+  `hc_size` in `mac/src/terminal.rs`. Without it, output drawn for another viewer's width garbles the screen.
 - **Notification buttons** act only when the push's `hub` (core id), `turn` and `since` (sent by herdr-web
   `server/apns.ts`) still match, and Approve only picks a yes-like option (`src/core/push-answer.ts`). Pushes
   without them only open the agent.

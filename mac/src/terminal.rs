@@ -39,7 +39,7 @@ fn output_turn(
             if ended || Instant::now() >= deadline { return None; }
             rx.try_recv().ok()?
         };
-        ended = !matches!(item, Stream::Data(_));
+        ended = !matches!(item, Stream::Data(_) | Stream::Resize(..));
         Some(item)
     })
 }
@@ -151,6 +151,12 @@ struct ProgramPadding {
 struct Grid {
     padding: Option<ProgramPadding>,
     vt: Vt,
+    /// What fits the pane (the size this viewer asks the core for).
+    fitted: (u16, u16),
+    /// The terminal's real size, from the core (`Stream::Resize`): while another
+    /// viewer is the active one the program draws for its size, so the screen
+    /// keeps that size instead of what fits. None = not told (an old core).
+    hc_size: Option<(u16, u16)>,
     core: Arc<Core>,
     channel: Option<u32>,
     attach_ready: bool,
@@ -329,10 +335,12 @@ impl Grid {
         // Before the size, so a program woken by it asks for the new cell.
         self.refresh_theme(&vt::theme(), dev);
         self.ready_to_attach();
-        if (cols, rows) == (self.vt.cols, self.vt.rows) && dev == self.vt_cell {
+        if (cols, rows) == self.fitted && dev == self.vt_cell {
             return;
         }
-        self.vt.resize(cols, rows, dev.0, dev.1);
+        self.fitted = (cols, rows);
+        let (vc, vr) = self.hc_size.unwrap_or((cols, rows));
+        self.vt.resize(vc, vr, dev.0, dev.1);
         self.vt_cell = dev;
         if let Some(chan) = self.channel {
             self.core.resize(chan, cols, rows);
@@ -393,6 +401,8 @@ impl TerminalView {
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
+                fitted: (size_hint.0.max(2), size_hint.1.max(1)),
+                hc_size: None,
                 core: core.clone(),
                 channel: None,
                 attach_ready: false,
@@ -455,7 +465,8 @@ impl TerminalView {
         self._render_hold = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
-            let (cols, rows) = (g.vt.cols, g.vt.rows);
+            let (cols, rows) = g.fitted;
+            g.hc_size = None;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
             g.vt = Vt::new(cols, rows);
@@ -496,7 +507,7 @@ impl TerminalView {
                 g.ready_to_attach();
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.vt.cols, g.vt.rows, facts)
+                (g.fitted.0, g.fitted.1, facts)
             }) else { return };
             let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
@@ -538,7 +549,7 @@ impl TerminalView {
                 self.lost = false;
                 let mut g = self.grid.borrow_mut();
                 // Replay uses the size requested by attach, not a newer pane layout.
-                if (g.vt.cols, g.vt.rows) != attached_size {
+                if g.fitted != attached_size {
                     g.core.detach(attached.channel);
                     let core = g.core.clone();
                     drop(g);
@@ -659,6 +670,20 @@ impl TerminalView {
                             // What the core leaves to viewers (e.g. kitty graphics replies).
                             let replies = g.vt.take_replies();
                             g.core.automatic_input(ch, &replies);
+                        }
+                    }
+                    Stream::Resize(cols, rows) => {
+                        g.hc_size = Some((cols, rows));
+                        if (cols, rows) != (g.vt.cols, g.vt.rows) && cols > 0 && rows > 0 {
+                            let cell = g.vt_cell;
+                            g.vt.resize(cols, rows, cell.0, cell.1);
+                            // Mode 2048 report: only when it is this viewer's own size (it is the active one)
+                            let replies = g.vt.take_replies();
+                            if (cols, rows) == g.fitted
+                                && let Some(ch) = g.channel
+                            {
+                                g.core.automatic_input(ch, &replies);
+                            }
                         }
                     }
                     Stream::Closed(why) => {
@@ -3273,7 +3298,7 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 let g = this.grid.borrow();
                 if let Some(ch) = g.channel {
-                    g.core.resize(ch, g.vt.cols, g.vt.rows);
+                    g.core.resize(ch, g.fitted.0, g.fitted.1);
                 }
                 drop(g);
                 this.link_press = None;
@@ -3351,7 +3376,10 @@ impl Render for TerminalView {
                         grid.frame_for_padding()
                     },
                     move |bounds, frame, window, cx| {
-                        paint_grid(bounds, &grid_paint, focused, frame, window, cx);
+                        // another viewer's size can be larger than the pane: never paint past it
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            paint_grid(bounds, &grid_paint, focused, frame, window, cx)
+                        });
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -3624,6 +3652,7 @@ mod tests {
                         assert_eq!(received, payload);
                         ended = true;
                     }
+                    Stream::Resize(..) => {}
                     Stream::Lost => panic!("unexpected lost connection"),
                 }
             }

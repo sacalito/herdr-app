@@ -25,6 +25,10 @@ pub enum Stream {
     Data(Vec<u8>),
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
+    /// The terminal's size now (cols, rows), from a watch-only attach with
+    /// `resize_notifications`: another viewer may be the active one, and the
+    /// program draws for its size. Comes before the repaint at that size.
+    Resize(u16, u16),
     /// The connection to the core dropped. The program is most likely still
     /// running (cores restart and their programs survive), so reattach later.
     Lost,
@@ -231,6 +235,9 @@ struct Routes {
     streams: HashMap<u32, async_channel::Sender<Stream>>,
     /// Frames for a channel whose attach reply hasn't been handled yet.
     early: HashMap<u32, Vec<Stream>>,
+    /// A pane's normal attach (keys, resize, focus) -> the watch-only attach its
+    /// screen comes from. The normal one's output is credited and dropped.
+    watch_of: HashMap<u32, u32>,
 }
 
 /// The supported core API generation; a generation change requires a matching app update.
@@ -429,6 +436,7 @@ impl Core {
 
         let routes = Arc::new(Mutex::new(Routes::default()));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
+        let reader_writer = writer.clone();
         let core = Arc::new(Core {
             hello: hello.get("result").cloned().unwrap_or(Value::Null),
             writer,
@@ -452,19 +460,39 @@ impl Core {
                     }
                     continue;
                 }
+                // A watched pane's normal attach: its output only needs credit.
+                let watch = r.watch_of.get(&channel).copied();
+                if watch.is_some() && kind == DATA {
+                    let _ = reader_writer.send(encode(channel, CREDIT, &(payload.len() as u32).to_le_bytes()));
+                    continue;
+                }
                 let item = match kind {
                     DATA => Stream::Data(payload),
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
+                    RESIZE if payload.len() >= 4 => Stream::Resize(
+                        u16::from_le_bytes([payload[0], payload[1]]),
+                        u16::from_le_bytes([payload[2], payload[3]]),
+                    ),
                     _ => continue,
                 };
                 let closing = matches!(item, Stream::Closed(_));
-                match r.streams.get(&channel) {
+                let to = watch.unwrap_or(channel);
+                match r.streams.get(&to) {
                     Some(tx) => {
                         let _ = tx.try_send(item);
                     }
                     None => r.early.entry(channel).or_default().push(item),
                 }
                 if closing {
+                    // Either half of a watched pane ends both.
+                    let normal = watch.map(|_| channel).or_else(|| r.watch_of.iter().find(|(_, w)| **w == channel).map(|(n, _)| *n));
+                    if let Some(normal) = normal {
+                        let watch = r.watch_of.remove(&normal).unwrap_or(channel);
+                        let other = if normal == channel { watch } else { normal };
+                        let _ = reader_writer.send(encode(other, CLOSE, &[]));
+                        r.automatic_input.remove(&normal);
+                        r.streams.remove(&watch);
+                    }
                     r.automatic_input.remove(&channel);
                     r.streams.remove(&channel);
                 }
@@ -547,18 +575,64 @@ impl Core {
         Ok((channel, rx, result))
     }
 
+    /// A core gives a terminal the size of its active viewer (last focused or
+    /// typing: herdr-web, a phone, another app) and tells only watch-only
+    /// viewers when it changes. So the screen comes from a watch-only attach
+    /// with `resize_notifications` (its RESIZE arrives as `Stream::Resize`
+    /// before the repaint at that size), and keys, resize and focus go on a
+    /// normal attach whose output is dropped. `channel` is the normal one;
+    /// credit and detach on it reach the watch-only one. A path without
+    /// notifications (an old core): the normal attach alone, as before.
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
-        let result = self.call(
-            "terminal.attach",
-            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
-        )?;
+        let params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display});
+        let mut watched = params.clone();
+        watched["observe"] = true.into();
+        watched["resize_notifications"] = true.into();
+        let watch = match self.call("terminal.attach", watched) {
+            Ok(w) => match w["channel"].as_u64().map(|c| c as u32) {
+                Some(ch) if w["resize_notifications"] == true => Some(ch),
+                Some(ch) => {
+                    self.send(ch, CLOSE, &[]);
+                    self.routes.lock().unwrap().early.remove(&ch);
+                    None
+                }
+                None => None,
+            },
+            Err(_) => None,
+        };
+        let result = match self.call("terminal.attach", params) {
+            Ok(result) => result,
+            Err(e) => {
+                if let Some(w) = watch {
+                    self.routes.lock().unwrap().early.remove(&w);
+                    self.send(w, CLOSE, &[]);
+                }
+                return Err(e);
+            }
+        };
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() {
-            let _ = tx.try_send(item);
+        if let Some(w) = watch {
+            for item in r.early.remove(&w).unwrap_or_default() {
+                let _ = tx.try_send(item);
+            }
+            r.streams.insert(w, tx.clone());
+            r.watch_of.insert(channel, w);
+            for item in r.early.remove(&channel).unwrap_or_default() {
+                match item {
+                    Stream::Data(bytes) => self.send(channel, CREDIT, &(bytes.len() as u32).to_le_bytes()),
+                    other => {
+                        let _ = tx.try_send(other);
+                    }
+                }
+            }
+        } else {
+            for item in r.early.remove(&channel).unwrap_or_default() {
+                let _ = tx.try_send(item);
+            }
+            r.streams.insert(channel, tx);
         }
-        r.streams.insert(channel, tx);
         if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
@@ -580,6 +654,8 @@ impl Core {
     }
 
     pub fn credit(&self, channel: u32, n: usize) {
+        // a watched pane's output came on its watch-only attach
+        let channel = self.routes.lock().unwrap().watch_of.get(&channel).copied().unwrap_or(channel);
         self.send(channel, CREDIT, &(n as u32).to_le_bytes());
     }
 
@@ -603,8 +679,15 @@ impl Core {
         let mut routes = self.routes.lock().unwrap();
         routes.streams.remove(&channel);
         routes.automatic_input.remove(&channel);
+        let watch = routes.watch_of.remove(&channel);
+        if let Some(w) = watch {
+            routes.streams.remove(&w);
+        }
         drop(routes);
         self.send(channel, CLOSE, &[]);
+        if let Some(w) = watch {
+            self.send(w, CLOSE, &[]);
+        }
     }
 }
 
@@ -881,6 +964,7 @@ mod tests {
                             core.credit(viewer.channel, bytes.len());
                             replies.extend(vt.take_replies());
                         }
+                        Ok(Stream::Resize(..)) => {}
                         Ok(_) => panic!("viewer disconnected"),
                         Err(_) => std::thread::sleep(Duration::from_millis(10)),
                     }
@@ -902,6 +986,42 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
+        core.call("terminal.kill", json!({"terminal": t})).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated HC_SESSION=test-* and a running hc on PATH"]
+    fn a_viewer_follows_the_size_another_viewer_sets() {
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        let core = Core::connect().unwrap();
+        let result = core.call("terminal.run", json!({"argv": ["sh", "-c", "printf ready; sleep 30"]})).unwrap();
+        let t = result["address"].as_str().unwrap().to_owned();
+        let wait_size = |core: &Core, viewer: &Attached, want: (u16, u16)| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never told {want:?}");
+                match viewer.stream.try_recv() {
+                    Ok(Stream::Data(bytes)) => core.credit(viewer.channel, bytes.len()),
+                    Ok(Stream::Resize(cols, rows)) if (cols, rows) == want => return,
+                    Ok(Stream::Resize(..)) => {}
+                    Ok(_) => panic!("viewer disconnected"),
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        };
+        let mine = core.attach(&t, 80, 24, json!({})).unwrap();
+        assert!(core.routes.lock().unwrap().watch_of.contains_key(&mine.channel), "the core sends no size notifications");
+        wait_size(&core, &mine, (80, 24));
+        // another app (herdr-web, a phone) attaches: the terminal takes its size, and this viewer hears of it
+        let other = Core::connect().unwrap();
+        let theirs = other.attach(&t, 100, 30, json!({})).unwrap();
+        wait_size(&core, &mine, (100, 30));
+        // focused here again: back to this viewer's size
+        core.focus(mine.channel, true);
+        wait_size(&core, &mine, (80, 24));
+        other.detach(theirs.channel);
+        core.detach(mine.channel);
+        assert!(core.routes.lock().unwrap().watch_of.is_empty());
         core.call("terminal.kill", json!({"terminal": t})).unwrap();
     }
 
