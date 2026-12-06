@@ -321,6 +321,24 @@ test("a settings.json that can't be read, or an edit that throws, says why", asy
   expect(thrown.toasts).toEqual([{ title: "Cannot read settings.json", body: "no such section", level: "error" }]);
 });
 
+test("the single-click links switch writes click_links: false, and removes it when turned back on", async () => {
+  record = true;
+  try {
+    resetDisk('{"keep":1}');
+    const view = new Settings();
+    const click = (on: boolean) => settled((cx) => control(view.clickLinksRow({}, on), "st-click_links")!.click!({}, cx));
+    const strings = [...renderedItems(view.clickLinksRow({}, true))].filter((item) => typeof item === "string");
+    expect(strings).toContain("Open links with a single click");
+    await click(true);
+    expect(JSON.parse(disk.raw!)).toEqual({ keep: 1, click_links: false });
+    await click(false);
+    expect(JSON.parse(disk.raw!)).toEqual({ keep: 1 });
+    expect(disk.toasts).toEqual([]);
+  } finally {
+    record = false;
+  }
+});
+
 test("Settings surfaces distro list failures and recovers without losing the selected distro", async () => {
   const view = new Settings();
   view.person = { wsl: "Ubuntu" };

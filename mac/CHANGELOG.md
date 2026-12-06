@@ -3,6 +3,11 @@
 Sac Herd for Mac is built on the Herdr desktop app (herdrdev/herdr-app, Apache-2.0); its notes from 0.1.20 down
 are the Herdr team's.
 
+## [1.0.16] - 2026-12-05
+
+### New
+- **Click a link in the terminal to open it.** No Cmd needed; Cmd+click still works everywhere, and Settings > Look > Terminal > "Open links with a single click" turns it off.
+
 ## [1.0.15] - 2026-12-04
 
 ### Changed

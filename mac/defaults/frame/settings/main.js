@@ -620,7 +620,21 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ]))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, "Size and fonts", typography))
+      .child(this.group(t, "Terminal", [this.clickLinksRow(t, s.click_links !== false)]));
+  }
+
+  // On (the default) leaves no key in settings.json.
+  clickLinksRow(t, on) {
+    return this.row(
+      t,
+      "Open links with a single click",
+      `Off: only ${window()?.platform === "macos" ? "Cmd" : "Ctrl"}+click opens a link. Programs that use the mouse (tmux, vim) always get the plain click.`,
+      this.toggle(t, "st-click_links", on, (_e, cx) => this.change((q) => {
+        if (q.click_links === false) delete q.click_links;
+        else q.click_links = false;
+      }, cx)),
+    );
   }
 
   // Machines -------------------------------------------------------------

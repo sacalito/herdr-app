@@ -212,6 +212,8 @@ pub struct TerminalView {
     link_generation: Arc<AtomicU64>,
     link_resolver: Option<Task<()>>,
     link_click_resolver: Option<Task<()>>,
+    /// Where a plain left press landed, while it can still become a click on a link.
+    link_press: Option<Point<Pixels>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
@@ -385,6 +387,7 @@ impl TerminalView {
             link_generation: Arc::new(AtomicU64::new(0)),
             link_resolver: None,
             link_click_resolver: None,
+            link_press: None,
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
@@ -1251,6 +1254,23 @@ impl TerminalView {
     /// The program tracks the mouse and Shift isn't held (Shift keeps the mouse Herdr's).
     fn takes_mouse(&self, mods: Modifiers) -> bool {
         self.grid.borrow().vt.mouse_tracking() && !mods.shift
+    }
+
+    /// A click with no modifier opens links: the setting is on and the program doesn't
+    /// track the mouse (then the click is the program's, and the link key still opens).
+    fn plain_links(&self, mods: &Modifiers) -> bool {
+        !(mods.control || mods.alt || mods.shift || mods.platform || mods.function)
+            && crate::settings::get().click_links
+            && !self.grid.borrow().vt.mouse_tracking()
+    }
+
+    fn same_cell(&self, a: Point<Pixels>, b: Point<Pixels>) -> bool {
+        let g = self.grid.borrow();
+        let cell = |p| {
+            let (x, y) = local(&g, p);
+            ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16)
+        };
+        cell(a) == cell(b)
     }
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
@@ -3178,7 +3198,9 @@ impl Render for TerminalView {
         }
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
-        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+        // A drag that left its cell is a selection: no link under it until the button is up.
+        let plain = !(self.selecting && self.link_press.is_none()) && self.plain_links(&window.modifiers());
+        let found = match hover.filter(|_| plain || link_mods(&window.modifiers())) {
             Some(pos) => self.link_at(pos, cx),
             None => { self.clear_link_query(); None }
         };
@@ -3254,6 +3276,7 @@ impl Render for TerminalView {
                     g.core.resize(ch, g.vt.cols, g.vt.rows);
                 }
                 drop(g);
+                this.link_press = None;
                 if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
@@ -3278,6 +3301,11 @@ impl Render for TerminalView {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
+                    // A single press that ends where it began opens the link under it on release;
+                    // the click that brings the window forward only does that.
+                    if ev.click_count == 1 && !ev.first_mouse && this.plain_links(&ev.modifiers) {
+                        this.link_press = Some(ev.position);
+                    }
                     this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
                 }
             }))
@@ -3305,8 +3333,9 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                this.grid.borrow_mut().hover = Some(ev.position);
-                if link_mods(&ev.modifiers) || this.link.is_some() {
+                let before = this.grid.borrow_mut().hover.replace(ev.position);
+                let moved = before.is_none_or(|before| !this.same_cell(before, ev.position));
+                if link_mods(&ev.modifiers) || this.link.is_some() || moved && this.plain_links(&ev.modifiers) {
                     cx.notify();
                 }
                 if !this.selecting && ev.pressed_button.is_none() {
@@ -3345,6 +3374,9 @@ impl Render for TerminalView {
                                     if !this.selecting && ev.pressed_button.is_some() && !this.grid.borrow().buttons_down.is_empty() {
                                         this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, ev.pressed_button, ev.position, ev.modifiers);
                                     }
+                                    if this.link_press.is_some_and(|press| !this.same_cell(press, ev.position)) {
+                                        this.link_press = None;
+                                    }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
                                         if ev.pressed_button == Some(MouseButton::Left) {
@@ -3370,9 +3402,17 @@ impl Render for TerminalView {
                                     if (!this.selecting || ev.button != MouseButton::Left) && this.grid.borrow().buttons_down.contains(&ev.button) {
                                         this.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);
                                     }
+                                    let press = if ev.button == MouseButton::Left { this.link_press.take() } else { None };
                                     if this.selecting && ev.button == MouseButton::Left {
                                         this.selection_scroll = None;
                                         this.finish_selection(Some(ev.position), cx);
+                                        // The press never left its cell and selected nothing: a click.
+                                        if press.is_some_and(|press| this.same_cell(press, ev.position))
+                                            && this.selection().is_none()
+                                            && this.plain_links(&ev.modifiers)
+                                        {
+                                            this.click_link(ev.position, cx);
+                                        }
                                         cx.stop_propagation();
                                     }
                                 });
@@ -3756,6 +3796,144 @@ mod tests {
             cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
             assert!(!root.read_with(cx, |root, cx| root.text.read(cx).selected_text()).is_empty());
         }
+    }
+
+    /// A plain click on a link opens it on release; a drag, a double click, a program
+    /// that tracks the mouse and the setting turned off keep the click for what it was.
+    #[gpui::test]
+    fn a_plain_click_opens_a_link(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let original = crate::settings::get();
+        let mut on = (*original).clone();
+        on.click_links = true;
+        crate::settings::set(on.clone());
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
+            terminal.grid.borrow_mut().vt.write(b"see https://example.com/a now\r\nplain words here");
+            // A mod takes URL clicks, so the test sees them and nothing leaves for a browser.
+            let rules: Vec<super::links::Rule> = serde_json::from_value(serde_json::json!([{"kind":"url","pattern":"."}])).unwrap();
+            terminal.link_handlers.borrow_mut().push(("browser".into(), rules.into()));
+            terminal
+        })));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        let _events = cx.update(|_, app| app.subscribe(&terminal, move |_, event: &super::TerminalEvent, _| {
+            if let super::TerminalEvent::Link(click) = event {
+                seen.borrow_mut().push(click.handlers[0].1["raw"].as_str().unwrap().to_owned());
+            }
+        }));
+        cx.run_until_parked();
+        let at = |cx: &mut VisualTestContext, col: f32, row: f32| root.read_with(cx, |root, cx| {
+            let g = root.0.read(cx).grid.borrow();
+            point(g.origin.x + g.cell.width * (col + 0.25), g.origin.y + g.cell.height * (row + 0.5))
+        });
+        let selected = |cx: &mut VisualTestContext| root.read_with(cx, |root, cx| root.0.read(cx).grid.borrow().vt.selection_text());
+        let count = |cx: &mut VisualTestContext| { cx.run_until_parked(); opened.borrow().len() };
+        let underlined = |cx: &mut VisualTestContext, pos| {
+            cx.simulate_mouse_move(pos, None, Modifiers::default());
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                let terminal = root.0.read(cx);
+                assert_eq!(terminal.link.is_some(), !terminal.grid.borrow().link_spans.is_empty());
+                terminal.link.is_some()
+            })
+        };
+        let plain = Modifiers::default();
+        let key = if cfg!(target_os = "macos") { Modifiers { platform: true, ..plain } } else { Modifiers { control: true, ..plain } };
+        let (link, words) = (at(cx, 8., 0.), at(cx, 8., 1.));
+
+        // Hover: the link is underlined (and gets the hand) with no key held; plain text isn't.
+        assert!(underlined(cx, link));
+        assert!(!underlined(cx, words));
+
+        // The click opens on release, not on press.
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 0);
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(*opened.borrow(), ["https://example.com/a"]);
+        assert_eq!(selected(cx), None);
+        // Plain text opens nothing.
+        cx.simulate_mouse_down(words, MouseButton::Left, plain);
+        cx.simulate_mouse_up(words, MouseButton::Left, plain);
+        assert_eq!(count(cx), 1);
+
+        // A drag across the link selects and opens nothing, even when it ends back where it began.
+        let to = at(cx, 14.5, 0.);
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), plain);
+        cx.simulate_mouse_up(to, MouseButton::Left, plain);
+        assert_eq!(selected(cx).as_deref(), Some("s://exa"));
+        assert_eq!(count(cx), 1);
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), plain);
+        cx.simulate_mouse_move(link, Some(MouseButton::Left), plain);
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 1);
+
+        // The second press of a double click selects the word and opens nothing more.
+        cx.simulate_mouse_down(words, MouseButton::Left, plain);
+        cx.simulate_mouse_up(words, MouseButton::Left, plain);
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 2);
+        cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: link, modifiers: plain, click_count: 2, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: link, modifiers: plain, click_count: 2 });
+        assert!(selected(cx).is_some_and(|text| !text.is_empty()));
+        assert_eq!(count(cx), 2);
+        // Away from the link, to end that click sequence.
+        cx.simulate_mouse_down(words, MouseButton::Left, plain);
+        cx.simulate_mouse_up(words, MouseButton::Left, plain);
+        // The click that brings the window forward opens nothing either.
+        cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: link, modifiers: plain, click_count: 1, first_mouse: true });
+        cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: link, modifiers: plain, click_count: 1 });
+        assert_eq!(count(cx), 2);
+
+        // A program that tracks the mouse gets the plain click; the link key still opens.
+        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")));
+        assert!(!underlined(cx, link));
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        root.read_with(cx, |root, cx| {
+            let terminal = root.0.read(cx);
+            assert!(!terminal.selecting && terminal.link_press.is_none(), "the press went to the program");
+            assert_eq!(terminal.grid.borrow().buttons_down, [MouseButton::Left]);
+        });
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 2);
+        cx.simulate_mouse_down(link, MouseButton::Left, key);
+        cx.simulate_mouse_up(link, MouseButton::Left, key);
+        assert_eq!(count(cx), 3);
+        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000l\x1b[?1006l")));
+
+        // Turned off: no underline, no open; the link key opens as before.
+        let mut off = on.clone();
+        off.click_links = false;
+        crate::settings::set(off);
+        assert!(!underlined(cx, link));
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 3);
+        cx.simulate_mouse_down(link, MouseButton::Left, key);
+        cx.simulate_mouse_up(link, MouseButton::Left, key);
+        assert_eq!(count(cx), 4);
+
+        // Back on, it applies at once.
+        crate::settings::set(on);
+        cx.simulate_mouse_down(words, MouseButton::Left, plain);
+        cx.simulate_mouse_up(words, MouseButton::Left, plain);
+        cx.simulate_mouse_down(link, MouseButton::Left, plain);
+        cx.simulate_mouse_up(link, MouseButton::Left, plain);
+        assert_eq!(count(cx), 5);
+        crate::settings::set((*original).clone());
     }
 
     #[gpui::test]
