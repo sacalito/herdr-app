@@ -1,8 +1,8 @@
-# Release Sac Herd for Mac (herdr-app mac/). Two modes:
+# Release the Sac Herd desktop app (herdr-app mac/): Mac + Linux, same version. Two modes:
 # - UPDATE (every push to `mac-release`, or by hand with dmg=false): test, package + sign (Developer ID), publish the
 #   update to the feed (sacherd.sacal.dev/mac: installed apps update themselves within the hour), tag mac/v<version>.
 #   No DMG, no notarization: a few minutes. /mac/download keeps serving the last notarized DMG.
-# - DMG (by hand only, when Sacal asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true`): package + sign
+# - DMG (by hand only, when Sacal asks: `gh workflow run mac-release.yml --ref mac-release -f dmg=true`): package + sign
 #   the LIVE version, build the DMG, sign + notarize + staple it, upload it and point /mac/download at it.
 # Runs on every push to `mac-release` (`git push origin main:mac-release`) and by hand, on a Mac mini runner (two:
 # sacalito-mac-mini-m1-runner and -2, same label, so it runs beside an iOS TestFlight job)
@@ -22,7 +22,7 @@
 # Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
 # any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
 
-name: Mac release
+name: Desktop release (Mac + Linux)
 
 on:
   push:

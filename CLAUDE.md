@@ -52,7 +52,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   or the next release repeats it; stamped in CI, never committed; raise `mac/Cargo.toml` by hand only for a
   minor/major jump). UPDATE = (tests, package
   signed with Developer ID, publish to the feed, tag `mac/v<v>`; a few minutes). The notarized DMG only when Sacal
-  asks: `gh workflow run "Mac release" --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
+  asks: `gh workflow run mac-release.yml --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
   `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   right at launch (an update found then is installed and restarted into at once, since 1.0.9) and every 30 minutes (`EVERY`, `app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
