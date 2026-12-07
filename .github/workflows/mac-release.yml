@@ -13,6 +13,11 @@
 # Signing: APPLE_CERTIFICATE_P12 (base64 Developer ID Application .p12) + APPLE_CERTIFICATE_PASSWORD. Without them the
 # app and DMG are signed ad hoc (updates still work; a first open from a browser download needs System Settings >
 # Privacy & Security > Open Anyway). Notarization (only with the certificate): ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8.
+# LINUX (job `linux`, after a successful UPDATE, never in DMG mode): the same version as .debs for amd64 + arm64 (cross),
+#   built in Docker (mac/distribution/linux/Dockerfile, Ubuntu 24.04 = glibc 2.39: Ubuntu 24.04+ / Debian 13+) on the
+#   self-hosted runner labelled sacherd-linux (mb-github-runner, needs only Docker), published to the apt repo
+#   sacherd.sacal.dev/apt (mac/scripts/sacherd-apt-publish.sh, signed with secret APT_SIGNING_KEY), then checked with a
+#   clean `apt-get install sacherd` in a container. Installed with apt, the app never updates itself: apt does.
 # PUBLIC repo: every key and URL with a secret in it comes from Actions secrets. Never add pull_request triggers here.
 # Slack via n8n slack-notify (secrets N8N_WEBHOOK_URL / N8N_WEBHOOK_TOKEN): start + success -> dev-logs,
 # any failed/cancelled step -> dev-warnings naming the step. Notify steps never fail the run.
@@ -45,6 +50,8 @@ jobs:
     if: github.repository == 'sacalito/herdr-app'
     runs-on: [self-hosted, sacalito-mac-mini-m1-runner]
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       LANG: en_US.UTF-8
@@ -101,6 +108,7 @@ jobs:
           VERSION=$(python3 scripts/sacherd-version.py "$([ -n "$DMG_MODE" ] && echo dmg || echo update)" "$LIVE")
           [ -n "$VERSION" ] || exit 1
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Sac Herd for Mac $VERSION (feed has ${LIVE:-nothing})"
           awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; print; next} on && /^## \[/ {exit} on {print}' CHANGELOG.md
 
@@ -221,6 +229,108 @@ jobs:
             OK=false; CH=dev-warnings; SEV=warning
             STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
             MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd Mac* release ${STATUS} at step \`${FAILED:-unknown}\`${VERSION:+ - $VERSION}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          fi
+          curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true
+
+  linux:
+    needs: release
+    if: github.repository == 'sacalito/herdr-app' && !(github.event_name == 'workflow_dispatch' && inputs.dmg)
+    runs-on: [self-hosted, sacherd-linux]
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      FEED: https://sacherd.sacal.dev/mac
+      APT: https://sacherd.sacal.dev/apt
+    steps:
+      - id: checkout
+        uses: actions/checkout@v5
+
+      - id: ghostty
+        name: Ghostty submodule
+        run: git submodule update --init --depth 1 mac/vendor/ghostty
+
+      - id: version
+        name: Version (the Mac release's)
+        working-directory: mac
+        run: |
+          [ -n "$VERSION" ] || { echo "no version from the Mac job"; exit 1; }
+          GOT=$(python3 scripts/sacherd-version.py dmg "$VERSION")
+          [ "$GOT" = "$VERSION" ] || { echo "stamped $GOT, not $VERSION"; exit 1; }
+          echo "Sac Herd for Linux $VERSION"
+
+      - id: image
+        name: Builder image
+        run: docker build -t sacherd-linux-builder mac/distribution/linux
+
+      - id: build
+        name: Build .debs (amd64 + arm64)
+        # Rust build folder + cargo downloads kept between runs in the runner user's ~/.cache (one Linux job at a time:
+        # the concurrency group).
+        run: |
+          mkdir -p ~/.cache/sacherd-linux-target ~/.cache/sacherd-linux-cargo
+          for arch in amd64 arm64; do
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \
+              -v "$PWD:/src" -v ~/.cache/sacherd-linux-target:/target -v ~/.cache/sacherd-linux-cargo:/cargo \
+              -w /src/mac sacherd-linux-builder scripts/sacherd-deb.sh "$VERSION" "$arch"
+          done
+          ls -la mac/dist
+
+      - id: publish
+        name: Publish to the apt repo
+        env:
+          OTA_PUBLISH_TOKEN: ${{ secrets.OTA_PUBLISH_TOKEN }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e OTA_PUBLISH_TOKEN -e APT_SIGNING_KEY \
+            -v "$PWD:/src" -w /src/mac sacherd-linux-builder \
+            scripts/sacherd-apt-publish.sh "dist/sacherd_${VERSION}_amd64.deb" "dist/sacherd_${VERSION}_arm64.deb"
+
+      - id: verify
+        name: Install check (clean Ubuntu 24.04)
+        run: |
+          docker run --rm -e VERSION -e APT ubuntu:24.04 bash -euc '
+            apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
+            install -d /etc/apt/keyrings && curl -fsSL "$APT/sacherd.gpg" -o /etc/apt/keyrings/sacherd.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/sacherd.gpg] $APT stable main" > /etc/apt/sources.list.d/sacherd.list
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends sacherd >/dev/null
+            GOT=$(dpkg-query -W -f "\${Version}" sacherd); echo "installed sacherd $GOT"
+            [ "$GOT" = "$VERSION" ] && sacherd --version'
+
+      - name: Clean up
+        if: always()
+        run: rm -rf mac/dist
+
+      - name: Notify result
+        if: always()
+        continue-on-error: true
+        shell: bash {0}
+        env:
+          N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
+          N8N_WEBHOOK_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          SLACK_FAIL_MENTION: ${{ secrets.SLACK_FAIL_MENTION }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          FAILED=""
+          while IFS='=' read -r name outcome; do
+            if [ -z "$FAILED" ] && { [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; }; then FAILED="$name"; fi
+          done <<EOF
+          Checkout=${{ steps.checkout.outcome }}
+          Ghostty submodule=${{ steps.ghostty.outcome }}
+          Version=${{ steps.version.outcome }}
+          Builder image=${{ steps.image.outcome }}
+          Build=${{ steps.build.outcome }}
+          Publish=${{ steps.publish.outcome }}
+          Install check=${{ steps.verify.outcome }}
+          EOF
+          if [ "$JOB_STATUS" = success ]; then
+            OK=true; CH=dev-logs; SEV=info
+            MSG="✅ *Sac Herd Linux* ${VERSION}: amd64 + arm64 published (apt install sacherd)\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
+          else
+            OK=false; CH=dev-warnings; SEV=warning
+            STATUS=$(echo "$JOB_STATUS" | tr '[:lower:]' '[:upper:]')
+            MSG="${SLACK_FAIL_MENTION:+$SLACK_FAIL_MENTION }❌ *Sac Herd Linux* release ${STATUS} at step \`${FAILED:-unknown}\`${VERSION:+ - $VERSION}\n${GITHUB_REF_NAME} @ ${GITHUB_SHA:0:7} by ${GITHUB_ACTOR}\n${RUN_URL}"
           fi
           curl -s -m 15 -X POST "$N8N_WEBHOOK_URL" -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN" -H "Content-Type: application/json" \
             -d "{\"message\": \"$MSG\", \"success\": $OK, \"channel\": \"$CH\", \"severity\": \"$SEV\", \"source\": \"gh-actions\"}" >/dev/null 2>&1 || true

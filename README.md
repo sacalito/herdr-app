@@ -4,6 +4,16 @@ Native iOS and Android app, a client for [herdr-core](https://herdr.dev/core): y
 agents, with a live terminal view and a chat view of each agent (Claude Code, Codex). For Macs there is a native app,
 **Sac Herd for Mac** ([`mac/`](mac/), built on the open-source Herdr desktop app): a DMG from
 [sacherd.sacal.dev/mac/download](https://sacherd.sacal.dev/mac/download) that updates itself.
+The same desktop app runs on **Linux** (Ubuntu 24.04+ / Debian 13+, amd64 and arm64) from an apt repository:
+
+```sh
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSL https://sacherd.sacal.dev/apt/sacherd.gpg -o /etc/apt/keyrings/sacherd.gpg
+echo "deb [signed-by=/etc/apt/keyrings/sacherd.gpg] https://sacherd.sacal.dev/apt stable main" | sudo tee /etc/apt/sources.list.d/sacherd.list
+sudo apt update && sudo apt install sacherd
+```
+
+It needs herdr-core on the machine and a Vulkan driver; `apt upgrade` brings new versions.
 
 > Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.
 

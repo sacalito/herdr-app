@@ -1,0 +1,4 @@
+#!/bin/sh
+# Sac Herd (apt package sacherd). Its own window id, so it never groups with an installed Herdr.
+export HERDR_APP_ID="${HERDR_APP_ID:-sacherd}"
+exec /usr/lib/sacherd/sacherd "$@"

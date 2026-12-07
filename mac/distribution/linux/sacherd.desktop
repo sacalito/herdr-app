@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sac Herd
+Comment=Your machines, spaces and coding agents
+Exec=sacherd
+Icon=sacherd
+Terminal=false
+Categories=Development;
+StartupWMClass=sacherd

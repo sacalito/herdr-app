@@ -66,10 +66,16 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   real `~/.config/sacherd` (hub mode on the Mac mini) and 2 fail (`terminal_folders_retry_…`, `managed_cores_report_…`).
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
   mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
-- Linux builds too (2026-12-07, Sacal's desktop 10.1.0.97, Debian 13, `herdr-app 1.0.10`, ~3 min): apt `pkg-config clang
-  libclang-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers
-  libfontconfig-dev libfreetype-dev`, then in `mac/`: `ZIG=<zig 0.16> HERDR_APP_RELEASE=1 cargo +1.95.0 build --release
-  --locked`. Opens fine in GNOME (XWayland, `herdr-app status` no errors); no Linux package published.
+- **Linux = apt package `sacherd`** (2026-12-07): job `linux` in `mac-release.yml`, after every Mac UPDATE, same version.
+  Docker builder `mac/distribution/linux/Dockerfile` (Ubuntu 24.04, glibc 2.39: Ubuntu 24.04+ / Debian 13+; arm64
+  cross-compiled) on runners labelled `sacherd-linux` (the two `mb-github-runner-sacherd*`, Docker only).
+  `mac/scripts/sacherd-deb.sh <version> <arch>` packs it (`/usr/lib/sacherd/sacherd`, `/usr/bin/sacherd` sets
+  `HERDR_APP_ID=sacherd` so it never groups with an installed Herdr; no `herdr-app.svg` beside it = self-updater off,
+  apt updates it). `mac/scripts/sacherd-apt-publish.sh` signs (secret `APT_SIGNING_KEY`, ed25519 `2D815B59…9422B`,
+  private key in sacalito `secrets/herdr-app/apt/`) and uploads to sacherd.sacal.dev/apt (Worker `workers/apt.ts`, R2
+  `apt/`, InRelease last). Then a clean `apt-get install sacherd` in Docker checks it. Install lines: README.
+  Hand build without packaging: Rust 1.95.0 + Zig 0.16.0 + the apt dev packages in the Dockerfile, then in `mac/`:
+  `ZIG=<zig> HERDR_APP_RELEASE=1 cargo build --release --locked` (Sacal's desktop has this toolchain).
 
 ## Releases (how a change reaches the phones)
 - **JS-only change**: commit on `main`, then `tools/deploy.sh` (checks + bundle, publish the OTA from this checkout,
