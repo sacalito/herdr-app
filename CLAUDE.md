@@ -69,7 +69,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - Linux builds too (2026-12-07, Sacal's desktop 10.1.0.97, Debian 13, `herdr-app 1.0.10`, ~3 min): apt `pkg-config clang
   libclang-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers
   libfontconfig-dev libfreetype-dev`, then in `mac/`: `ZIG=<zig 0.16> HERDR_APP_RELEASE=1 cargo +1.95.0 build --release
-  --locked`. Not run in a session yet; no Linux package published.
+  --locked`. Opens fine in GNOME (XWayland, `herdr-app status` no errors); no Linux package published.
 
 ## Releases (how a change reaches the phones)
 - **JS-only change**: commit on `main`, then `tools/deploy.sh` (checks + bundle, publish the OTA from this checkout,
