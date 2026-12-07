@@ -73,9 +73,9 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   `HERDR_APP_ID=sacherd` so it never groups with an installed Herdr; no `herdr-app.svg` beside it = self-updater off,
   apt updates it). `mac/scripts/sacherd-apt-publish.sh` signs (secret `APT_SIGNING_KEY`, ed25519 `2D815B59…9422B`,
   private key in sacalito `secrets/herdr-app/apt/`) and uploads to sacherd.sacal.dev/apt (Worker `workers/apt.ts`, R2
-  `apt/`, InRelease last). Then a clean `apt-get install sacherd` in Docker checks it. Install lines: README.
+  `apt/`, InRelease last). Then a clean `apt-get install sacherd` in Docker checks it. Install lines: README; `sacal.dev/sacherd` (sacal.dev repo `public/sacherd`) does it all + herdr-core + `sacherd-update.timer` (hourly, only the sacherd repo + package).
   Hand build without packaging: Rust 1.95.0 + Zig 0.16.0 + the apt dev packages in the Dockerfile, then in `mac/`:
-  `ZIG=<zig> HERDR_APP_RELEASE=1 cargo build --release --locked` (Sacal's desktop has this toolchain).
+  `ZIG=<zig> HERDR_APP_RELEASE=1 cargo build --release --locked`.
 
 ## Releases (how a change reaches the phones)
 - **JS-only change**: commit on `main`, then `tools/deploy.sh` (checks + bundle, publish the OTA from this checkout,

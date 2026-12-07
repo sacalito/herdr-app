@@ -13,7 +13,8 @@ echo "deb [signed-by=/etc/apt/keyrings/sacherd.gpg] https://sacherd.sacal.dev/ap
 sudo apt update && sudo apt install sacherd
 ```
 
-It needs herdr-core on the machine and a Vulkan driver; `apt upgrade` brings new versions.
+Or in one line, which also adds herdr-core and an hourly timer that upgrades Sac Herd only: `curl -fsSL https://sacal.dev/sacherd | bash`
+(on a Mac the same line installs Sac Herd for Mac). It needs herdr-core on the machine and a Vulkan driver.
 
 > Unofficial. Not made by or affiliated with the Herdr team. Herdr, its name and logo belong to them.
 
