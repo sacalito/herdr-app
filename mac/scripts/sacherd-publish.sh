@@ -10,7 +10,7 @@
 # latest.json's "dmg" is kept, so https://sacherd.sacal.dev/mac/download keeps serving the last notarized DMG.
 # --dmg <file.dmg>: the same release as a disk image too (uploaded next to the tarball, named in latest.json).
 # --dmg-only <file.dmg>: no new version; the DMG is uploaded under the LIVE version and latest.json's "dmg" points at
-# it (everything else in latest.json unchanged). Used by mac-release.yml when a notarized DMG is asked for.
+# it (everything else in latest.json unchanged). Used by desktop-release.yml when a notarized DMG is asked for.
 #
 # The tarball comes from `mac/scripts/package` on a Mac (Sac Herd.app inside). Its version is read from the app
 # itself (`Contents/MacOS/Sac Herd --version` needs macOS), so pass SACHERD_VERSION when publishing from Linux.

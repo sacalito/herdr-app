@@ -6,7 +6,7 @@
 # Input: the release tarball from `mac/scripts/package` (Sac Herd.app inside, signed as package signed it:
 # Developer ID when APPLE_CERTIFICATE_P12 is set, otherwise ad hoc). The DMG holds the app and an
 # Applications link. Not notarized: when the team has a Developer ID certificate, switch to `mac-dmg`
-# (signed + notarized) in .github/workflows/mac-release.yml.
+# (signed + notarized) in .github/workflows/desktop-release.yml.
 set -euo pipefail
 tarball=${1:?usage: sacherd-dmg.sh <herdr-app-macos-aarch64.tar.gz> <out.dmg>}
 out=${2:?usage: sacherd-dmg.sh <herdr-app-macos-aarch64.tar.gz> <out.dmg>}

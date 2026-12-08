@@ -1,5 +1,5 @@
 # Builder for Sac Herd's Linux packages (scripts/sacherd-deb.sh), amd64 natively and arm64 cross-compiled.
-# Ubuntu 24.04 = glibc 2.39: the .deb runs on Ubuntu 24.04+ and Debian 13+. Built by .github/workflows/mac-release.yml
+# Ubuntu 24.04 = glibc 2.39: the .deb runs on Ubuntu 24.04+ and Debian 13+. Built by .github/workflows/desktop-release.yml
 # on the self-hosted Linux runner (label sacherd-linux); the runner itself needs only Docker.
 FROM ubuntu:24.04
 ARG RUST=1.95.0

@@ -45,14 +45,14 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   and `android` must print the same runtimes as before (no new native build, OTA keeps working).
 - Upstream updates: `git remote add herdr-upstream https://github.com/herdrdev/herdr-app.git` (once), then
   `git subtree pull --prefix=mac herdr-upstream master --squash`. Keep our Rust diff small; our UI lives in mods.
-- Releases = CI `.github/workflows/mac-release.yml` on the Mac mini runners (2026-12-04): commit, then
-  `git push origin main:mac-release` = UPDATE. The version is AUTOMATIC (`mac/scripts/sacherd-version.py`: live + 1
+- Releases = CI `.github/workflows/desktop-release.yml` on the Mac mini runners (2026-12-04): commit, then
+  `git push origin main:desktop-release` = UPDATE. The version is AUTOMATIC (`mac/scripts/sacherd-version.py`: live + 1
   patch, "What's new" from the commit subjects under `mac/` since the last `mac/v*` tag, or a `## [Unreleased]` section
   you write on top of `mac/CHANGELOG.md` — after that release, rename it to the version in a `changelog: ...` commit,
   or the next release repeats it; stamped in CI, never committed; raise `mac/Cargo.toml` by hand only for a
   minor/major jump). UPDATE = (tests, package
   signed with Developer ID, publish to the feed, tag `mac/v<v>`; a few minutes). The notarized DMG only when Sacal
-  asks: `gh workflow run mac-release.yml --ref mac-release -f dmg=true` (DMG of the live version, notarize + staple,
+  asks: `gh workflow run desktop-release.yml --ref desktop-release -f dmg=true` (DMG of the live version, notarize + staple,
   `/mac/download` points at it). Cert: `secrets/herdr-app/mac-developer-id/` (owner's private repo), expires 2028-01-03.
 - Updates: release builds (`mac/scripts/package`, `HERDR_APP_RELEASE=1`) check `sacherd.sacal.dev/mac/app/latest.json`
   right at launch (an update found then is installed and restarted into at once, since 1.0.9) and every 30 minutes (`EVERY`, `app_releases()` in `mac/src/update.rs`), download, check sha256, swap on restart. Publish:
@@ -66,7 +66,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   real `~/.config/sacherd` (hub mode on the Mac mini) and 2 fail (`terminal_folders_retry_…`, `managed_cores_report_…`).
 - Build: Rust 1.95.0, Zig 0.16.0, `just` (`mac/README.md` -> Build from source); `git submodule update --init --depth 1
   mac/vendor/ghostty` first. No "Herdr" name or logo in what ships; keep `mac/LICENSE` + `THIRD-PARTY-NOTICES`.
-- **Linux = apt package `sacherd`** (2026-12-07): job `linux` in `mac-release.yml`, after every Mac UPDATE, same version.
+- **Linux = apt package `sacherd`** (2026-12-07): job `linux` in `desktop-release.yml`, after every Mac UPDATE, same version.
   Docker builder `mac/distribution/linux/Dockerfile` (Ubuntu 24.04, glibc 2.39: Ubuntu 24.04+ / Debian 13+; arm64
   cross-compiled) on runners labelled `sacherd-linux` (the two `mb-github-runner-sacherd*`, Docker only).
   `mac/scripts/sacherd-deb.sh <version> <arch>` packs it (`/usr/lib/sacherd/sacherd`, `/usr/bin/sacherd` sets
@@ -144,7 +144,7 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   `testflight.yml`, `android-release.yml`), inlined in the bundle. Not in the fingerprint. Local / CI builds have
   none and send nothing.
 - Mac app (2026-12-06): `mac/src/crash.rs` panic hook saves `last-crash.json` in the app home, the next launch POSTs it
-  (same JSON, `platform: "macos"`); token `SACHERD_CRASH_TOKEN` inlined at build (`mac-release.yml`), release builds only.
+  (same JSON, `platform: "macos"`); token `SACHERD_CRASH_TOKEN` inlined at build (`desktop-release.yml`), release builds only.
 - Read them (env `OTA_PUBLISH_TOKEN`): `node tools/crash.mjs list [n]`, `node tools/crash.mjs show <id>`.
 - Privacy: what a report holds is written in the site's `app/routes/privacy.tsx` and the App Store / Play forms
   (Crash Data, not linked, no tracking). Add a field = update those first.

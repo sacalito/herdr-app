@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build Sac Herd for Linux and pack it as a .deb: dist/sacherd_<version>_<arch>.deb. Run from mac/ inside the builder
-# image (distribution/linux/Dockerfile). Used by .github/workflows/mac-release.yml (job linux).
+# image (distribution/linux/Dockerfile). Used by .github/workflows/desktop-release.yml (job linux).
 #
 #   scripts/sacherd-deb.sh <version> <amd64|arm64>
 #

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pick and stamp the version of a Sac Herd for Mac release (CI: .github/workflows/mac-release.yml).
+"""Pick and stamp the version of a Sac Herd for Mac release (CI: .github/workflows/desktop-release.yml).
 
     sacherd-version.py update <live version or "">   the next version: live + 1 patch (or mac/Cargo.toml's, when it
                                                       was raised by hand above the live one)
