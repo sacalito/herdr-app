@@ -1408,15 +1408,15 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         }
     }
 
-    // Files pane: Right (default) = the Files button and the right panel; Left sidebar = a third
-    // part of the sidebar's lists, under the agents, and no Files button (Changes and the gear stay).
+    // Files pane: Left sidebar (default) = a third part of the sidebar's lists, under the agents, and
+    // no Files button (Changes and the gear stay); Right = the Files button and the right panel.
     let lists = layout["children"][0]["children"][1].clone();
     assert_eq!(lists["id"], json!("sidebar-lists"), "{lists}");
     let parts: Vec<&str> = lists["children"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
     assert_eq!(parts, ["spaces", "agents", "sidebar-files"]);
     let part = &lists["children"][2];
     assert_eq!((&part["hidden"], &part["content"]["mod"], &part["content"]["props"]["side"]), (&json!(true), &json!("sh-files"), &json!(true)), "{part}");
-    assert_eq!(layout["options"]["files_pane"]["default"], json!("right"));
+    assert_eq!(layout["options"]["files_pane"]["default"], json!("left"));
     for (choice, width, button) in [("right", 268, true), ("left", 268, false), ("left", 76, false)] {
         let mut values = fixture(true, json!({}), hub());
         values.insert("checking".into(), json!(true));

@@ -376,8 +376,8 @@ pub struct Person {
     /// A plain click on a terminal link opens it (the link key + click always does).
     #[serde(skip_serializing_if = "is_true")]
     pub click_links: bool,
-    /// The menu bar item with the agents that need you (macOS).
-    #[serde(skip_serializing_if = "is_true")]
+    /// The menu bar item with the agents that need you (macOS). Off by default.
+    #[serde(skip_serializing_if = "is_false")]
     pub menu_bar: bool,
     /// A draggable scroll position thumb at a terminal pane's right edge.
     #[serde(skip_serializing_if = "is_true")]
@@ -434,6 +434,10 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl Default for Person {
     fn default() -> Self {
         Person {
@@ -454,7 +458,7 @@ impl Default for Person {
             clipboard_write: true,
             copy_on_select: true,
             click_links: true,
-            menu_bar: true,
+            menu_bar: false,
             pane_scrollbars: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
@@ -560,7 +564,7 @@ impl Default for Settings {
             clipboard_write: true,
             copy_on_select: true,
             click_links: true,
-            menu_bar: true,
+            menu_bar: false,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             wsl: crate::wsl::active().map(str::to_owned),
@@ -1227,12 +1231,13 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_item_defaults_on_and_can_be_disabled() {
+    fn the_menu_bar_item_defaults_off_and_can_be_enabled() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert!(default.menu_bar && Settings::default().menu_bar);
+        assert!(!default.menu_bar && !Settings::default().menu_bar);
         assert!(serde_json::to_value(default).unwrap().get("menu_bar").is_none());
-        let off: Person = serde_json::from_str(r#"{"menu_bar":false}"#).unwrap();
-        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).menu_bar);
+        let on: Person = serde_json::from_str(r#"{"menu_bar":true}"#).unwrap();
+        assert!(Settings::compose(&on, &crate::layout::Look::default(), true).menu_bar);
+        assert_eq!(serde_json::to_value(on).unwrap()["menu_bar"], true);
     }
 
     #[test]
@@ -1255,7 +1260,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), clipboard_write: false, copy_on_select: false, click_links: false, menu_bar: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), clipboard_write: false, copy_on_select: false, click_links: false, menu_bar: true, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

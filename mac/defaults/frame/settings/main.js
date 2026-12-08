@@ -1592,6 +1592,28 @@ export default class Settings extends View {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Sac Herd's sound");
+    const menuBar = window()?.platform === "macos" ? this.menuBarRow(t, this.person.menu_bar === true) : null;
+    return v_flex()
+      .w_full()
+      .gap(26)
+      .child(this.soundsGroup(t, sounds, on, file))
+      .when(menuBar, (el) => el.child(this.group(t, "Menu bar", [menuBar])));
+  }
+
+  // Off (the default) leaves no key in settings.json.
+  menuBarRow(t, on) {
+    return this.row(
+      t,
+      "Menu bar icon",
+      "Shows how many agents need you in the menu bar, with every agent in its menu.",
+      this.toggle(t, "st-menu_bar", on, (_e, cx) => this.change((q) => {
+        if (q.menu_bar === true) delete q.menu_bar;
+        else q.menu_bar = true;
+      }, cx)),
+    );
+  }
+
+  soundsGroup(t, sounds, on, file) {
     return this.group(t, "Sounds", [
       this.row(
           t,

@@ -1,7 +1,8 @@
 //! The menu bar item (macOS): how many agents need the person, and a menu of
 //! every agent by state; a click shows the window on that agent. It is what
 //! stays visible while the window is hidden (the red button hides the app).
-//! settings.json `menu_bar: false` turns it off. Other platforms have none.
+//! Off by default: settings.json `menu_bar: true` (Settings > Alerts) turns it on.
+//! Other platforms have none.
 
 use crate::attention::Row;
 

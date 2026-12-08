@@ -206,7 +206,7 @@
       "kind": "choice",
       "label": "Files pane",
       "description": "Where Files shows: the right panel, or the left sidebar under the agents.",
-      "default": "right",
+      "default": "left",
       "choices": [
         {
           "value": "right",

@@ -307,7 +307,7 @@ the shown tab's folder is: this Mac, a machine (`on`), or the core's own compute
 a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFetch` / `fileSend`
 (`herdr.d.ts`, `src/sh_files.rs`: exact bytes, 4 MiB pieces through `hc exec`). Rules in
 `mods/sh-files/logic.js`.
-- Where it shows: the layout's Files pane option (`layoutOptions().files_pane`). `right`: the
+- Where it shows: the layout's Files pane option (`layoutOptions().files_pane`, default `left`). `right`: the
   `files` block of the right panel, opened by the tab row's Files button. `left`: the block
   `sidebar-files`, the third part of `sidebar-lists` under the agents (same divider, dragged to
   resize like the other two, props `{ side: true }` = drawn for a narrow column); then the tab
@@ -1189,7 +1189,8 @@ What's about the user, never a look:
   click still selects the word or line, and a program that tracks the mouse
   (tmux mouse mode, vim, btop) gets the click. Cmd+click (Ctrl+click elsewhere)
   opens links in every case. `false` leaves only that.
-- `menu_bar`: `false` removes Sac Herd's menu bar item (macOS; default `true`).
+- `menu_bar`: `true` shows Sac Herd's menu bar item (macOS; default `false`;
+  Settings > Alerts > Menu bar icon).
   It shows how many agents need you (only the icon at none) and lists every
   agent by state (Needs you, Working, Done, Idle) with its space, tab and
   machine: a click shows the window on that agent. It stays there while the
