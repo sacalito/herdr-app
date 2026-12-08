@@ -199,8 +199,8 @@ Each file is one whole window. The layout is `sacherd` ("Sac Herd"), upstream's
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+Changes panel per space. Shared `"workspace.panels"` lists the panels
+available (all when unset). `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.

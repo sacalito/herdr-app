@@ -1932,20 +1932,12 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for page in 1..=4 {
-        let tree = describe(
-            cx,
-            &staged,
-            "frame/welcome",
-            true,
-            props(),
-            updates("current", "current"),
-            Some(&format!("this.page = {page};")),
-        )
-        .unwrap();
-        let expected = ["Sac Herd runs your terminals in the background", "Add your other machines", "Choose your panels", "Your terminals, outside this window too"][page - 1];
-        assert!(tree.contains(expected), "welcome page {page}: {tree}");
+    // The welcome is one screen: the machines, with a word on herdr-core.
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), None).unwrap();
+    for expected in ["Add your other machines", "herdr-core", "w-add-machine", "w-start"] {
+        assert!(tree.contains(expected), "welcome: {tree}");
     }
+    assert!(!tree.contains("w-next") && !tree.contains("w-panel-"), "welcome: {tree}");
     for query in ["settings", "no-such-command"] {
         let tree = describe(
             cx,
