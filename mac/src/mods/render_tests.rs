@@ -1943,7 +1943,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Sac Herd runs your terminals in the background", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
+        let expected = ["Sac Herd runs your terminals in the background", "Add your other machines", "Choose your panels", "Your terminals, outside this window too"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for query in ["settings", "no-such-command"] {
