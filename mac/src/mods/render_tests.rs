@@ -1408,6 +1408,25 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
         }
     }
 
+    // Dragging a tab: it fades, its name follows the pointer and a line marks where it lands;
+    // a press that has not moved shows none of it.
+    for dragging in [false, true] {
+        let mut values = fixture(true, json!({}), hub());
+        values.insert("checking".into(), json!(true));
+        values.insert("layout".into(), layout.clone());
+        let mut second = values["spaces"][0]["tabs"][0].clone();
+        second["id"] = json!("tab9");
+        second["index"] = json!(2);
+        second["active"] = json!(false);
+        values.get_mut("spaces").unwrap()[0]["tabs"].as_array_mut().unwrap().push(second);
+        let setup = if dragging { "this.pressed = 'tab1'; this.drag = { slot: 2, x: 40 };" } else { "this.pressed = 'tab1';" };
+        let tree = describe_with_values(cx, &staged, "mods/sh-tabs", values, Some(setup)).unwrap();
+        assert!(tree.contains("Str(\"tab-slot-tab9\")"), "{tree}");
+        for id in ["tab-drop-marker", "tab-drag-ghost"] {
+            assert_eq!(tree.contains(id), dragging, "{id} {dragging}: {tree}");
+        }
+    }
+
     // Files pane: Left sidebar (default) = a third part of the sidebar's lists, under the agents, and
     // no Files button (Changes and the gear stay); Right = the Files button and the right panel.
     let lists = layout["children"][0]["children"][1].clone();
