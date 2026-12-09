@@ -182,6 +182,10 @@ pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: 
         .find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
+pub fn is_shipped_mod(name: &str) -> bool {
+    DEFAULT_MODS.iter().any(|(p, _)| p.split('/').next() == Some(name))
+}
+
 fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
     let text = std::fs::read_to_string(installed_path).unwrap_or_default();
     let mut installed: Installed = serde_json::from_str(&text).unwrap_or_default();
