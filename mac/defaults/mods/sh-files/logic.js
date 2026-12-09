@@ -212,3 +212,69 @@ export function opened(answer) {
     default: return { text: null, editable: false, note: "This file is no longer there." };
   }
 }
+
+/** Shared map of dirty sh-files tab panes (`paneId -> filePath`), read by sh-tabs and sheet-pane. */
+export const DIRTY_KEY = "sh-files.dirty";
+
+/** Where clicking a file opens it: `"tab"` (default) or `"popup"`. */
+export const fileOpenMode = opts => (opts?.files_open === "popup" ? "popup" : "tab");
+
+/** Finds an existing sh-files pane in `spaceId` already showing `path`, or null. */
+export function findOpenFileTab(allSpaces, allPanes, spaceId, path) {
+  if (!path) return null;
+  const space = (allSpaces ?? []).find(s => s.id === spaceId);
+  if (!space) return null;
+  const tabIds = new Set((space.tabs ?? []).map(t => t.id));
+  const hit = (allPanes ?? []).find(p => tabIds.has(p.tab) && p.mod === "sh-files" && p.props?.file === path);
+  return hit ? { tab: hit.tab, pane: hit.pane } : null;
+}
+
+/** Finds the space and pane entry for a sh-files tab/pane copy. */
+export function paneSpace(allSpaces, allPanes, paneId, filePath) {
+  const pane = (paneId && (allPanes ?? []).find(p => p.pane === paneId))
+    || (filePath && (allPanes ?? []).find(p => p.mod === "sh-files" && p.props?.file === filePath))
+    || null;
+  const space = (pane && (allSpaces ?? []).find(s => (s.tabs ?? []).some(t => t.id === pane.tab)))
+    || (allSpaces ?? []).find(s => s.active)
+    || null;
+  return { pane, space };
+}
+
+/**
+ * Keeps the Files sidebar anchored on the space's last terminal folder when focus moves onto a
+ * mod pane (such as an open file tab), avoiding jumping back to `space.folder`.
+ */
+export function anchoredLocation({ cwd, on, space, modPane, tabs = [], allPanes = [] }, lastBySpace) {
+  if (!modPane && cwd) {
+    if (space && lastBySpace) lastBySpace.set(space, cwd);
+    return { cwd, on, space };
+  }
+  if (modPane && space) {
+    const remembered = lastBySpace?.get(space);
+    if (remembered) return { cwd: remembered, on, space };
+    const tabIds = new Set(tabs.map(t => t.id));
+    const terminalCwd = allPanes.find(p => tabIds.has(p.tab) && p.cwd)?.cwd;
+    if (terminalCwd) return { cwd: terminalCwd, on, space };
+  }
+  return { cwd, on, space };
+}
+
+/**
+ * Strips `:line`, `:line:col`, `:line-end`, `#L5`, `#L5-L12` and `(line,col)` suffixes from a
+ * clicked terminal file link, and decodes `file://` URIs into a POSIX path.
+ */
+export function stripLinkCoords(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (s.startsWith("file://")) {
+    try {
+      const u = new URL(s);
+      if (u.hostname && u.hostname !== "localhost") return "";
+      s = decodeURIComponent(u.pathname);
+    } catch { return ""; }
+  }
+  s = s.replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i, "");
+  s = s.replace(/\(\d+(?:,\d+)?\)$/, "");
+  s = s.replace(/:\d+(?:-\d+|:\d+)?$/, "");
+  return s;
+}

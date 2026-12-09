@@ -217,8 +217,27 @@
           "label": "Left sidebar"
         }
       ]
+    },
+    "files_open": {
+      "kind": "choice",
+      "label": "Open files in",
+      "description": "Where clicking a file opens it: a new tab, or a centered pop-up.",
+      "default": "tab",
+      "choices": [
+        {
+          "value": "tab",
+          "label": "Tab"
+        },
+        {
+          "value": "popup",
+          "label": "Pop-up"
+        }
+      ]
     }
   },
+  "link_handlers": [
+    "sh-files"
+  ],
   "preview": "mods/sheet-tabs/preview.svg",
   "titlebar": "none",
   "traffic_lights": [

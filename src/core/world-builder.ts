@@ -32,7 +32,7 @@ export type HcTerminal = {
   rows?: number;
 };
 
-export type DocNode = { id: string; type: string; children?: DocNode[]; content?: { terminal?: string }; size?: { weight?: number } };
+export type DocNode = { id: string; type: string; children?: DocNode[]; content?: { terminal?: string; mod?: string }; size?: { weight?: number } };
 export type DocSpace = { id: string; name: string; folder?: string; tabs: { id: string; name: string; root: DocNode }[] };
 
 const RANK: Record<Status, number> = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -98,20 +98,34 @@ function leaves(n: DocNode, out: string[] = []): string[] {
   return out;
 }
 
+function hasMod(n: DocNode): boolean {
+  if (n.content?.mod) return true;
+  return (n.children ?? []).some(hasMod);
+}
+
+/** True for desktop mod-only tabs (e.g. open file tabs): zero terminals, at least one mod pane. */
+export function isModOnlyTab(root: DocNode): boolean {
+  return leaves(root).length === 0 && hasMod(root);
+}
+
 export const prefix = (m: string | null, id: string) => (m ? `${m}/${id}` : id);
 /** `server-1/t4` -> "server-1"; `t4` -> null */
 export const machineOf = (address: string) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 const on = (m: string | null) => (m ? { on: m } : {});
 const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 
-/** Layout ids and terminal addresses as this core knows them (`server-1/t4`). */
-function qualify(n: DocNode, m: string | null): LayoutNode {
+/** Layout ids and terminal addresses as this core knows them (`server-1/t4`), omitting desktop mod panes. */
+export function qualify(n: DocNode, m: string | null): LayoutNode {
+  if (n.children?.length) {
+    const kept = n.children.filter((c) => leaves(c).length > 0 || !hasMod(c)).map((c) => qualify(c, m));
+    if (kept.length === 1) return { ...kept[0]!, weight: n.size?.weight ?? kept[0]!.weight };
+    return { id: prefix(m, n.id), type: n.type, weight: n.size?.weight ?? 1, children: kept };
+  }
   return {
     id: prefix(m, n.id),
     type: n.type,
     weight: n.size?.weight ?? 1,
     terminal: n.content?.terminal ? prefix(m, n.content.terminal) : undefined,
-    children: n.children?.map((c) => qualify(c, m)),
   };
 }
 
@@ -325,7 +339,9 @@ export class WorldBuilder {
         const git = c ? { ...(c.repo ? { repo: c.repo } : {}), ...(c.branch ? { branch: c.branch } : {}) } : {};
         const autoName = git.repo ?? (cwd ? (cwd === home ? "~" : basename(cwd)) : "space");
         const spaceName = ds.name || autoName;
-        const tabs: Tab[] = (ds.tabs ?? []).map((dt, i) => {
+        const tabs: Tab[] = (ds.tabs ?? [])
+          .filter((dt) => !isModOnlyTab(dt.root))
+          .map((dt, i) => {
           const addrs = leaves(dt.root).map((a) => prefix(m, a));
           const ts = addrs.map((a) => terms.get(a)).filter((t): t is HcTerminal => !!t);
           const lead = ts.find((t) => programOf(t)?.agent) ?? ts[0];

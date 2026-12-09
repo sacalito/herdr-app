@@ -1,1 +1,8 @@
-{ "place": "none", "title": "Files" }
+{
+  "place": "none",
+  "title": "Files",
+  "focusable": true,
+  "link_handlers": [
+    { "kind": "file", "pattern": ".*" }
+  ]
+}

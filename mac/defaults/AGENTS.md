@@ -214,10 +214,11 @@ color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or
 folded; a person's own fold per agent is kept across restarts, and a
 helper that needs you always shows. Files pane puts Files in the right
-panel (Right, the default) or in the left sidebar under the agents (Left
-sidebar). These choices are saved under
+panel (Right) or in the left sidebar under the agents (Left
+sidebar, the default). Open files in chooses whether clicking a file opens it in a new Tab (the
+default, one deduped tab per file per space) or a centered Pop-up. These choices are saved under
 `settings.json`'s `layouts.sacherd` as `pane_gaps`, `sidebar_button`,
-`space_marks`, `helpers` and `files_pane`. The sidebar remembers its size, and machine
+`space_marks`, `helpers`, `files_pane` and `files_open`. The sidebar remembers its size, and machine
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
@@ -322,7 +323,8 @@ a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFe
   focused pane's folder again whenever that changes.
 - Upload (the arrow button, or files dropped on the pane): the macOS picker, any number of files,
   into the folder shown. A taken name becomes `name-2.ext`: nothing is overwritten.
-- A row's `⋯` or right click opens its menu in the middle of the window: Open, Download, Delete.
+- A row's `⋯` or right click opens its menu in the middle of the window: Open in tab, Split right,
+  Open in pop-up, Download, Delete (folders: Open this folder, Download as zip, Delete).
   A download asks where to save every time: the macOS save panel (`pickSave`), the file's name
   suggested (a folder: its archive's name), opening in the folder used last, else `~/Downloads`.
   Cancel downloads nothing. A file picked there was confirmed for replacing in the panel; it is
@@ -331,16 +333,16 @@ a hub's (`updates().hub`), through `fileRun` / `fileText` / `fileSave` / `fileFe
   temporary folder on its machine (`zip`, else python3; a `.tar.gz` when the machine has neither)
   and removed after.
 - Delete asks first, takes a folder with everything in it, and refuses `/` and top-level folders.
-- A file opens in a pop-up in the middle of the window (about 80% of it), from the pane in the
-  sidebar or in the right panel alike; the list stays as it is behind it. It is this same mod as
-  a `kind: "window"` overlay over the whole window, props `{ viewer: { path, where, on } }`,
-  drawing its own dimmed backdrop and card, so Esc and a click beside the card reach it. Title
-  row: the name, machine and path, Download and ×; Save and Cancel show once the text is edited.
-  A text file (UTF-8, up to 400 KB) opens editable: Save (also cmd-s) writes it back only if the
-  file still holds what was opened, Cancel puts the opened text back, and closing (×, Esc, a
-  click beside it) with unsaved edits asks first. Larger text (to 1 MiB) is read-only; binary and
-  bigger files show a note and the Download button. A save makes the pane list again
-  (`sh-files.reload`). The pane keeps no open file per tab.
+- Clicking a file (or a file path in a terminal via `mods/sh-files/link.js`, local or remote) opens
+  it in a new tab (`tab.new { mod: "sh-files", props: { file } }`, default) or in a centered pop-up
+  (`kind: "window"` overlay, `props: { viewer }`), per Settings > Look > Open files in (`files_open`).
+  Tab mode opens one tab per file per space (reusing it if already open), keeps the Files sidebar
+  anchored on the space's last terminal folder, derives the machine from the tab's space so props
+  stay portable across machines, and shows a file icon and `•` dirty mark in `sh-tabs` and
+  `sheet-pane`. A text file (UTF-8, up to 400 KB) opens editable: Save (also Cmd+S / Ctrl+S) writes
+  it back only if the file still holds what was opened, Cancel puts the opened text back, and closing
+  with unsaved edits asks first. Larger text (to 1 MiB) is read-only; binary and bigger files show a
+  note and the Download button. A save makes the pane list again (`sh-files.reload`).
 
 Settings has no Keyboard section and no layout picker (Look keeps the
 layout's own options). Upstream's `main`, `terminals` and `win98` layouts are not shipped.

@@ -1,22 +1,22 @@
 // Sac Herd's files pane: the shipped `files` tree for the shown tab's folder on its machine, plus
 // a path bar (click it to type a path), upload, download (files, and folders as an archive),
-// delete, and a pop-up that shows a file and edits text files with Save / Cancel. Works on this Mac, on a machine, and on a
-// hub's own computer (`where`, see logic.js). Its menu and its questions open in the middle of
+// delete, and a file viewer/editor with Save / Cancel. Works on this computer, on a machine, and on
+// a hub's own computer (`where`, see logic.js). Its menu and its questions open in the middle of
 // the window: this same mod, opened as a dialog with props { menu } or { dialog }.
 // It is shown in the right panel, or (Settings > Look > Files pane) under the agents in the left
 // sidebar: props { side: true }, the same pane drawn for a narrow column.
-// A file opens in a pop-up over the window, never inside the pane: this same mod once more, as a
-// window overlay over everything with props { viewer: { path, where, on } } (it draws its own
-// dimmed backdrop and card, so Esc and a click beside it reach it and it can ask about edits).
+// A file opens in a tab (`props: { file }`, default) or in a centered pop-up (`props: { viewer }`),
+// chosen in Settings > Look > Open files in (`files_open`). One tab per file per space.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import {
   spaces, panes, focused, exec, watchFolder, theme, settings, window, props, updates, home, checking,
+  layoutOptions, shared, setShared,
   pickFiles, pickSave, openOverlay, closeOverlay, run, nextCommand, fileRun, fileText, fileSave, fileFetch, fileSend,
 } from "herdr";
 import {
-  PIECE, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo,
-  claimArgv, removeArgv, said, language, opened, crumbBudget, download,
+  PIECE, DIRTY_KEY, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo,
+  claimArgv, removeArgv, said, language, opened, crumbBudget, download, fileOpenMode, findOpenFileTab, paneSpace, anchoredLocation,
 } from "./logic.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -63,13 +63,13 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-function location() {
-  const space = spaces().find(s => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
+function rawLocation() {
+  const space = spaces().find(s => s.active), f = focused(), allPanes = panes();
+  const pane = f?.pane ? allPanes.find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+  const modPane = Boolean(pane?.mod && !pane?.cwd);
+  return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on, space: space?.id ?? null, modPane, tabs: space?.tabs ?? [], allPanes };
 }
-const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
 const message = e => String(e?.message ?? e).replace(/^Error: /, "").replace(/^`herdr\.\w+`: /, "");
 // Where the save panel opens: the folder of the last download, else ~/Downloads.
@@ -86,6 +86,7 @@ export default class Files extends View {
     }
     this.job = null; this.ask = null; this.target = null;
     this.file = null; this.doc = null; this.code = null; this.dirty = false;
+    this.paneId = null;
     if (p?.viewer) {
       // The pop-up: one file of one place, loaded once.
       this.handle = cx.focus_handle();
@@ -93,8 +94,20 @@ export default class Files extends View {
       this.context = { where: p.viewer.where ?? {} };
       this.show(p.viewer.path, cx);
       cx.timer.every(500, cx => { if (this.job?.until && Date.now() > this.job.until) { this.job = null; cx.notify(); } });
+    } else if (p?.file) {
+      // A file tab / split pane: derive its machine from the space it belongs to.
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.paneId = p.pane ?? null;
+      const { pane, space } = paneSpace(spaces(), panes(), this.paneId, p.file);
+      if (!this.paneId && pane) this.paneId = pane.pane;
+      const machine = space?.machine ?? null;
+      this.context = { where: whereOf(machine, Boolean(updates()?.hub)), on: machine, space: space?.id ?? null };
+      this.show(p.file, cx);
+      cx.timer.every(500, cx => { if (this.job?.until && Date.now() > this.job.until) { this.job = null; cx.notify(); } });
     } else {
       this.saved = new Map();
+      this.lastPlaces = new Map();
       this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
       this.root = null;
       this.refresh(cx);
@@ -107,6 +120,41 @@ export default class Files extends View {
         cx.notify();
       }
     });
+  }
+
+  close() {
+    this.setDirty(false);
+    this.closeFile();
+  }
+
+  place() {
+    return anchoredLocation(rawLocation(), this.lastPlaces);
+  }
+
+  myPaneId() {
+    if (this.paneId) return this.paneId;
+    const file = props()?.file;
+    if (!file) return null;
+    const id = paneSpace(spaces(), panes(), null, file).pane?.pane ?? null;
+    if (id) this.paneId = id;
+    return id;
+  }
+
+  setDirty(dirty) {
+    this.dirty = Boolean(dirty);
+    const file = props()?.file;
+    if (!file || checking()) return;
+    const id = this.myPaneId();
+    if (!id) return;
+    const raw = shared(DIRTY_KEY);
+    const cur = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    if (this.dirty) {
+      if (cur[id] !== file) setShared(DIRTY_KEY, { ...cur, [id]: file });
+    } else if (id in cur) {
+      const next = { ...cur };
+      delete next[id];
+      setShared(DIRTY_KEY, next);
+    }
   }
 
   tick(cx) {
@@ -182,7 +230,7 @@ export default class Files extends View {
   }
 
   refresh(cx) {
-    const place = location(), next = JSON.stringify(place);
+    const place = this.place(), next = JSON.stringify(place);
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
@@ -190,7 +238,7 @@ export default class Files extends View {
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd: place.cwd || null, on: place.on, where: whereOf(place.on, Boolean(updates()?.hub)) };
+      this.context = { key: next, cwd: place.cwd || null, on: place.on, space: place.space, where: whereOf(place.on, Boolean(updates()?.hub)) };
       this.setRoot(saved?.root ?? place.cwd, saved?.folders);
       this.pathEditing = false; this.pathError = null;
       // No folder known (a machine's space with none): start at that machine's home.
@@ -340,17 +388,34 @@ export default class Files extends View {
     });
   }
 
-  // ---- a file: the pop-up (view, edit, save) ----
+  // ---- a file: tab / split pane / pop-up (view, edit, save) ----
 
-  // From the pane: shows a file in the pop-up, over the whole window. The list stays as it is.
-  open(path) {
-    openOverlay({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 },
-      props: { viewer: { path, where: this.context?.where ?? {}, on: this.where() } } });
+  // From the pane: opens a file in a tab (default), split, or centered pop-up. The list stays as it is.
+  open(path, mode = null) {
+    const how = mode ?? fileOpenMode(layoutOptions());
+    if (how === "popup") {
+      openOverlay({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 },
+        props: { viewer: { path, where: this.context?.where ?? {}, on: this.where() } } });
+      return;
+    }
+    if (how === "split") {
+      run("pane.split", { direction: "right", mod: "sh-files", props: { file: path } });
+      return;
+    }
+    const allSpaces = spaces(), allPanes = panes();
+    const spaceId = this.context?.space ?? allSpaces.find(s => s.active)?.id ?? null;
+    const existing = findOpenFileTab(allSpaces, allPanes, spaceId, path);
+    if (existing) {
+      run("tab.select", { id: existing.tab });
+      run("pane.focus", { pane: existing.pane });
+    } else {
+      run("tab.new", { name: base(path), ...(spaceId ? { space: spaceId } : {}), mod: "sh-files", props: { file: path } });
+    }
   }
 
   closeFile() {
     this.code?.release();
-    this.code = null; this.file = null; this.doc = null; this.dirty = false;
+    this.code = null; this.file = null; this.doc = null; this.setDirty(false);
     this.fileError = null; this.saveError = null;
   }
 
@@ -379,7 +444,7 @@ export default class Files extends View {
         if (code && doc.editable) code.on("change", (_e, cx) => {
           if (this.code !== code) return;
           const dirty = code.value() !== doc.text;
-          if (dirty !== this.dirty || this.saveError) { this.dirty = dirty; if (!dirty) this.saveError = null; cx.notify(); }
+          if (dirty !== this.dirty || this.saveError) { this.setDirty(dirty); if (!dirty) this.saveError = null; cx.notify(); }
         });
         this.doc = doc; this.code = code;
       } catch (e) {
@@ -397,7 +462,7 @@ export default class Files extends View {
       try {
         await fileSave(doc.path, text, doc.text, context.where);
         doc.text = text;
-        if (this.code === code) this.dirty = code.value() !== text;
+        if (this.code === code) this.setDirty(code.value() !== text);
         this.job = { done: `Saved ${base(doc.path)}`, until: Date.now() + 4000 };
         // The pane lists again (a new size, a git mark).
         run("sh-files.reload");
@@ -415,14 +480,26 @@ export default class Files extends View {
   cancel(cx) {
     if (!this.code || !this.doc) return;
     this.code.set_value(this.doc.text);
-    this.dirty = false; this.saveError = null;
+    this.setDirty(false); this.saveError = null;
     cx.notify();
   }
 
-  // The pop-up's ×, Esc and a click beside it: with unsaved edits it asks first.
+  // Closing the pop-up (×, Esc, backdrop) or a dirty file tab (Cmd+W / Ctrl+W): asks first when edited.
   requestClose(cx) {
     if (this.ask) return;
-    if (!this.dirty) { closeOverlay(props().overlay); return; }
+    const p = props();
+    if (p?.file) {
+      const pane = this.myPaneId();
+      if (!this.dirty) { run("pane.close", pane ? { pane } : {}); return; }
+      this.ask = { kind: "discard-pane", pane };
+      openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
+        title: "Discard your edits?",
+        detail: `${base(this.file)} has edits that are not saved. Closing drops them.`,
+        confirm: "Discard", cancel: "Keep editing", danger: true } } });
+      cx.notify();
+      return;
+    }
+    if (!this.dirty) { closeOverlay(p.overlay); return; }
     this.ask = { kind: "discard" };
     openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
       title: "Discard your edits?",
@@ -565,25 +642,39 @@ export default class Files extends View {
     this.target = target;
     const items = target.dir
       ? [{ label: "Open this folder", icon: "open", command: "menu-open" }, { label: "Download as zip", icon: "download", command: "menu-download" }]
-      : [{ label: "Open", icon: "pencil", command: "menu-open" }, { label: "Download", icon: "download", command: "menu-download" }];
+      : [
+          { label: "Open in tab", icon: "file", command: "menu-open-tab" },
+          { label: "Split right", icon: "open", command: "menu-open-split" },
+          { label: "Open in pop-up", icon: "pencil", command: "menu-open-popup" },
+          { label: "Download", icon: "download", command: "menu-download" },
+        ];
     items.push({ label: "Delete", icon: "trash", command: "menu-delete", danger: true });
     openOverlay({ mod: "sh-files", kind: "dialog", width: 250, props: { menu: { title: base(target.path), items } } });
   }
 
-  // What the dialogs answer (run("sh-files.<command>")).
+  // What the dialogs and keys answer (run("sh-files.<command>")).
   command(command, cx) {
-    const target = this.target, ask = this.ask, viewer = Boolean(props()?.viewer);
+    const target = this.target, ask = this.ask, p = props();
+    const viewer = Boolean(p?.viewer), tab = Boolean(p?.file);
+    if (command === "focus") {
+      if ((viewer || tab) && this.handle) this.handle.focus();
+      return;
+    }
     if (command === "confirm") {
       this.ask = null;
       if (ask?.kind === "delete") this.remove(ask, cx);
-      else if (ask?.kind === "discard") closeOverlay(props().overlay);
+      else if (ask?.kind === "discard") closeOverlay(p.overlay);
+      else if (ask?.kind === "discard-pane") { this.setDirty(false); run("pane.close", ask.pane ? { pane: ask.pane } : {}); }
     } else if (command === "dismiss") {
       this.ask = null;
-      if (viewer && ask) this.handle.focus();
-    } else if (viewer) return;
+      if ((viewer || tab) && ask) this.handle?.focus();
+    } else if (viewer || tab) return;
     else if (command === "reload") this.reload(cx);
     else if (!target) return;
     else if (command === "menu-open") target.dir ? this.navigate(target.path, cx) : this.open(target.path);
+    else if (command === "menu-open-tab") this.open(target.path, "tab");
+    else if (command === "menu-open-split") this.open(target.path, "split");
+    else if (command === "menu-open-popup") this.open(target.path, "popup");
     else if (command === "menu-download") this.download(target.path, target.dir, cx);
     else if (command === "menu-delete") this.askDelete(target);
   }
@@ -647,7 +738,10 @@ export default class Files extends View {
     return h_flex().id("files-status").min_h(28).flex_none().px(10).py(5).gap(8).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(color)
       .when(Boolean(job.spin), el => el.child(div().w(12).flex_none().frames(SPIN, 90).child(SPIN[0])))
       .child(div().flex_1().min_w(0).overflow_hidden().child(text))
-      .when(Boolean(job.reveal), el => el.child(textButton(t, "files-reveal", "Show", false, () => { exec("open", ["-R", job.reveal]).catch(() => null); })))
+      .when(Boolean(job.reveal), el => el.child(textButton(t, "files-reveal", "Show", false, () => {
+        if (window()?.platform === "macos") exec("open", ["-R", job.reveal]).catch(() => null);
+        else exec("xdg-open", [parent(job.reveal)]).catch(() => null);
+      })))
       .when(Boolean(job.error || job.done), el => el.child(div().id("files-status-x").px(4).cursor_pointer().text_color(t.dim).hover(s => s.text_color(t.foreground))
         .on_click((_e, cx) => { this.job = null; cx.notify(); }).child("✕")));
   }
@@ -665,7 +759,7 @@ export default class Files extends View {
       .on_click((_e, cx) => this.requestClose(cx))
       .on_key_down((e, cx) => {
         if (e.key === "escape") this.requestClose(cx);
-        else if (e.key === "s" && e.modifiers?.platform) { if (editable) this.save(cx); }
+        else if (e.key === "s" && (e.modifiers?.platform || e.modifiers?.control)) { if (editable) this.save(cx); }
         else return;
         cx.stop_propagation();
       })
@@ -691,6 +785,36 @@ export default class Files extends View {
         .when(Boolean(this.job), el => el.child(this.status(t))));
   }
 
+  // A file open in its own tab or split pane (full bleed; sheet-pane draws the header).
+  tabViewer(t, p, cx) {
+    const path = p.file, on = this.where();
+    const editable = Boolean(this.code && this.doc?.editable);
+    const note = this.saveError ?? this.doc?.note;
+    const font = this.code ? settings() : null;
+    return v_flex().id("sh-files-tab").track_focus(this.handle).size_full().min_h(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground).text_size(13)
+      .on_key_down((e, cx) => {
+        const mod = e.modifiers?.platform || e.modifiers?.control;
+        if (mod && e.key === "s") { if (editable) this.save(cx); }
+        else if (mod && e.key === "w" && this.dirty) this.requestClose(cx);
+        else return;
+        cx.stop_propagation();
+      })
+      .child(h_flex().id("sh-files-tab-bar").h(34).flex_none().pl(14).pr(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`${on ? `${on}: ` : ""}${path}`))
+        .when(editable && this.dirty, el => el
+          .child(textButton(t, "files-cancel", "Cancel", false, (_e, cx) => this.cancel(cx), this.saving))
+          .child(textButton(t, "files-save", this.saving ? "Saving…" : "Save", true, (_e, cx) => this.save(cx), this.saving)))
+        .child(icon(t, "files-reload", "refresh", this.dirty ? "Save or cancel edits first" : "Reload from disk", (_e, cx) => this.show(path, cx), { off: this.dirty || this.saving }))
+        .child(icon(t, "files-download", "download", "Download…", (_e, cx) => this.download(path, false, cx), { off: this.busy() })))
+      .when(Boolean(note), el => el.child(div().id("files-note").flex_none().px(14).py(6).text_size(11.5).text_color(this.saveError ? t.ansi1 : t.dim).child(note)))
+      .child(this.code
+        ? v_flex().id("files-editor").flex_1().min_h(0)
+          .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0))
+        : div().flex_1().min_h(0).p(16).text_color(this.fileError ? t.ansi1 : t.dim).child(this.fileError || (this.doc ? "" : "Loading file…")))
+      .when(Boolean(this.job), el => el.child(this.status(t)));
+  }
+
   dialog(t, p) {
     const close = () => closeOverlay(props().overlay);
     const answer = command => { close(); run(`sh-files.${command}`); };
@@ -706,10 +830,18 @@ export default class Files extends View {
           .child(div().flex_1().truncate().child(item.label))));
     }
     const d = p.dialog;
+    const confirm = () => {
+      if (d.onConfirm) { close(); run(d.onConfirm.command, d.onConfirm.args ?? {}); }
+      else answer("confirm");
+    };
+    const dismiss = () => {
+      if (d.onConfirm) close();
+      else answer("dismiss");
+    };
     return v_flex().id("sh-files-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (e.key === "enter") answer("confirm");
-        else if (e.key === "escape") answer("dismiss");
+        if (e.key === "enter") confirm();
+        else if (e.key === "escape") dismiss();
         else return;
         cx.stop_propagation();
       })
@@ -718,15 +850,16 @@ export default class Files extends View {
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_color(t.muted).child(d.detail ?? ""))
       .child(h_flex().pt(4).justify_end().gap(8)
-        .child(textButton(t, "sh-files-no", d.cancel ?? "Cancel", false, () => answer("dismiss")))
-        .child(textButton(t, "sh-files-yes", d.confirm ?? "Confirm", d.danger ? "danger" : true, () => answer("confirm"))));
+        .child(textButton(t, "sh-files-no", d.cancel ?? "Cancel", false, dismiss))
+        .child(textButton(t, "sh-files-yes", d.confirm ?? "Confirm", d.danger ? "danger" : true, confirm)));
   }
 
   render(cx) {
     const t = theme(), p = props();
     if (p?.dialog || p?.menu) return this.dialog(t, p);
     if (p?.viewer) return this.viewer(t, p);
-    const pinned = key() !== this.context?.key;
+    if (p?.file) return this.tabViewer(t, p, cx);
+    const pinned = JSON.stringify(this.place()) !== this.context?.key;
     if (pinned) this.refresh(cx);
     else this.refreshIfDue(cx);
     const bare = p?.bare === true, side = p?.side === true;

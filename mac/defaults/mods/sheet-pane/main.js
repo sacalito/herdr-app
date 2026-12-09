@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, shared, openOverlay } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -11,6 +11,13 @@ function folder(cwd) {
   if (!cwd) return "";
   const h = home();
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
+}
+
+function fileParts(path) {
+  const trimmed = String(path ?? "").replace(/\/+$/, "");
+  if (!trimmed) return { name: "File", dir: "" };
+  const i = trimmed.lastIndexOf("/");
+  return { name: trimmed.slice(i + 1) || "/", dir: i <= 0 ? "/" : trimmed.slice(0, i) };
 }
 
 function programInk(theme, background) {
@@ -60,9 +67,38 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
-    const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
+    const isFile = p.mod === "sh-files";
+    const dirtyRaw = isFile ? shared("sh-files.dirty") : null;
+    const dirtyPath = dirtyRaw && typeof dirtyRaw === "object" ? dirtyRaw[pane] ?? null : null;
+    const filePath = isFile ? (p.props?.file ?? dirtyPath) : null;
+    const fp = isFile ? fileParts(filePath) : null;
+    const name = isFile
+      ? `${p.name || fp.name}${dirtyPath ? " •" : ""}`
+      : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    const pic = isFile
+      ? svg("mods/sh-files/file.svg").size(14).flex_none().text_color(p.focused ? t.foreground : t.dim)
+      : icon(p.program, 14, p.focused ? t.foreground : t.dim);
+    const sub = isFile ? folder(fp.dir) : (p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd));
     const st = p.status;
+    const closeButton = () => div()
+      .id(`ph-x-${pane}`)
+      .p(3)
+      .rounded(4)
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (dirtyPath) {
+          openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
+            title: "Discard your edits?",
+            detail: `${fp.name} has edits that are not saved. Closing drops them.`,
+            confirm: "Discard", cancel: "Keep editing", danger: true,
+            onConfirm: { command: "pane.close", args: { pane } } } } });
+        } else {
+          run("pane.close", { pane });
+        }
+      })
+      .child(svg("mods/pane/close.svg").size(14));
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -81,7 +117,7 @@ export default class Pane extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .child(div().flex_1().truncate().text_color(t.dim).child(sub))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
@@ -89,6 +125,6 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+        .child(closeButton()));
   }
 }

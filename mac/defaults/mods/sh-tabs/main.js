@@ -315,13 +315,32 @@ export default class Tabs extends View {
     const foot = side => svg(`mods/sh-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const dragged = this.drag && shown.some(tab => tab.id === this.pressed) ? this.pressed : null;
     const dropAt = this.dropSlot(shown);
+    const dirtyRaw = shared("sh-files.dirty");
+    const dirtyFiles = dirtyRaw && typeof dirtyRaw === "object" && !Array.isArray(dirtyRaw) ? dirtyRaw : {};
     const item = (c, i) => {
-      const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
+      const tabPanes = allPanes.filter(p => p.tab === c.id);
+      const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
       const program = lead?.program;
-      const name = label(c, lead);
+      const isFileTab = !program?.icon && lead?.mod === "sh-files";
+      const dirtyInTab = tabPanes.filter(p => p.mod === "sh-files" && dirtyFiles[p.pane]);
+      const baseName = label(c, lead);
+      const name = dirtyInTab.length ? `${baseName} •` : baseName;
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
+      const closeTab = (_e, cx) => {
+        cx.stop_propagation();
+        if (dirtyInTab.length) {
+          const names = dirtyInTab.map(p => String(dirtyFiles[p.pane]).replace(/\/+$/, "").split("/").pop() || "file").join(", ");
+          openOverlay({ mod: "sh-files", kind: "dialog", width: 400, props: { dialog: {
+            title: "Discard your edits?",
+            detail: `${names} ${dirtyInTab.length > 1 ? "have" : "has"} edits that are not saved. Closing drops them.`,
+            confirm: "Discard", cancel: "Keep editing", danger: true,
+            onConfirm: { command: "tab.close", args: { id: c.id } } } } });
+        } else {
+          run("tab.close", { id: c.id });
+        }
+      };
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5).cursor_pointer()
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
@@ -332,13 +351,15 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(c.id, space.id); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
+        .when(isFileTab, el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
+          .child(svg("mods/sh-files/file.svg").size(14).text_color(ink))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
         .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+          .on_mouse_down("left", stop).on_click(closeTab).child(svg("mods/pane/close.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.

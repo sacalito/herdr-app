@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runLayout, type Caller, type Doc } from "../../src/core/layout";
+import { isModOnlyTab, qualify } from "../../src/core/world-builder";
 import type { World } from "../../src/core/contract";
 
 /** In-memory hc: one versioned herdr-app document per machine, terminal.run / kill / rm / label logged. */
@@ -99,5 +100,16 @@ describe("layout", () => {
     const f = fakeHc({ srv: doc() }, { raceOnce: "srv" });
     await runLayout(f.caller, { command: "space.rename", args: { id: "srv/sp1", name: "x" } }, world);
     expect(f.docs.srv!.spaces.map((s) => s.name)).toEqual(["x", "two", "other"]);
+  });
+
+  test("desktop mod-only tabs are filtered out and mod split panes are omitted from terminal trees", () => {
+    const modOnly = { id: "p1", type: "block", content: { mod: "sh-files" } };
+    const termOnly = { id: "p2", type: "block", content: { terminal: "t1" } };
+    const mixed = { id: "r1", type: "row", children: [termOnly, modOnly] };
+    expect(isModOnlyTab(modOnly)).toBe(true);
+    expect(isModOnlyTab({ id: "r0", type: "row", children: [modOnly] })).toBe(true);
+    expect(isModOnlyTab(termOnly)).toBe(false);
+    expect(isModOnlyTab(mixed)).toBe(false);
+    expect(qualify(mixed, "srv")).toEqual({ id: "srv/p2", type: "block", weight: 1, terminal: "srv/t1" });
   });
 });

@@ -6,6 +6,7 @@ import {
   join, base, parent, whereOf, direct, crumbs, sizeText, deletable, listArgv, parseList, goArgv, parseGo,
   claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, EDIT_MAX,
   archiveKindArgv, archiveName, placeArgv, crumbBudget, download,
+  DIRTY_KEY, fileOpenMode, findOpenFileTab, paneSpace, anchoredLocation, stripLinkCoords,
 } from "../defaults/mods/sh-files/logic.js";
 
 const sh = async (argv: string[], env: Record<string, string> = {}) => {
@@ -205,10 +206,19 @@ test("what the viewer does with a file", () => {
 // The view itself, with the host stubbed: what it asks of the machine and when.
 const viewSource = await readFile(new URL("../defaults/mods/sh-files/main.js", import.meta.url), "utf8");
 function loadView(host: Record<string, any>) {
-  const logic = { PIECE: 4 * 1024 * 1024, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList, goArgv, parseGo, claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, crumbBudget, download };
+  const logic = {
+    PIECE: 4 * 1024 * 1024, DIRTY_KEY, join, base, parent, whereOf, direct, crumbs, deletable, listArgv, parseList,
+    goArgv, parseGo, claimArgv, sizeArgv, removeArgv, archiveArgv, dropArchiveArgv, said, language, opened, crumbBudget,
+    download, fileOpenMode, findOpenFileTab, paneSpace, anchoredLocation, stripLinkCoords,
+  };
   const names = [...viewSource.matchAll(/^import \{([^}]+)\} from "(?:herdr|gpui-kit|gpui-base|\.\/logic\.js)";$/gms)].flatMap(m => m[1].split(",").map(s => s.trim()).filter(Boolean));
   const body = viewSource.replace(/^import \{[^}]+\} from "[^"]+";$/gms, "").replace("export default class", "class");
-  const scope: Record<string, any> = { View: class {}, props: () => ({}), run: () => null, ...logic, ...host };
+  const scope: Record<string, any> = {
+    View: class {}, props: () => ({}), run: () => null, checking: () => false,
+    layoutOptions: () => ({}), shared: () => null, setShared: () => null,
+    spaces: () => [], panes: () => [], updates: () => ({ hub: false }),
+    ...logic, ...host,
+  };
   return new Function(...names, `${body}; return Files;`)(...names.map(n => scope[n] ?? (() => { throw new Error(`unexpected host call ${n}`); })));
 }
 function fakeCx() {
@@ -523,32 +533,156 @@ test("the view: Save writes the editor's text against what was opened; Cancel pu
   expect(files.dirty).toBe(false);
 });
 
-test("the view: a file opens in a pop-up over the window, from a row, the menu and the path bar", async () => {
-  const overlays: any[] = [];
+test("the view: a file opens in a tab by default (deduped), or in a pop-up when chosen in Settings > Look", async () => {
+  const overlays: any[] = [], ran: any[] = [];
+  let mode = "tab";
+  const openPanes: any[] = [];
   const Files = loadView({
+    layoutOptions: () => ({ files_open: mode }),
+    spaces: () => [{ id: "s1", active: true, machine: "vps", tabs: [{ id: "tb1" }, { id: "tb2" }] }],
+    panes: () => openPanes,
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); return null; },
     openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
     fileRun: async () => ({ code: 0, stdout: "f\0/srv/docs\0note.md", stderr: "" }),
     fileText: async () => { throw new Error("the pane itself never reads a file"); },
   });
   const files = new Files();
-  Object.assign(files, { context: { key: "k", where: { on: "vps" }, gen: 1 }, root: "/srv", job: null, ask: null, target: null,
+  Object.assign(files, { context: { key: "k", space: "s1", where: { on: "vps" }, gen: 1 }, root: "/srv", job: null, ask: null, target: null,
     entries: new Map(), folders: new Set(), pending: new Set(), marks: {}, refresh() {} });
+
+  // Default (Tab): opens a portable mod tab with only `{ file }` in props.
   files.open("/srv/a.txt");
-  // Over the whole window (it draws its own backdrop and card), for that file on that machine.
-  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1,
-    props: { viewer: { path: "/srv/a.txt", where: { on: "vps" }, on: "vps" } } });
-  // The pane keeps showing its list: it holds no file.
-  expect(files.file ?? null).toBeNull();
+  expect(ran[0]).toEqual(["tab.new", { name: "a.txt", space: "s1", mod: "sh-files", props: { file: "/srv/a.txt" } }]);
+  expect(overlays).toEqual([]);
+  // Already open in this space: focuses existing tab instead of opening a second one.
+  openPanes.push({ pane: "p9", tab: "tb2", mod: "sh-files", props: { file: "/srv/a.txt" } });
+  files.open("/srv/a.txt");
+  expect(ran.slice(1)).toEqual([["tab.select", { id: "tb2" }], ["pane.focus", { pane: "p9" }]]);
+  // Split right from the menu: opens beside the focused pane.
   const run = fakeCx();
+  files.target = { path: "/srv/b.txt", dir: false };
+  files.command("menu-open-split", run.cx);
+  expect(ran.at(-1)).toEqual(["pane.split", { direction: "right", mod: "sh-files", props: { file: "/srv/b.txt" } }]);
+  // Open in pop-up from the menu overrides the setting.
+  files.command("menu-open-popup", run.cx);
+  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "window", frame: "none", width: 1, height: 1,
+    props: { viewer: { path: "/srv/b.txt", where: { on: "vps" }, on: "vps" } } });
+
+  // Settings > Look = Pop-up: click, menu-open and path bar open in the pop-up.
+  mode = "popup";
+  overlays.length = 0;
+  files.open("/srv/a.txt");
+  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "window", props: { viewer: { path: "/srv/a.txt", where: { on: "vps" }, on: "vps" } } });
+  expect(files.file ?? null).toBeNull();
   files.target = { path: "/srv/b.txt", dir: false };
   files.command("menu-open", run.cx);
   expect(overlays[1].props.viewer.path).toBe("/srv/b.txt");
-  // A file typed in the path bar: its folder in the pane, the file in the pop-up.
   files.go("docs/note.md", run.cx);
   await run.settle();
   expect(files.root).toBe("/srv/docs");
   expect(overlays[2].props.viewer.path).toBe("/srv/docs/note.md");
   expect(overlays.length).toBe(3);
+});
+
+test("tab helpers: anchored location, link coord stripping, and file-tab dirty state", () => {
+  expect(fileOpenMode({})).toBe("tab");
+  expect(fileOpenMode({ files_open: "popup" })).toBe("popup");
+  expect(stripLinkCoords("src/app.rs:42")).toBe("src/app.rs");
+  expect(stripLinkCoords("src/app.rs:42:10")).toBe("src/app.rs");
+  expect(stripLinkCoords("src/app.rs:42-50")).toBe("src/app.rs");
+  expect(stripLinkCoords("src/app.rs#L12-L20")).toBe("src/app.rs");
+  expect(stripLinkCoords("src/app.rs(12,4)")).toBe("src/app.rs");
+  expect(stripLinkCoords("file:///tmp/my%20file.txt")).toBe("/tmp/my file.txt");
+  expect(stripLinkCoords("file://otherhost/tmp/x.txt")).toBe("");
+
+  // Focusing a mod pane keeps the space's last terminal folder instead of jumping to space.folder.
+  const last = new Map<string, string>();
+  expect(anchoredLocation({ cwd: "/srv/app/src", on: "vps", space: "s1", modPane: false }, last)).toEqual({ cwd: "/srv/app/src", on: "vps", space: "s1" });
+  expect(anchoredLocation({ cwd: "/srv", on: "vps", space: "s1", modPane: true }, last)).toEqual({ cwd: "/srv/app/src", on: "vps", space: "s1" });
+  // Without a prior visit, falls back to another terminal pane in the same space.
+  expect(anchoredLocation({
+    cwd: null, on: null, space: "s2", modPane: true,
+    tabs: [{ id: "t1" }, { id: "t2" }],
+    allPanes: [{ pane: "p1", tab: "t1", cwd: "/work/repo" }, { pane: "p2", tab: "t2", mod: "sh-files" }],
+  }, last)).toEqual({ cwd: "/work/repo", on: null, space: "s2" });
+
+  // File tab tracks dirty state in shared("sh-files.dirty"), asks before closing dirty, clears on close.
+  const sharedStore: Record<string, any> = {};
+  const overlays: any[] = [], ran: any[] = [];
+  const Files = loadView({
+    props: () => ({ file: "/remote/a.txt", pane: "p7" }),
+    spaces: () => [{ id: "s2", machine: "vps", tabs: [{ id: "tb2" }] }],
+    panes: () => [{ pane: "p7", tab: "tb2", mod: "sh-files", props: { file: "/remote/a.txt" } }],
+    shared: (k: string) => sharedStore[k] ?? null,
+    setShared: (k: string, v: any) => { sharedStore[k] = v; },
+    openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); return null; },
+  });
+  const tab = new Files();
+  const { cx } = fakeCx();
+  Object.assign(tab, { paneId: "p7", file: "/remote/a.txt", context: { where: { on: "vps" } }, code: { release() {} }, doc: {}, dirty: false, ask: null, job: null, handle: { focus() {} } });
+  tab.setDirty(true);
+  expect(sharedStore[DIRTY_KEY]).toEqual({ p7: "/remote/a.txt" });
+  tab.requestClose(cx);
+  expect(ran).toEqual([]);
+  expect(overlays[0].props.dialog.title).toBe("Discard your edits?");
+  tab.command("confirm", cx);
+  expect(sharedStore[DIRTY_KEY]).toEqual({});
+  expect(ran).toEqual([["pane.close", { pane: "p7" }]]);
+  tab.setDirty(true);
+  tab.close();
+  expect(sharedStore[DIRTY_KEY]).toEqual({});
+});
+
+const linkSource = await readFile(new URL("../defaults/mods/sh-files/link.js", import.meta.url), "utf8");
+function loadLinkHandler(host: Record<string, any>) {
+  const logic = { base, join, whereOf, direct, goArgv, parseGo, fileOpenMode, findOpenFileTab, stripLinkCoords };
+  const names = [...linkSource.matchAll(/^import \{([^}]+)\} from "(?:herdr|\.\/logic\.js)";$/gms)].flatMap(m => m[1].split(",").map(s => s.trim()).filter(Boolean));
+  const body = linkSource.replace(/^import \{[^}]+\} from "[^"]+";$/gms, "").replace("export async function handleLink", "async function handleLink");
+  const scope: Record<string, any> = {
+    spaces: () => [], panes: () => [], updates: () => ({ hub: false }), layoutOptions: () => ({}),
+    run: () => null, openOverlay: () => "o1", ...logic, ...host,
+  };
+  return new Function(...names, `${body}; return handleLink;`)(...names.map(n => scope[n] ?? (() => { throw new Error(`unexpected host call ${n}`); })));
+}
+
+test("link handler: opens local and remote terminal file links in a tab (or pop-up), passes folders", async () => {
+  const ran: any[] = [], overlays: any[] = [], fileRuns: any[] = [];
+  let mode = "tab";
+  const openPanes: any[] = [];
+  const handleLink = loadLinkHandler({
+    layoutOptions: () => ({ files_open: mode }),
+    spaces: () => [{ id: "s1", active: true, machine: "vps", tabs: [{ id: "tb1" }, { id: "tb2" }] }],
+    panes: () => openPanes,
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); return null; },
+    openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
+    fileRun: async (argv: string[], where: any) => {
+      fileRuns.push([argv.slice(-2), where]);
+      const p = argv[4];
+      if (p.endsWith("/dir")) return { code: 0, stdout: "d\0/srv/dir", stderr: "" };
+      if (p.includes("missing")) return { code: 1, stdout: "", stderr: "no such file" };
+      return { code: 0, stdout: "f\0/srv/app\0main.rs", stderr: "" };
+    },
+  });
+
+  // Remote file with :line -> resolves on remote machine and opens in a tab.
+  expect(await handleLink({ link: { kind: "file", raw: "src/main.rs:42", path: null }, source: { space: "s1", machine: "vps", cwd: "/srv/app" } })).toBe("handled");
+  expect(fileRuns[0]).toEqual([["src/main.rs", "/srv/app"], { on: "vps" }]);
+  expect(ran[0]).toEqual(["tab.new", { name: "main.rs", space: "s1", mod: "sh-files", props: { file: "/srv/app/main.rs" } }]);
+
+  // Clicking the same file again focuses the existing tab.
+  openPanes.push({ pane: "p5", tab: "tb2", mod: "sh-files", props: { file: "/srv/app/main.rs" } });
+  expect(await handleLink({ link: { kind: "file", raw: "src/main.rs:99", path: null }, source: { space: "s1", machine: "vps", cwd: "/srv/app" } })).toBe("handled");
+  expect(ran.slice(1)).toEqual([["tab.select", { id: "tb2" }], ["pane.focus", { pane: "p5" }]]);
+
+  // Folder and missing paths pass through to the OS opener.
+  expect(await handleLink({ link: { kind: "file", raw: "/srv/dir", path: "/srv/dir" }, source: { space: "s1", machine: null, cwd: "/srv" } })).toBe("pass");
+  expect(await handleLink({ link: { kind: "file", raw: "missing.txt", path: null }, source: { space: "s1", machine: "vps", cwd: "/srv" } })).toBe("pass");
+
+  // Settings > Look = Pop-up opens in the centered pop-up.
+  mode = "popup";
+  expect(await handleLink({ link: { kind: "file", raw: "/srv/app/main.rs", path: "/srv/app/main.rs" }, source: { space: "s1", machine: null, cwd: "/srv/app" } })).toBe("handled");
+  expect(overlays[0]).toMatchObject({ mod: "sh-files", kind: "window", props: { viewer: { path: "/srv/app/main.rs", where: {}, on: null } } });
 });
 
 test("the pop-up: closing with unsaved edits asks first; without edits it just closes", () => {

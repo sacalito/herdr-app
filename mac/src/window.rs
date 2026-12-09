@@ -1504,7 +1504,10 @@ impl AppWindow {
                 {
                     mods.push(pane_header_mod(n, name, props));
                 }
-                visit(n, &mut terms, &mut mods);
+                match n.content() {
+                    Some(Content::Mod { name, props }) => mods.push(pane_mod(n, name, props)),
+                    _ => visit(n, &mut terms, &mut mods),
+                }
                 if let Some(a) = self.swapped.get(&n.id) {
                     terms.push((format!("{}{SWAP}", n.id), a.clone()));
                 }
@@ -1561,7 +1564,8 @@ impl AppWindow {
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
-                    out.insert(n.id.clone(), inst(name, props));
+                    let (slot, i) = pane_mod(n, name, props);
+                    out.insert(slot, i);
                 }
                 if let Some((name, props)) = &header
                     && n.is_pane()
@@ -2162,8 +2166,8 @@ impl AppWindow {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
-                    if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                    if let Some(Content::Mod { name, props }) = p.content() {
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "props": props, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -2853,11 +2857,13 @@ impl AppWindow {
     // ---- creating terminals ------------------------------------------------
 
     /// The folder new terminals in `space` start in: where its shown tab's focused
-    /// pane is now (Herdr's "follow"), else the folder the space was made in.
+    /// pane is now (Herdr's "follow"), else another terminal's folder in the space
+    /// (e.g. when a file/mod tab is focused), else the folder the space was made in.
     fn folder_for(&self, space: &str) -> String {
         let p = self.model.space(space);
         let here = p.and_then(|p| p.active_tab()).and_then(|c| c.focused_pane()).and_then(|f| self.model.address_of(&f)).and_then(|a| self.cwds.get(&a).cloned());
-        here.or_else(|| p.map(|p| p.folder.clone())).unwrap_or_else(home)
+        let any = p.and_then(|p| p.tabs.iter().flat_map(|t| t.root.panes()).find_map(|n| n.terminal().and_then(|a| self.cwds.get(a).cloned())));
+        here.or(any).or_else(|| p.map(|p| p.folder.clone())).unwrap_or_else(home)
     }
 
     /// The machine a space's terminals run on, None for this one.
@@ -5975,6 +5981,19 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     props["pane"] = json!(n.id);
     props["terminal"] = json!(n.terminal());
     (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+}
+
+/// A pane mod's slot and copy, told its own pane id when its props are an object.
+/// `visible` and `owned_mods` must build the same, or a kept copy is dropped.
+fn pane_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
+    let props = if let Some(obj) = props.as_object() {
+        let mut map = obj.clone();
+        map.entry("pane").or_insert_with(|| json!(n.id));
+        Value::Object(map)
+    } else {
+        props.clone()
+    };
+    (n.id.clone(), Instance { name: name.to_owned(), props })
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).

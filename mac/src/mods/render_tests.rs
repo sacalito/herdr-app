@@ -1466,6 +1466,25 @@ fn sac_herd_sidebar_is_a_flat_list_of_spaces_in_a_saved_order(cx: &mut TestAppCo
     }
     assert!(!tree.contains("files-save") && !tree.contains("files-tree"), "{tree}");
 
+    // Open files in: Tab (default) or Pop-up. A file tab renders full-bleed inside the pane and
+    // derives its machine from the space it belongs to.
+    assert_eq!(layout["options"]["files_open"]["default"], json!("tab"));
+    assert_eq!(layout["link_handlers"], json!(["sh-files"]));
+    let mut values = fixture(true, json!({"file":"/remote/project/README.md","pane":"p-file"}), hub());
+    values.insert("checking".into(), json!(true));
+    values.insert("panes".into(), json!([
+        {"pane":"p-file","terminal":null,"mod":"sh-files","props":{"file":"/remote/project/README.md"},"tab":"tab2","title":"sh-files","name":null,"focused":true,"zoomed":false,"movable":false}
+    ]));
+    let tree = describe_with_values(cx, &staged, "mods/sh-files", values.clone(), None).unwrap();
+    for id in ["sh-files-tab", "sh-files-tab-bar", "files-reload", "files-download", "remote: /remote/project/README.md"] {
+        assert!(tree.contains(id), "{id}: {tree}");
+    }
+    assert!(!tree.contains("sh-files-viewer") && !tree.contains("files-tree"), "{tree}");
+    let mut header_values = values;
+    header_values.insert("props".into(), json!({"pane":"p-file","terminal":null}));
+    let header_tree = describe_with_values(cx, &staged, "mods/sheet-pane", header_values, None).unwrap();
+    assert!(header_tree.contains("README.md") && header_tree.contains("/remote/project"), "{header_tree}");
+
     let (window, calls) = load(cx, "drag", json!({"part":"spaces"}), hub());
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let width = f32::from(context.update(|window, _| window.viewport_size().width));
