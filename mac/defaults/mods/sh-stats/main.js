@@ -1,13 +1,15 @@
-// Sac Herd's machine line under the terminals: the memory and disk use of the machine the shown
-// tab runs on (the machine, not the tab): "debian-desktop · RAM 27.7 / 125 GiB (22%) · Disk 412 /
-// 930 GiB (44%)". Asked about every 10 s while the window is visible, one request per machine at
-// a time; the last answer per machine is kept, so switching tabs shows it at once. A machine that
-// can't be asked shows "stats unavailable": never a notification.
+// Sac Herd's machine line under the terminals: the CPU, memory and disk use of the machine the
+// shown tab runs on (the machine, not the tab), as herdr-web shows it: "CPU 34% · Memory 9% ·
+// Disk 45%" (the tooltip adds the machine's name). Asked about every 10 s while the window is
+// visible, one request per machine at a time; the last answer per machine is kept, so switching
+// tabs shows it at once. Linux CPU is the change since that machine's last read (kept here), so
+// the first read has none. A machine that can't be asked shows "stats unavailable": never a
+// notification.
 
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, exec, hc, theme, updates, window, checking } from "herdr";
-import { ARGS, parseStats, statsLine, decodeBase64 } from "./stats.js";
+import { ARGS, parseStats, cpuPercent, statsLine, decodeBase64 } from "./stats.js";
 
 const EVERY = 10000;
 const LIMIT = 8000;
@@ -18,6 +20,7 @@ export default class Stats extends View {
     this.seen = {}; // machine -> { stats (null: unavailable), at }
     this.asked = {}; // machine -> when it was last asked
     this.busy = new Set(); // machines with a request in flight
+    this.cpu = {}; // machine -> its last Linux CPU counters, for the next read's percent
     if (checking()) return;
     cx.timer.every(EVERY, cx => { if (window()?.visible) this.refresh(this.machine(), cx); });
   }
@@ -42,7 +45,14 @@ export default class Stats extends View {
 
   // What a machine answered (null: it couldn't be asked), kept until its next answer.
   ingest(machine, stdout) {
-    this.seen[keyOf(machine)] = { stats: stdout === null ? null : parseStats(stdout), at: Date.now() };
+    const key = keyOf(machine);
+    const read = stdout === null ? null : parseStats(stdout);
+    let stats = null;
+    if (read) {
+      stats = { cpu: cpuPercent(this.cpu[key], read.cpu), memory: read.memory, disk: read.disk };
+      if (read.cpu?.total !== undefined) this.cpu[key] = read.cpu;
+    }
+    this.seen[key] = { stats, at: Date.now() };
   }
 
   refresh(machine, cx) {
@@ -67,9 +77,10 @@ export default class Stats extends View {
     const key = keyOf(machine);
     // A machine shown for the first time (or after a pause) is asked now, not at the next tick.
     if (!checking() && window()?.visible !== false && Date.now() - (this.asked[key] ?? 0) >= EVERY) this.refresh(machine, cx);
-    const name = machine ?? "This computer";
     const seen = this.seen[key];
-    const line = seen ? statsLine(name, seen.stats) : name;
-    return bar.child(div().id("sh-stats-line").min_w(0).truncate().tooltip(line).child(line));
+    const line = seen ? statsLine(seen.stats) : "";
+    if (!line) return bar;
+    const tip = `${machine ?? "This computer"} \u00b7 ${line}`;
+    return bar.child(div().id("sh-stats-line").min_w(0).truncate().tooltip(tip).child(line));
   }
 }

@@ -1,18 +1,19 @@
 import { expect, test } from "bun:test";
-import { parseStats, statsLine, usage, decodeBase64, ARGS } from "../defaults/mods/sh-stats/stats.js";
+import { parseStats, cpuPercent, statsLine, decodeBase64, ARGS } from "../defaults/mods/sh-stats/stats.js";
 
-const GIB = 1024 ** 3;
-const linux = `MemTotal:       131072000 kB
+// What the command prints on Linux (/proc/stat's cpu line, meminfo, the fullest /dev disk) and on
+// macOS (hw.memsize, hw.ncpu, ps's %cpu sum, vm_stat, then df).
+const linux = (cpu: string) => `cpu  ${cpu}
+MemTotal:       131072000 kB
 MemFree:         2000000 kB
 MemAvailable:   102000000 kB
-Buffers:          500000 kB
-Cached:         90000000 kB
-SwapTotal:             0 kB
---df--
-Filesystem     1024-blocks      Used Available Capacity Mounted on
-/dev/nvme0n1p2   975000000 432000000 493000000      47% /
+disk 45
 `;
+const before = linux("1000 0 500 8000 500 0 0 0 0 0");
+const after = linux("1240 0 600 8600 560 0 0 0 0 0");
 const mac = `hw.memsize: 17179869184
+hw.ncpu: 8
+ps.cpu: 272.5
 Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                               20000.
 Pages active:                            300000.
@@ -28,44 +29,62 @@ Filesystem     1024-blocks     Used Available Capacity Mounted on
 /dev/disk3s1s1   482797652 11000000 200000000     6% /
 `;
 
-test("Linux: RAM is MemTotal less MemAvailable, disk is df's Used", () => {
-  const s = parseStats(linux)!;
-  expect(s.ram).toEqual({ used: (131072000 - 102000000) * 1024, total: 131072000 * 1024 });
-  expect(s.disk).toEqual({ used: 432000000 * 1024, total: 975000000 * 1024 });
-  expect(statsLine("debian-desktop", s)).toBe("debian-desktop · RAM 27.7 / 125 GiB (22%) · Disk 412 / 930 GiB (44%)");
+test("Linux: CPU counters, memory is 1 - MemAvailable / MemTotal, disk is the fullest /dev disk", () => {
+  const s = parseStats(after)!;
+  expect(s).toEqual({ cpu: { idle: 8600 + 560, total: 11000 }, memory: 22, disk: 45 });
 });
 
-test("macOS: RAM is active + wired + compressed pages, disk is the size less what is free", () => {
+test("Linux CPU: the busy share since the last read, none on the first", () => {
+  const first = parseStats(before)!, second = parseStats(after)!;
+  expect(cpuPercent(undefined, first.cpu)).toBeNull();
+  // 1000 ticks, 660 of them idle or iowait.
+  expect(cpuPercent(first.cpu, second.cpu)).toBe(34);
+  // Counters that didn't move (or went back: a reboot) give none.
+  expect(cpuPercent(second.cpu, second.cpu)).toBeNull();
+  expect(cpuPercent(second.cpu, first.cpu)).toBeNull();
+  expect(cpuPercent(first.cpu, null)).toBeNull();
+  expect(statsLine({ ...first, cpu: cpuPercent(undefined, first.cpu) })).toBe("Memory 22% · Disk 45%");
+  expect(statsLine({ ...second, cpu: cpuPercent(first.cpu, second.cpu) })).toBe("CPU 34% · Memory 22% · Disk 45%");
+});
+
+test("macOS: CPU is ps's sum over the cores, memory is active + wired + compressed, disk is the size less what is free", () => {
   const s = parseStats(mac)!;
-  expect(s.ram).toEqual({ used: (300000 + 150000 + 100000) * 16384, total: 16 * GIB });
-  expect(s.disk).toEqual({ used: (482797652 - 200000000) * 1024, total: 482797652 * 1024 });
-  expect(statsLine("This computer", s)).toBe("This computer · RAM 8.4 / 16.0 GiB (52%) · Disk 270 / 460 GiB (59%)");
+  expect(s).toEqual({ cpu: { busy: 34 }, memory: 52, disk: 59 });
+  // Read at once: no earlier read needed.
+  expect(cpuPercent(undefined, s.cpu)).toBe(34);
+  expect(statsLine({ ...s, cpu: cpuPercent(undefined, s.cpu) })).toBe("CPU 34% · Memory 52% · Disk 59%");
+  // More busy processes than cores can show is still 100%.
+  expect(parseStats(mac.replace("ps.cpu: 272.5", "ps.cpu: 900"))!.cpu).toEqual({ busy: 100 });
 });
 
 test("a part that can't be read is left out; nothing readable is unavailable", () => {
-  const onlyDisk = parseStats(linux.replace(/^Mem.*\n/gm, "").replace(/^(Buffers|Cached|SwapTotal).*\n/gm, ""));
-  expect(onlyDisk?.ram).toBeNull();
-  expect(statsLine("box", onlyDisk)).toBe("box · Disk 412 / 930 GiB (44%)");
-  expect(parseStats(linux.split("--df--")[0])?.disk).toBeNull();
-  for (const bad of ["", "sh: not found", undefined, "--df--\ndf: /: No such file"]) expect(parseStats(bad as string)).toBeNull();
-  expect(statsLine("jarvis", null)).toBe("jarvis · stats unavailable");
+  const onlyDisk = parseStats("disk 45\n");
+  expect(onlyDisk).toEqual({ cpu: null, memory: null, disk: 45 });
+  expect(statsLine(onlyDisk)).toBe("Disk 45%");
+  expect(parseStats(after.replace("disk 45\n", ""))?.disk).toBeNull();
+  expect(parseStats(mac.split("--df--")[0])?.disk).toBeNull();
+  for (const bad of ["", "sh: not found", undefined, "--df--\ndf: /: No such file", "sh: 1: df: not found"]) expect(parseStats(bad as string)).toBeNull();
+  expect(statsLine(null)).toBe("stats unavailable");
 });
 
 test("an old kernel without MemAvailable falls back to MemFree", () => {
-  expect(parseStats("MemTotal: 1000 kB\nMemFree: 400 kB\n")?.ram).toEqual({ used: 600 * 1024, total: 1000 * 1024 });
-});
-
-test("amounts: one decimal under 100 GiB, whole above", () => {
-  expect(usage({ used: 0.5 * GIB, total: 99.94 * GIB })).toBe("0.5 / 99.9 GiB (1%)");
-  expect(usage({ used: 100 * GIB, total: 2048 * GIB })).toBe("100 / 2048 GiB (5%)");
+  expect(parseStats("MemTotal: 1000 kB\nMemFree: 400 kB\n")?.memory).toBe(60);
 });
 
 test("hc exec's base64 output decodes", () => {
-  expect(decodeBase64(Buffer.from(linux).toString("base64"))).toBe(linux);
+  expect(decodeBase64(Buffer.from(after).toString("base64"))).toBe(after);
   expect(decodeBase64("")).toBe("");
 });
 
 test("the command only reads", () => {
   expect(ARGS[0]).toBe("-c");
   expect(ARGS[1]).not.toMatch(/[>]|rm |tee |mv /);
+});
+
+test("the command runs here and its answer reads", () => {
+  const r = Bun.spawnSync(["sh", ...ARGS]);
+  expect(r.exitCode).toBe(0);
+  const s = parseStats(r.stdout.toString())!;
+  expect(s.memory).toBeGreaterThanOrEqual(0);
+  expect(s.memory).toBeLessThanOrEqual(100);
 });

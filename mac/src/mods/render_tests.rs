@@ -134,10 +134,12 @@ struct Calls {
     shared: BTreeMap<String, Value>,
 }
 
-/// What sh-stats' command prints on Linux (/proc/meminfo, then `df -kP /`) and on macOS
-/// (hw.memsize, vm_stat, then df).
-const LINUX_STATS: &str = "MemTotal:       131072000 kB\nMemFree:         2000000 kB\nMemAvailable:   102000000 kB\nCached:         90000000 kB\n--df--\nFilesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/nvme0n1p2   975000000 432000000 493000000      47% /\n";
-const MACOS_STATS: &str = "hw.memsize: 17179869184\nMach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               20000.\nPages active:                            300000.\nPages inactive:                          280000.\nPages wired down:                        150000.\nPages occupied by compressor:            100000.\n--df--\nFilesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/disk3s1s1   482797652 11000000 200000000     6% /\n";
+/// What sh-stats' command prints on Linux (/proc/stat's cpu line, meminfo, the fullest /dev disk;
+/// LINUX_STATS_BEFORE = the read before, for the CPU change) and on macOS (hw.memsize, hw.ncpu, ps's
+/// %cpu sum, vm_stat, then df).
+const LINUX_STATS_BEFORE: &str = "cpu  1000 0 500 8000 500 0 0 0 0 0\nMemTotal:       131072000 kB\nMemFree:         2000000 kB\nMemAvailable:   102000000 kB\ndisk 45\n";
+const LINUX_STATS: &str = "cpu  1240 0 600 8600 560 0 0 0 0 0\nMemTotal:       131072000 kB\nMemFree:         2000000 kB\nMemAvailable:   102000000 kB\ndisk 45\n";
+const MACOS_STATS: &str = "hw.memsize: 17179869184\nhw.ncpu: 8\nps.cpu: 272.5\nMach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               20000.\nPages active:                            300000.\nPages inactive:                          280000.\nPages wired down:                        150000.\nPages occupied by compressor:            100000.\n--df--\nFilesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/disk3s1s1   482797652 11000000 200000000     6% /\n";
 
 fn updates(app: &str, core: &str) -> Value {
     json!({
@@ -263,7 +265,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
                 }
-                // The machine line (sh-stats) asks a machine for its memory and disk: a Linux answer.
+                // The machine line (sh-stats) asks a machine for its CPU, memory and disk: a Linux answer.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("sh-stats")) => {
                     Some(json!({"code":0,"stdout":LINUX_STATS,"stderr":""}))
                 }
@@ -1745,7 +1747,7 @@ fn palette_offers_no_layout_to_pick(cx: &mut TestAppContext) {
     assert!(tree.contains("text \"Reset"), "{tree}");
 }
 
-/// The machine line under the terminals: the shown tab's machine, its memory and disk.
+/// The machine line under the terminals: the shown tab's machine's CPU, memory and disk, as herdr-web shows them.
 #[gpui::test]
 fn machine_stats_line_reads_linux_and_macos_and_fails_quietly(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
@@ -1756,36 +1758,44 @@ fn machine_stats_line_reads_linux_and_macos_and_fails_quietly(cx: &mut TestAppCo
         spaces[0]["active"] = json!(false);
         spaces[1]["active"] = json!(true);
     };
-    // Linux (/proc/meminfo + df), on this computer.
+    // Linux (/proc/stat + /proc/meminfo + df), on this computer: CPU from two reads.
     // (Asked just now, so the fixture's own answer doesn't replace these.)
     let asked = "this.asked[''] = this.asked.remote = Date.now();";
+    let setup = format!("{asked} this.ingest(null, {}); this.ingest(null, {});", quoted(LINUX_STATS_BEFORE), quoted(LINUX_STATS));
+    let tree = describe(cx, &staged, "mods/sh-stats", true, json!({}), updates("current", "current"), Some(&setup)).unwrap();
+    assert!(tree.contains("text \"CPU 34% \u{b7} Memory 22% \u{b7} Disk 45%\""), "{tree}");
+    // The tooltip names the machine.
+    assert!(tree.contains(":tooltip[Str(\"This computer \u{b7} CPU 34% \u{b7} Memory 22% \u{b7} Disk 45%\")]"), "{tree}");
+    // No amounts, whole percents only.
+    assert!(!tree.contains("GiB") && !tree.contains("RAM"), "{tree}");
+    // The first read has no CPU yet: only the parts that are known.
     let setup = format!("{asked} this.ingest(null, {});", quoted(LINUX_STATS));
     let tree = describe(cx, &staged, "mods/sh-stats", true, json!({}), updates("current", "current"), Some(&setup)).unwrap();
-    assert!(tree.contains("This computer \u{b7} RAM 27.7 / 125 GiB (22%) \u{b7} Disk 412 / 930 GiB (44%)"), "{tree}");
+    assert!(tree.contains("text \"Memory 22% \u{b7} Disk 45%\"") && !tree.contains("CPU"), "{tree}");
     // The line sits at the right end of the bar.
     assert!(tree.contains(".justify_end"), "{tree}");
-    // macOS (hw.memsize + vm_stat + df), on the shown space's machine: the machine, not the tab.
+    // macOS (hw.memsize + ps + vm_stat + df), on the shown space's machine: the machine, not the tab.
     let setup = format!("{asked} this.ingest(null, {}); this.ingest('remote', {});", quoted(LINUX_STATS), quoted(MACOS_STATS));
     let mut values = fixture(true, json!({}), updates("current", "current"));
     remote_shown(&mut values);
     let tree = describe_with_values(cx, &staged, "mods/sh-stats", values, Some(&setup)).unwrap();
-    assert!(tree.contains("remote \u{b7} RAM 8.4 / 16.0 GiB (52%) \u{b7} Disk 270 / 460 GiB (59%)") && !tree.contains("This computer"), "{tree}");
-    // A machine that can't be asked, or answers nonsense: its name and "stats unavailable".
+    assert!(tree.contains("text \"CPU 34% \u{b7} Memory 52% \u{b7} Disk 59%\"") && tree.contains("Str(\"remote \u{b7} CPU") && !tree.contains("Memory 22%"), "{tree}");
+    // A machine that can't be asked, or answers nonsense: "stats unavailable".
     for answer in ["null", "'sh: 1: df: not found'"] {
         let setup = format!("{asked} this.ingest('remote', {answer});");
         let mut values = fixture(true, json!({}), updates("current", "current"));
         remote_shown(&mut values);
         let tree = describe_with_values(cx, &staged, "mods/sh-stats", values, Some(&setup)).unwrap();
-        assert!(tree.contains("remote \u{b7} stats unavailable"), "{answer}: {tree}");
+        assert!(tree.contains("text \"stats unavailable\""), "{answer}: {tree}");
     }
-    // No space shown: an empty line. Before the first answer: the name alone.
+    // No space shown: an empty line.
     let tree = describe(cx, &staged, "mods/sh-stats", false, json!({}), updates("current", "current"), None).unwrap();
-    assert!(tree.contains("sh-stats") && !tree.contains("RAM") && !tree.contains("unavailable"), "{tree}");
+    assert!(tree.contains("sh-stats") && !tree.contains("Memory") && !tree.contains("unavailable"), "{tree}");
 
     // Asked for real: the machine's own answer is read; a hub's core is asked through hc.
     let mut hub = updates("current", "current");
     hub["hub"] = json!("herdr-core runs on your hub (hub.example)");
-    for (update, expected) in [(updates("current", "current"), "This computer \u{b7} RAM 27.7 / 125 GiB (22%) \u{b7} Disk 412 / 930 GiB (44%)"), (hub, "This computer \u{b7} RAM 1.0 / 2.0 GiB (50%)")] {
+    for (update, expected) in [(updates("current", "current"), "text \"Memory 22% \u{b7} Disk 45%\""), (hub, "text \"Memory 50%\"")] {
         let calls = Rc::new(RefCell::new(Calls::default()));
         let policy = Policy::new()
             .with_storage_path(staged.0.join("store-stats.json"))

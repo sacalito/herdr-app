@@ -292,18 +292,21 @@ space's or a tab's `working` status), and is steady otherwise. The Agents
 heading holds the title and count only: no sort button (the list follows
 shared `"agents.sort"`: priority unless it is `"grouped"`).
 
-Under the terminals, the `stats` block (22 px) shows `sh-stats`, right-aligned: the memory
-and disk use of the machine the shown tab runs on (the machine, not the
-tab), e.g. `debian-desktop · RAM 27.7 / 125 GiB (22%) · Disk 412 / 930 GiB (44%)`.
-It runs one read-only `sh -c` per machine (`exec(..., { on: machine })`;
-this computer: local; a hub's own core: `hc exec`) that prints
-`/proc/meminfo` on Linux (used = MemTotal - MemAvailable) or
-`sysctl hw.memsize` + `vm_stat` on macOS (used = active + wired +
-compressed pages), then `df -kP /` (on macOS used = size - available).
-It asks about every 10 s while the window is visible, one request per
-machine at a time, and keeps each machine's last answer so switching tabs
-shows it at once. A machine that can't be asked shows its name and "stats
-unavailable"; no notification. The parsing is `mods/sh-stats/stats.js`.
+Under the terminals, the `stats` block (22 px) shows `sh-stats`, right-aligned, text size 11,
+dim: the CPU, memory and disk use of the machine the shown tab runs on (the machine, not the
+tab), in herdr-web's format and rules: `CPU 34% · Memory 9% · Disk 45%` (whole percents, no
+machine name; the tooltip adds the name). It runs one read-only `sh -c` per machine
+(`exec(..., { on: machine })`; this computer: local; a hub's own core: `hc exec`). On Linux it
+prints the first `cpu` line of `/proc/stat` (CPU = busy share since that machine's previous
+read, idle = idle + iowait; the mod keeps the previous counters, so the first read shows no
+CPU), MemTotal + MemAvailable (memory = 1 - MemAvailable / MemTotal) and the fullest local
+`/dev/*` filesystem's Use% (`df -P -l -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs`).
+On macOS: CPU = the sum of `ps -A -o %cpu` over `hw.ncpu`; memory = active + wired + compressed
+pages over `hw.memsize` (`vm_stat`); disk = `df -kP /` size less available. Only the parts that
+are known are shown, joined with ` · `. It asks about every 10 s while the window is visible,
+one request per machine at a time, and keeps each machine's last answer so switching tabs shows
+it at once. A machine that can't be asked shows `stats unavailable`; no notification. The
+parsing is `mods/sh-stats/stats.js` (pure; tests `scripts/stats.test.ts`).
 
 The Files panel is `sh-files`, the shipped `files` tree with a file manager on top. It works where
 the shown tab's folder is: this Mac, a machine (`on`), or the core's own computer when the core is
