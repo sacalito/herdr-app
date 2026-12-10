@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, updates } from "herdr";
+import { spaces, panes, nextCommand, checking, run, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, updates, focused } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 // Sac Herd's tab row: the shipped sheet-tabs with two changes.
@@ -15,12 +15,21 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 // 4. Files can live in the left sidebar instead (the layout's "Files pane" option = left): then
 //    this row has no Files button, the right panel never shows Files, and the sidebar's
 //    `sidebar-files` block is shown (hidden again on the rail). This row keeps the two in step.
+// 5. Tabs reorder like a browser's: the dragged tab follows the pointer over the others, which
+//    slide out of its way, and it lands in the gap on release (see `dragMove`).
+// 6. A tab whose agent is working is tinted with the theme's `working` color (see `WORKING_TINT`).
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
 // A press that moves this far (px) is a drag, not a click.
 const DRAG_START = 4;
+// How long (ms) a tab takes to slide out of a dragged tab's way.
+const SLIDE = 130;
+// The active tab's slot is this much wider on each side: its feet.
+const FOOT = 9;
+// A working tab's tint: the theme's `working` color at 0x24 / 255 = 14%, as #rrggbbaa.
+const WORKING_TINT = "24";
 // Room for the frame's update pill (window.rs UPDATE_PILL_MAX_WIDTH) and a gap.
 const PILL_ROOM = 348;
 export const PILL_KEY = "sacherd.topbar.pill";
@@ -55,6 +64,26 @@ function mix(background, foreground, weight) {
   }).join("");
 }
 
+// Where a dragged tab lands among the `others` (their widths, in order, the dragged one taken
+// out): the slot it holds now, moved on while its `center` is past the middle of the tab next to
+// the gap. That neighbor then takes the freed place, `width` away, so going back takes as far
+// again: the tabs never flicker at a boundary.
+export function landing(others, width, center, slot) {
+  slot = Math.max(0, Math.min(others.length, slot));
+  let gap = others.slice(0, slot).reduce((sum, w) => sum + w, 0);
+  for (;;) {
+    if (slot < others.length && center > gap + width + others[slot] / 2) gap += others[slot++];
+    else if (slot > 0 && center < gap - others[slot - 1] / 2) gap -= others[--slot];
+    else return slot;
+  }
+}
+
+// Whether a pointer event is inside the element that reports it.
+function inRow(e) {
+  const p = e.local_position, b = e.bounds;
+  return Boolean(p && b) && p.x >= 0 && p.y >= 0 && p.x <= b.width && p.y <= b.height;
+}
+
 function shownPanel(panel, body) {
   return panel && !panel.hidden ? body?.active ?? null : null;
 }
@@ -79,6 +108,9 @@ export default class Tabs extends View {
     });
     this.pressed = null;
     this.drag = null;
+    this.widths = {};
+    // Holds the keyboard during a drag, so Escape reaches this row.
+    this.keys = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
   }
@@ -149,58 +181,83 @@ export default class Tabs extends View {
     return left;
   }
 
-  // Reorder by drag. `pressed` = the tab under the button; once the pointer has moved it is a
-  // drag: `drag.slot` = where the tab lands (0 = before the first tab, n = after the last, null =
-  // nowhere), `drag.x` = the pointer in the row, for the tab's ghost.
-  dragMove(e, cx) {
-    if (this.pressed === null) return;
-    if (e.pressed_button !== "left") {
-      // Let go outside the row: nothing moves.
-      const dragging = Boolean(this.drag);
-      this.pressed = this.drag = null;
-      if (dragging) cx.notify();
-      return;
-    }
+  // Reorder by drag, like a browser's tabs. `pressed` = the tab under the button, `down` = where
+  // it was taken; once the pointer has moved it is a drag. All in the px a script writes, along
+  // the strip's content: `drag.left` = the dragged tab's left edge (it follows the pointer, kept
+  // inside what the strip shows), `drag.slot` = where it lands among the other tabs (0 = first),
+  // `drag.width` = its own width, which is how far the others slide.
+  press(c, inset, e) {
     const zoom = settings().zoom || 1;
+    this.pressed = c.id;
+    this.drag = null;
+    // `left`: the slot's left edge in the window (the active tab's slot starts a foot before it).
+    this.down = { x: e.position.x, y: e.position.y, left: e.bounds ? e.bounds.x / zoom - inset : null };
+    if (e.click_count === 2) run("tab.rename", { id: c.id });
+  }
+
+  dragMove(e, tabs, cx) {
+    if (this.pressed === null) return;
+    // Let go outside the row: nothing moves.
+    if (e.pressed_button !== "left") return this.dragEnd(cx);
+    const zoom = settings().zoom || 1, down = this.down;
+    const from = tabs.findIndex(tab => tab.id === this.pressed);
+    if (from < 0) return this.dragEnd(cx);
+    // Each tab's real width (its slot reports it), so tabs of any widths work.
+    const widths = tabs.map(tab => (this.widths[tab.id] ?? 0) / zoom);
+    const before = n => widths.slice(0, n).reduce((sum, w) => sum + w, 0);
+    const all = before(tabs.length), width = widths[from];
+    const scroll = this.scroll.offset().x, view = this.scroll.viewport_size().width || all;
     if (!this.drag) {
-      const down = this.down ?? e.position;
+      if (!down || down.left === null || !width) return;
       if (Math.hypot(e.position.x - down.x, e.position.y - down.y) / zoom < DRAG_START) return;
-      this.drag = { slot: null, x: 0 };
+      // `strip`: the window x where the strip's content starts (the press saw the tab at
+      // `down.left`, scrolled as now), `grab`: the pointer inside the tab.
+      this.drag = { slot: from, strip: down.left - before(from) + scroll, grab: down.x / zoom - down.left };
+      this.takeKeys();
     }
-    const p = e.local_position, b = e.bounds;
-    if (!p || !b || p.x < 0 || p.y < 0 || p.x > b.width || p.y > b.height) this.drag.slot = null;
-    if (p) this.drag.x = p.x / zoom;
+    const drag = this.drag;
+    drag.width = width;
+    drag.scroll = scroll;
+    // The tab's left edge under the pointer, kept inside the part of the strip that shows.
+    drag.left = Math.max(scroll, Math.min(Math.min(all, scroll + view) - width, e.position.x / zoom - drag.strip + scroll - drag.grab));
+    // Outside the row the others go back home: letting go there moves nothing.
+    drag.slot = inRow(e) ? landing(widths.filter((_w, i) => i !== from), width, drag.left + width / 2, drag.slot) : from;
     cx.notify();
   }
 
-  // Over a tab: its left half lands before it, its right half after it.
-  dragOver(i, e, cx) {
-    if (!this.drag || !e.local_position || !e.bounds) return;
-    const slot = e.local_position.x < e.bounds.width / 2 ? i : i + 1;
-    if (this.drag.slot === slot) return;
-    this.drag.slot = slot;
-    cx.notify();
+  // Escape reaches this row only while it holds the keyboard: taken for the drag, and given back
+  // to the pane that had it (`pane.focus` hands its terminal the keyboard again).
+  takeKeys() {
+    const f = focused();
+    // A pane showing another terminal for now (`terminal.show`) would lose it: no Escape there.
+    const back = f?.shown ? null : f?.pane ? { pane: f.pane } : f?.terminal ? { terminal: f.terminal } : null;
+    if (!back || checking()) return;
+    this.keysBack = back;
+    this.keys.focus();
   }
 
-  // The slot a drag would land in, -1 when it moves nothing (no drag, or beside itself).
-  dropSlot(tabs) {
-    const from = this.drag ? tabs.findIndex(tab => tab.id === this.pressed) : -1;
-    const slot = this.drag?.slot ?? null;
-    return from < 0 || slot === null || slot === from || slot === from + 1 ? -1 : Math.min(slot, tabs.length);
+  // The drag is over, moved or not.
+  dragEnd(cx) {
+    const dragging = Boolean(this.drag), back = this.keysBack;
+    this.pressed = this.drag = this.down = this.keysBack = null;
+    if (back) run("pane.focus", back);
+    if (dragging) cx.notify();
   }
 
-  // Button up: a drag lands where its marker is, a plain click shows the tab under it.
+  // Button up: a drag lands in its gap, a plain click shows the tab under it (`over`: the row's
+  // own handler has none and leaves a click to the tab's; after Escape there is no press left).
   release(tabs, over, cx) {
-    const id = this.pressed, drag = this.drag, slot = this.dropSlot(tabs);
-    this.pressed = this.drag = null;
+    const id = this.pressed, drag = this.drag;
     if (!drag) {
-      if (over) run("tab.select", { id: over });
+      if (!over) return;
+      this.pressed = this.down = null;
+      if (id !== null) run("tab.select", { id: over });
       return;
     }
-    // tab.move counts from 1, with the tab already taken out of the list.
     const from = tabs.findIndex(tab => tab.id === id);
-    if (slot >= 0) run("tab.move", { id, index: (slot > from ? slot - 1 : slot) + 1 });
-    cx.notify();
+    // tab.move counts from 1, with the tab already taken out of the list: `slot` + 1.
+    if (from >= 0 && drag.slot !== from) run("tab.move", { id, index: drag.slot + 1 });
+    this.dragEnd(cx);
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -313,11 +370,13 @@ export default class Tabs extends View {
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
     const foot = side => svg(`mods/sh-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
-    const dragged = this.drag && shown.some(tab => tab.id === this.pressed) ? this.pressed : null;
-    const dropAt = this.dropSlot(shown);
+    const drag = this.drag, from = drag ? shown.findIndex(tab => tab.id === this.pressed) : -1;
+    const dragged = from >= 0 ? this.pressed : null;
+    const workingTint = t.working.slice(0, 7) + WORKING_TINT;
     const dirtyRaw = shared("sh-files.dirty");
     const dirtyFiles = dirtyRaw && typeof dirtyRaw === "object" && !Array.isArray(dirtyRaw) ? dirtyRaw : {};
-    const item = (c, i) => {
+    // `float`: the dragged tab's copy that follows the pointer (nothing on it takes a click).
+    const item = (c, i, float = false) => {
       const tabPanes = allPanes.filter(p => p.tab === c.id);
       const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
       const program = lead?.program;
@@ -341,14 +400,23 @@ export default class Tabs extends View {
           run("tab.close", { id: c.id });
         }
       };
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5).cursor_pointer()
+      const feet = c.active && !compact;
+      const tab = h_flex().id(float ? "tab-drag-tab" : `tab-${c.id}`).relative().h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5).cursor_pointer()
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
-        .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).when(!float, tab => tab.tooltip(name))))
+        // Over the other tabs it needs a ground of its own.
+        .when(float && !c.active, el => el.bg(t.raised).shadow_md())
+        .when(!programSheet && !float, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; this.drag = null; this.down = e.position; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-        .on_mouse_up("left", (_e, cx) => this.release(shown, c.id, cx))
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(c.id, space.id); })
+        .when(!float, el => el
+          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.press(c, feet ? FOOT : 0, e); })
+          .on_mouse_up("left", (_e, cx) => this.release(shown, c.id, cx))
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(c.id, space.id); }))
+        // Working: the theme's working color, lightly, under the whole tab. The active tab keeps
+        // its own color around the tint, so it still reads as the sheet's.
+        .when(c.status === "working", el => el.child(div().absolute().bg(workingTint)
+          .when(c.active, tint => tint.inset(squeeze ? 2 : 4).rounded(6))
+          .when(!c.active, tint => tint.inset_0().rounded_t(9))))
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
         .when(isFileTab, el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
@@ -357,23 +425,29 @@ export default class Tabs extends View {
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
         .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
-          .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click(closeTab).child(svg("mods/pane/close.svg").size(12))));
-      return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(9))
-        // A rename or status dot on this or an earlier tab can push the active one out.
-        .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .on_mouse_move((e, cx) => this.dragOver(i, e, cx))
-        // Mid-drag: the dragged tab fades, and a line marks the edge it will land on.
-        .when(dragged === c.id, el => el.opacity(0.4))
+        .when(c.active && !squeeze, el => el.child(div().id(float ? "tab-drag-close" : `close-${c.id}`).flex_none().text_color(closeInk ?? t.dim)
+          .when(!float, close => close.hover(s => s.text_color(ink)).accessibility_label("Close tab").tooltip("Close tab")
+            .on_mouse_down("left", stop).on_click(closeTab))
+          .child(svg("mods/pane/close.svg").size(12))));
+      const slot = h_flex().id(float ? "tab-drag-float" : `tab-slot-${c.id}`).h(TAB_HEIGHT).items_start().flex_none()
+        .when(feet, el => el.px(FOOT))
         .child(tab)
-        .when(c.active && !compact, el => el.child(foot("left").left(0)))
-        .when(c.active && !compact, el => el.child(foot("right").right(0)))
-        .when(dropAt === i || (dropAt === shown.length && i === shown.length - 1), el => el.child(
-          div().id("tab-drop-marker").absolute().top(2).bottom(0).w(3).rounded(2).bg(t.accent)
-            .when(dropAt === i, line => line.left(0))
-            .when(dropAt !== i, line => line.right(0))));
+        .when(feet, el => el.child(foot("left").left(0)))
+        .when(feet, el => el.child(foot("right").right(0)));
+      // Over the strip, where the pointer has it; Escape puts everything back.
+      if (float) return slot.absolute().bottom(0).left(drag.left - drag.scroll)
+        .track_focus(this.keys).on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.dragEnd(cx); } });
+      // Mid-drag the tabs between the dragged one's home and its gap stand one place over, its
+      // own width away. They slide there; when the drag ends they are home at once.
+      const shift = !dragged || i === from ? 0 : i < from ? (i >= drag.slot ? drag.width : 0) : (i <= drag.slot ? -drag.width : 0);
+      return slot.relative().left(shift).transition("left", dragged ? SLIDE : 0)
+        .on_size_change(({ width }, cx) => {
+          this.widths[c.id] = width;
+          // A rename or status dot on this or an earlier tab can push the active one out.
+          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+        })
+        // The dragged tab's own slot keeps its place in the row, empty: its copy is the one shown.
+        .when(dragged === c.id, el => el.opacity(0));
     };
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx, filesLeft);
@@ -387,15 +461,16 @@ export default class Tabs extends View {
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
-    const ghostTab = dragged && shown.find(tab => tab.id === dragged);
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;
         this.rowWidth = width;
         cx.notify();
       })
-      .on_window_mouse_move((e, cx) => this.dragMove(e, cx))
+      .on_window_mouse_move((e, cx) => this.dragMove(e, shown, cx))
       .on_mouse_up("left", (_e, cx) => this.release(shown, null, cx))
+      // Let go anywhere else in the window: the drag ends at once and nothing moves.
+      .on_window_mouse_up("left", (e, cx) => { if (this.drag && !inRow(e)) this.dragEnd(cx); })
       .on_scroll_wheel(e => this.wheel(e))
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
@@ -405,8 +480,10 @@ export default class Tabs extends View {
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
-          .children(shown.map(item)))
-        .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
+          .children(shown.map((c, i) => item(c, i))))
+        .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9)))
+        // The dragged tab itself, drawn last: over the others.
+        .when(Boolean(dragged), el => el.child(item(shown[from], from, true))))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New terminal tab", () => run("tab.new", space ? { space: space.id } : {}))
           .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.newMenu(); })))
@@ -427,11 +504,6 @@ export default class Tabs extends View {
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
-          .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))))
-      // The dragged tab's name follows the pointer, beside it so it never takes the pointer from the tabs.
-      .when(Boolean(ghostTab), el => el.child(h_flex().id("tab-drag-ghost").absolute().bottom(5).left(Math.max(0, this.drag.x + 14))
-        .h(24).px(10).max_w(190).items_center().rounded(7).bg(t.raised).border_1().border_color(t.accent).shadow_md().opacity(0.85)
-        .text_size(12.5).text_color(t.foreground)
-        .child(div().min_w(0).truncate().child(label(ghostTab, allPanes.find(p => p.tab === ghostTab.id && p.program?.agent) ?? allPanes.find(p => p.tab === ghostTab.id))))));
+          .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
   }
 }

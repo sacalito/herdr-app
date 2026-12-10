@@ -228,6 +228,18 @@ Its + opens a terminal tab at once (`tab.new {space}`); the agents menu is
 on the +'s right click. Its menus open centered (`kind: "dialog"`). Keys can
 run `sh-tabs.new` (agents menu) and `sh-tabs.menu` (the
 shown tab's menu).
+Its tabs reorder like a browser's: press a tab and drag, and the tab itself follows the pointer
+along the row, over the others (kept inside the part of the row that shows). When its center
+passes the middle of the tab next to it, that tab slides into the freed place (about 130 ms,
+`.transition("left", ...)`); there is no ghost label and no drop line. Letting go lands it in
+the gap (`tab.move {id, index}`); letting go outside the row, or Escape, moves nothing (the row
+holds the keyboard for the drag and gives it back to the focused pane with `pane.focus`). A plain
+click still shows the tab and a double-click renames it. Each tab's real width is used
+(`on_size_change`), so tabs of different widths work. `sheet-tabs` (Classic) keeps the ghost
+label and the drop line.
+A tab whose status is `working` is tinted with the theme's `working` color at 14% alpha
+(`t.working.slice(0, 7) + "24"`), under the whole tab, and keeps its spinner. On the active tab
+the tint is inset 4 px, so the tab's own color still frames it and it reads as part of the sheet.
 Its sidebar is `sh-side`, the shipped `sheet-side` with one flat list of
 spaces: no machine headers. Once there is more than this computer, each row
 ends with its machine's name and that machine's connection dot. The one + by
