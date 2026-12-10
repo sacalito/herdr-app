@@ -17,7 +17,8 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 //    `sidebar-files` block is shown (hidden again on the rail). This row keeps the two in step.
 // 5. Tabs reorder like a browser's: the dragged tab follows the pointer over the others, which
 //    slide out of its way, and it lands in the gap on release (see `dragMove`).
-// 6. A tab whose agent is working is tinted with the theme's `working` color (see `WORKING_TINT`).
+// 6. A tab whose agent is working is tinted with the theme's `working` color, one that needs you
+//    with its `blocked` (red) color (see `WORKING_TINT`).
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -28,7 +29,7 @@ const DRAG_START = 4;
 const SLIDE = 130;
 // The active tab's slot is this much wider on each side: its feet.
 const FOOT = 9;
-// A working tab's tint: the theme's `working` color at 0x24 / 255 = 14%, as #rrggbbaa.
+// A working / needs-you tab's tint: the theme's `working` / `blocked` color at 0x24 / 255 = 14%, as #rrggbbaa.
 const WORKING_TINT = "24";
 // Room for the frame's update pill (window.rs UPDATE_PILL_MAX_WIDTH) and a gap.
 const PILL_ROOM = 348;
@@ -372,7 +373,7 @@ export default class Tabs extends View {
     const foot = side => svg(`mods/sh-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const drag = this.drag, from = drag ? shown.findIndex(tab => tab.id === this.pressed) : -1;
     const dragged = from >= 0 ? this.pressed : null;
-    const workingTint = t.working.slice(0, 7) + WORKING_TINT;
+    const tints = { working: t.working.slice(0, 7) + WORKING_TINT, blocked: t.blocked.slice(0, 7) + WORKING_TINT };
     const dirtyRaw = shared("sh-files.dirty");
     const dirtyFiles = dirtyRaw && typeof dirtyRaw === "object" && !Array.isArray(dirtyRaw) ? dirtyRaw : {};
     // `float`: the dragged tab's copy that follows the pointer (nothing on it takes a click).
@@ -412,9 +413,9 @@ export default class Tabs extends View {
           .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.press(c, feet ? FOOT : 0, e); })
           .on_mouse_up("left", (_e, cx) => this.release(shown, c.id, cx))
           .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(c.id, space.id); }))
-        // Working: the theme's working color, lightly, under the whole tab. The active tab keeps
-        // its own color around the tint, so it still reads as the sheet's.
-        .when(c.status === "working", el => el.child(div().absolute().bg(workingTint)
+        // Working / needs you: the theme's working / blocked color, lightly, under the whole tab.
+        // The active tab keeps its own color around the tint, so it still reads as the sheet's.
+        .when(Boolean(tints[c.status]), el => el.child(div().absolute().bg(tints[c.status])
           .when(c.active, tint => tint.inset(squeeze ? 2 : 4).rounded(6))
           .when(!c.active, tint => tint.inset_0().rounded_t(9))))
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)

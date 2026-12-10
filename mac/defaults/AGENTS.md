@@ -238,7 +238,8 @@ click still shows the tab and a double-click renames it. Each tab's real width i
 (`on_size_change`), so tabs of different widths work. `sheet-tabs` (Classic) keeps the ghost
 label and the drop line.
 A tab whose status is `working` is tinted with the theme's `working` color at 14% alpha
-(`t.working.slice(0, 7) + "24"`), under the whole tab, and keeps its spinner. On the active tab
+(`t.working.slice(0, 7) + "24"`), under the whole tab, and keeps its spinner; one that is `blocked`
+(needs you) the same way with the theme's `blocked` (red) color, and keeps its dot. On the active tab
 the tint is inset 4 px, so the tab's own color still frames it and it reads as part of the sheet.
 Its sidebar is `sh-side`, the shipped `sheet-side` with one flat list of
 spaces: no machine headers. Once there is more than this computer, each row
