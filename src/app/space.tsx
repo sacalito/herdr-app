@@ -1,10 +1,10 @@
 // One space: its tabs, each drawn with its split tree (the panes, laid out as on the desktop).
-// Tap a pane to open it. Tabs: new, rename, move, close (asks). Panes: swap two inside a tab.
+// Tap a pane to open it. Tabs: new, rename, move (hold and drag, or the menu), close (asks). Panes: swap two inside a tab.
 import { router, useLocalSearchParams } from "expo-router";
 import { ArrowDown, ArrowLeftRight, ArrowUp, Bot, Ellipsis, FolderOpen, GitBranch, Pencil, Plus, SquareTerminal, X } from "lucide-react-native";
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
-import Animated, { FadeIn, LinearTransition } from "react-native-reanimated";
+import { StyleSheet, Text, View } from "react-native";
+import Animated, { FadeIn, useAnimatedRef, useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Agent, HerdrSession, LayoutNode, Pane, Space, Tab } from "../core/contract";
 import { ProgramIcon, ProgramTile, SpaceAvatar, StatusDot, StatusMark } from "../ui/bits";
@@ -15,6 +15,7 @@ import { machineLabel } from "../ui/machines";
 import { tabTitle } from "../ui/names";
 import { useNav } from "../ui/nav";
 import { attempt, confirm, prompt, sheet } from "../ui/overlay";
+import { ReorderList, type Grip } from "../ui/reorder";
 import { useSessionControl, useWorld } from "../ui/session-context";
 import { GUTTER, alpha, font, radius, themed, useTheme } from "../ui/theme";
 
@@ -44,7 +45,7 @@ function leaves(n: LayoutNode): string[] {
   return n.terminal ? [n.terminal] : (n.children ?? []).flatMap(leaves);
 }
 
-function TabCard({ tab, index, space, session, panes, agents, now, swap, setSwap }: { tab: Tab; index: number; space: Space; session: HerdrSession; panes: Map<string, Pane>; agents: Agent[]; now: number; swap: Swap; setSwap: (s: Swap) => void }) {
+function TabCard({ tab, index, space, session, panes, agents, now, swap, setSwap, grip }: { tab: Tab; index: number; space: Space; session: HerdrSession; panes: Map<string, Pane>; agents: Agent[]; now: number; swap: Swap; setSwap: (s: Swap) => void; /** a hold is the grip's: let go = the menu, move = drag the tab */ grip?: Grip }) {
   const s = useStyles();
   const t = useTheme();
   const ids = leaves(tab.root);
@@ -102,9 +103,8 @@ function TabCard({ tab, index, space, session, panes, agents, now, swap, setSwap
 
   const single = count === 1 ? panes.get(ids[0]!) : undefined;
 
-  return (
-    <Animated.View layout={LinearTransition.duration(220)} entering={FadeIn.duration(200)} style={s.tab}>
-      <Tap style={s.tabRow} scale={0.985} onPress={() => open(main)} onLongPress={menu}>
+  const header = (
+      <Tap style={s.tabRow} scale={0.985} onPress={() => open(main)} onLongPress={grip ? undefined : menu}>
         <ProgramTile program={tab.program ?? single?.program} size={38} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={s.tabTop}>
@@ -118,6 +118,11 @@ function TabCard({ tab, index, space, session, panes, agents, now, swap, setSwap
         </View>
         <IconButton icon={Ellipsis} size={20} label={`More for ${name}`} onPress={menu} style={{ width: 38, height: 38, marginRight: -6 }} />
       </Tap>
+  );
+
+  return (
+    <Animated.View entering={FadeIn.duration(200)} style={s.tab}>
+      {grip ? grip(header, menu) : header}
       {count > 1 &&
         ids.map((id) => {
           const pane = panes.get(id);
@@ -149,6 +154,17 @@ export default function SpaceScreen() {
   const space = world.spaces.find((x) => x.id === id);
   const [swap, setSwap] = useState<Swap>(null);
   const now = useNow();
+  // hold a tab and drag it to move it (src/ui/reorder.tsx); the page does not scroll meanwhile
+  const [dragging, setDragging] = useState(false);
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  const offset = useSharedValue(0);
+  const onScroll = useAnimatedScrollHandler((e) => {
+    offset.value = e.contentOffset.y;
+  });
+  // a dropped tab shows in its new place at once; the world's own order takes over once it agrees (or snaps back)
+  const [pending, setPending] = useState<string[] | null>(null);
+  const realIds = (space?.tabs ?? []).map((x) => x.id).join("\n");
+  if (pending && (pending.join("\n") === realIds || pending.length !== (space?.tabs.length ?? 0))) setPending(null);
 
   if (!session) return null;
   if (!space) {
@@ -164,6 +180,15 @@ export default function SpaceScreen() {
   }
 
   const panes = new Map(world.panes.map((p) => [p.id, p]));
+  const tabs = pending ? pending.flatMap((x) => space.tabs.find((tb) => tb.id === x) ?? []) : space.tabs;
+  const moveTab = async (tabId: string, to: number) => {
+    const ids = space.tabs.map((x) => x.id).filter((x) => x !== tabId);
+    ids.splice(to, 0, tabId);
+    setPending(ids);
+    const ok = await attempt("Move", () => session.do({ command: "tab.move", args: { id: tabId, to } }).then(() => true));
+    if (!ok) setPending(null);
+    else setTimeout(() => setPending((p) => (p === ids ? null : p)), 8000);
+  };
   const machine = world.machines.find((m) => m.name === space.machine);
   const tail = gitTail(space.name, space.git);
   const rename = async () => {
@@ -207,7 +232,7 @@ export default function SpaceScreen() {
           </>
         }
       />
-      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 32 }} showsVerticalScrollIndicator={false}>
+      <Animated.ScrollView ref={scrollRef} scrollEnabled={!dragging} onScroll={onScroll} scrollEventThrottle={16} contentContainerStyle={{ paddingBottom: insets.bottom + 32 }} showsVerticalScrollIndicator={false}>
         <Center>
           {swap && (
             <Animated.View entering={FadeIn.duration(160)} style={s.swapBar}>
@@ -216,15 +241,23 @@ export default function SpaceScreen() {
               <Button label="Cancel" kind="plain" small onPress={() => setSwap(null)} style={{ height: 30, paddingHorizontal: 6 }} />
             </Animated.View>
           )}
-          {space.tabs.map((tab, i) => (
-            <TabCard key={tab.id} tab={tab} index={i} space={space} session={session} panes={panes} agents={world.agents} now={now} swap={swap} setSwap={setSwap} />
-          ))}
+          <ReorderList
+            ids={tabs.map((x) => x.id)}
+            onMove={moveTab}
+            onDragging={setDragging}
+            scroll={{ ref: scrollRef, offset }}
+            background="transparent"
+            renderRow={(_, i, grip) => {
+              const tab = tabs[i];
+              return tab ? <TabCard tab={tab} index={i} space={space} session={session} panes={panes} agents={world.agents} now={now} swap={swap} setSwap={setSwap} grip={grip} /> : null;
+            }}
+          />
           <View style={{ flexDirection: "row", gap: 10, marginHorizontal: GUTTER, marginTop: 14 }}>
             <Button label="New agent" icon={Bot} kind="ghost" onPress={newAgent} style={{ flex: 1, height: 48 }} />
             <Button label="New tab" icon={Plus} kind="ghost" onPress={newTab} style={{ flex: 1, height: 48 }} />
           </View>
         </Center>
-      </ScrollView>
+      </Animated.ScrollView>
     </Screen>
   );
 }
