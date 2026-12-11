@@ -7,5 +7,6 @@ export { AgentChat, Limiter, applySubagents, CHAT_COPY_VERSION, type ChatCopy, t
 export { startAgent, registerPushDoc, unregisterPushDoc, PUSH_DOC, builtinCommands, parseSearch, parseCommands } from "./extras";
 export { Transcript, toolSummary, parseLines, claudeProjectDir } from "./transcript";
 export { parsePrompt } from "./prompt";
+export { inputEdit, sameInput, typable } from "./input";
 export { base64Decode, base64Encode, utf8Decode, utf8Encode, Utf8Stream } from "./bytes";
 export type * from "./contract";

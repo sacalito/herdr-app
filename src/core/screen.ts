@@ -6,6 +6,7 @@
 // and the feed goes on reading.
 import type { Terminal as XTerm } from "@xterm/headless";
 import type { Channel, HcClient } from "./hc";
+import { FOLDED, joinInputRows } from "./input";
 
 /** screen text handed on at most this often while it changes */
 export const SCREEN_THROTTLE_MS = 150;
@@ -66,12 +67,55 @@ export function screenText(term: XTerm): string {
   return out.join("\n");
 }
 
+const RULE = /^\s*─{3,}/;
+const PROMPT = /^\s*[❯>](?:[\s\u00a0]|$)/;
+
+/**
+ * What is typed in Claude Code's input box (src/core/input.ts), dim text (its placeholder, autocomplete ghost
+ * text) left out; "" = empty. null = no box on screen (a question is open, another program), or its text cannot be
+ * followed (a folded paste or an image in it).
+ */
+export function inputBox(term: XTerm): string | null {
+  const b = term.buffer.active;
+  const row = (y: number) => (b.getLine(b.viewportY + y)?.translateToString(true) ?? "").replace(/\u00a0/g, " ");
+  let start = -1;
+  for (let y = term.rows - 1; y >= 1; y--)
+    if (PROMPT.test(row(y)) && RULE.test(row(y - 1))) {
+      start = y;
+      break;
+    }
+  if (start < 0) return null;
+  const cell = b.getNullCell();
+  const rows: string[] = [];
+  let closed = false;
+  for (let y = start; y < term.rows; y++) {
+    if (y > start && RULE.test(row(y))) {
+      closed = true;
+      break;
+    }
+    const line = b.getLine(b.viewportY + y);
+    let s = "";
+    for (let x = 0; line && x < term.cols; x++) {
+      line.getCell(x, cell);
+      if (cell.getWidth() === 0) continue;
+      s += cell.isDim() ? " " : cell.getChars() || " ";
+    }
+    s = s.replace(/\u00a0/g, " ").replace(/\s+$/, "");
+    rows.push(y === start ? s.replace(PROMPT, "").replace(/^ /, "") : s.replace(/^ {2}/, ""));
+  }
+  if (!closed) return null;
+  const text = joinInputRows(rows, term.cols);
+  return FOLDED.test(text) ? null : text;
+}
+
 const sane = (cols: unknown, rows: unknown) => typeof cols === "number" && typeof rows === "number" && cols > 0 && rows > 0 && cols * rows <= MAX_CELLS;
 
 /** One terminal's screen, followed live. */
 export class ScreenStream {
   /** the screen as it is now (also before the first throttled call) */
   text = "";
+  /** what is typed in the agent's input box now (inputBox), null = none / cannot be followed */
+  input: string | null = null;
   /** the stream ended (terminal gone, connection lost, closed here) */
   ended = false;
   private term: XTerm | null = null;
@@ -168,6 +212,7 @@ export class ScreenStream {
       const text = screenText(this.term);
       if (text === this.text) return;
       this.text = text;
+      this.input = inputBox(this.term);
       this.onScreen(text);
     }, wait);
   }

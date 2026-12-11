@@ -59,6 +59,9 @@ phone ──ssh (your key)──> host ── hc connect ──> herdr-core ─�
   resizes), only while the chat is on screen.
 - **Terminal view**: xterm.js over `terminal.attach`. Each terminal's last screen is kept on the phone and shown at once when it opens, until the
   history replay is in.
+- **Chat <-> terminal draft**: while a Claude Code chat is open, what is typed in the message box goes into the
+  agent's input box (typed as keys, 400 ms after the last key) and what is typed in the terminal becomes the draft;
+  whoever typed last wins. Sending presses Enter when the box already holds the message.
 
 ## Updates
 

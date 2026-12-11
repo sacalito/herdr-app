@@ -526,15 +526,18 @@ describe("AgentChat (Claude Code)", () => {
     await until(() => feed.activity?.line === "Spinning…", 2000);
     await new Promise((r) => setTimeout(r, 1500));
     expect(m.calls.filter((c) => c === "read").length).toBe(reads); // no screen reads while live
-    // idle: the stream closes; unwatched: nothing opens again
+    // idle while watched: the stream stays (Claude Code's input box is followed for the draft sync), no activity
     term = { ...term, status: { app: "claude-code", state: "idle" } };
     feed.onWorld();
-    await until(() => opened[0]!.closed && feed.activity === null, 2000);
+    await until(() => feed.activity === null, 2000);
+    expect(opened[0]!.closed).toBe(false);
     term = { ...term, status: { app: "claude-code", state: "working" } };
     feed.onWorld();
-    await until(() => opened.length === 2, 2000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(opened.length).toBe(1); // the same stream
+    // unwatched: it closes
     unwatch();
-    expect(opened[1]!.closed).toBe(true);
+    expect(opened[0]!.closed).toBe(true);
     expect(feed.streaming).toBe(false);
     feed.close();
   }, 15000);

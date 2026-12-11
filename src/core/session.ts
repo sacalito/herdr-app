@@ -30,6 +30,7 @@ import { WorldBuilder, EMPTY_WORLD, machineOf, programOf } from "./world-builder
 import { runLayout } from "./layout";
 import { AgentChat, Limiter, type ChatStore } from "./chat";
 import { b64text, base64Encode, utf8Encode } from "./bytes";
+import { clearKeys, sameInput } from "./input";
 import { LIST_SESSIONS, MAX_SESSIONS, isSessionId, parseSessions } from "./sessions";
 import * as files from "./files";
 import { listCommands, mergeHits, registerPushDoc, searchMachine, searchMessages, startAgent, unregisterPushDoc, type Program } from "./extras";
@@ -351,6 +352,16 @@ class Session implements HerdrSession, SessionExtras {
     // its feed reads every 500 ms until it did (or 10 s)
     const slash = text.trimStart().startsWith("/");
     if (slash) this.feeds.get(address)?.expectSwitch();
+    // what the chat typed into the box (input-sync): the box already holds this text = Enter is enough; other text
+    // there is cleared first (hc would wait for it as a person's draft)
+    const typed = this.feeds.get(address)?.typed;
+    if (typed && sameInput(typed, text)) {
+      await this.need().call("terminal.keys", { terminal: address, keys: ["enter"] }, { timeoutMs: 30_000 });
+      this.feeds.get(address)?.stir();
+      this.builder.soon();
+      return;
+    }
+    if (typed) await this.typeInto(address, [clearKeys(typed)]);
     // hc waits for the person's draft (up to 60 s) and ~3 s of quiet before it types
     await this.need().call("terminal.send", { terminal: address, text }, { timeoutMs: 120_000 });
     if (slash) this.feeds.get(address)?.expectSwitch();
@@ -624,6 +635,28 @@ class Session implements HerdrSession, SessionExtras {
     };
   }
 
+  /**
+   * Keys into the input box (chat <-> terminal sync): a normal attach at the terminal's own size, so typing on it
+   * changes nothing for the other viewers; pieces a moment apart (one burst would be taken for a paste).
+   */
+  async typeInto(address: string, writes: string[]): Promise<void> {
+    if (!writes.length) return;
+    const hc = this.need();
+    const t = this.builder.terminal(address);
+    if (!t?.cols || !t.rows) throw new Error("terminal size unknown");
+    const { channel } = await hc.open("terminal.attach", { terminal: address, cols: t.cols, rows: t.rows, history: 0 }, { onData: () => {}, onClose: () => {} });
+    try {
+      for (let i = 0; i < writes.length; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 40));
+        channel.write(utf8Encode(writes[i]!));
+      }
+      // the last piece reaches the terminal before the attach goes
+      await new Promise((r) => setTimeout(r, 60));
+    } finally {
+      channel.close();
+    }
+  }
+
   async machineAdd(target: string, name?: string): Promise<void> {
     await files.machineAdd(this.need(), target, name);
     this.builder.soon();
@@ -716,6 +749,9 @@ class FeedView implements ChatFeed {
   }
   get partial() {
     return this.feed.partial;
+  }
+  get typed() {
+    return this.feed.typed;
   }
   get readError() {
     return this.feed.readError;

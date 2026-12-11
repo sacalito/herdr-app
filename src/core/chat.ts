@@ -295,6 +295,8 @@ export class AgentChat implements ChatFeed {
   readError: string | null = null;
   /** true while older messages are still being read in the background after the first paint */
   backfilling = false;
+  /** while watched: what is typed in the agent's input box (live screen), null = unknown */
+  typed: string | null = null;
 
   private listeners = new Set<() => void>();
   /** views on screen now (watch(true)); render subscribers do not count */
@@ -459,9 +461,10 @@ export class AgentChat implements ChatFeed {
     if (this.screenTimer) clearTimeout(this.screenTimer);
     this.screenTimer = null;
     this.closeStream();
-    const was = this.activity || this.partial;
+    const was = this.activity || this.partial || this.typed !== null;
     this.activity = null;
     this.partial = null;
+    this.typed = null;
     if (was) this.emit();
     this.trim();
   }
@@ -1073,9 +1076,10 @@ export class AgentChat implements ChatFeed {
     const st = t ? statusOf(t) : undefined;
     const hc = this.deps.hc();
     const active = st === "working" || st === "blocked" || this.bursting || !!this.prompt || Date.now() < this.screenUntil;
-    if (hc?.alive && t && (st === "working" || st === "blocked")) {
-      // live: the stream hands on every change, nothing to read (a status change wakes this loop again)
-      if (this.streaming) return;
+    if (hc?.alive && t && (st === "working" || st === "blocked" || this.followsInput(t))) {
+      // live: the stream hands on every change, nothing to read (a status change wakes this loop again: the screen
+      // as it is now is looked at again for the new status, e.g. no activity line once idle)
+      if (this.streaming) return this.applyScreen(this.stream!.text, t, st);
       this.openStream(hc, t);
     } else this.closeStream();
     if (hc?.alive && t) {
@@ -1092,6 +1096,11 @@ export class AgentChat implements ChatFeed {
     else if (t && this.setup(t)) this.screenSoon(SETUP_MS);
   }
 
+  /** A watched Claude Code is followed live even when idle: what is typed in its box syncs with the chat's draft. */
+  private followsInput(t: HcTerminal): boolean {
+    return this.watched && programOf(t)?.key === "claude";
+  }
+
   /** Claude Code with no transcript yet: it may be on its first-run / sign-in screens (idle, no prompt). */
   private setup(t: HcTerminal): boolean {
     return this.watched && !this.found && !this.loading && programOf(t)?.key === "claude";
@@ -1104,7 +1113,7 @@ export class AgentChat implements ChatFeed {
     const wanted = () => {
       const now = this.deps.terminal(this.address);
       const st = now ? statusOf(now) : undefined;
-      return !this.closed && this.watched && this.deps.hc() === hc && (st === "working" || st === "blocked");
+      return !this.closed && this.watched && this.deps.hc() === hc && !!now && (st === "working" || st === "blocked" || this.followsInput(now));
     };
     let s: ScreenStream | null = null;
     ScreenStream.open(hc, this.address, { cols: t.cols, rows: t.rows }, (text) => {
@@ -1143,13 +1152,17 @@ export class AgentChat implements ChatFeed {
     const s = this.stream;
     this.stream = null;
     s?.close();
+    if (s && this.typed !== null) {
+      this.typed = null;
+      this.emit();
+    }
   }
 
   /** The live screen changed (at most every 150 ms). */
   private onStreamScreen(text: string) {
     const t = this.deps.terminal(this.address);
     const st = t ? statusOf(t) : undefined;
-    if (this.closed || !this.watched || !t || (st !== "working" && st !== "blocked")) return;
+    if (this.closed || !this.watched || !t || (st !== "working" && st !== "blocked" && !this.followsInput(t))) return;
     this.applyScreen(text, t, st);
   }
 
@@ -1162,7 +1175,7 @@ export class AgentChat implements ChatFeed {
     const working = st === "working" && this.watched;
     // Claude Code's own /resume picker leaves the agent idle: look while watched after a slash
     // command, and for as long as a picker is shown
-    const picker = !blocked && !working && this.watched && (this.bursting || !!this.prompt || this.setup(t) || Date.now() < this.screenUntil);
+    const picker = !blocked && !working && this.pickerWanted(t);
     let text: string | null = null;
     if (blocked || working || picker) {
       const read = () => hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 });
@@ -1172,6 +1185,11 @@ export class AgentChat implements ChatFeed {
       if (this.streaming) return;
     }
     this.applyScreen(text, t, st);
+  }
+
+  /** An idle agent's screen is looked at for a picker (/resume) or a sign-in screen only now. */
+  private pickerWanted(t: HcTerminal): boolean {
+    return this.watched && (this.bursting || !!this.prompt || this.setup(t) || Date.now() < this.screenUntil);
   }
 
   /** What the screen says (null: not looked at): the question, the activity line, the answer being written. */
@@ -1188,13 +1206,19 @@ export class AgentChat implements ChatFeed {
         activity = parseActivity(text);
         partial = parsePartial(text);
         if (partial && this.answered(partial)) partial = null;
-      } else prompt = screenPrompt(text, false);
+      } else if (this.pickerWanted(t)) prompt = screenPrompt(text, false);
     }
+    // the input box, from the live screen only (its dim placeholder cannot be told apart in a plain read)
+    const typed = this.streaming ? (this.stream!.input ?? null) : null;
     const changed =
-      JSON.stringify(prompt) !== JSON.stringify(this.prompt) || JSON.stringify(activity) !== JSON.stringify(this.activity) || partial !== this.partial;
+      JSON.stringify(prompt) !== JSON.stringify(this.prompt) ||
+      JSON.stringify(activity) !== JSON.stringify(this.activity) ||
+      partial !== this.partial ||
+      typed !== this.typed;
     this.prompt = prompt;
     this.activity = activity;
     this.partial = partial;
+    this.typed = typed;
     if (changed) this.emit();
   }
 

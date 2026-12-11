@@ -170,6 +170,9 @@ export interface ChatFeed {
   readonly todos: TodoItem[] | null;
   /** while working: the answer being written right now, read from the screen (not yet in the transcript) */
   readonly partial: string | null;
+  /** while watched (Claude Code): what is typed in the agent's input box, from its live screen; null = unknown
+   *  (no box, a question is open, a folded paste in it, the screen not followed) */
+  readonly typed?: string | null;
   /** fires on any change of messages / prompt / available. Subscribing alone does not make the feed read faster */
   subscribe(cb: () => void): () => void;
   /** this view is on screen now (chat shown, screen focused, app in the foreground): the feed reads fast and
@@ -258,6 +261,9 @@ export interface HerdrSession {
   chat(address: string): ChatFeed;
   /** paste + Enter (terminal.send) */
   send(address: string, text: string): Promise<void>;
+  /** keys typed into the terminal's input box (input.ts inputEdit pieces), through a short attach at the
+   *  terminal's own size (it never resizes it); no Enter. Missing = no chat <-> terminal sync */
+  typeInto?(address: string, writes: string[]): Promise<void>;
   /** named keys (terminal.keys): "enter", "esc", "up", "ctrl+c", "1" */
   keys(address: string, keys: string[]): Promise<void>;
   interrupt(address: string): Promise<void>;

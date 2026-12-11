@@ -22,6 +22,7 @@ import { alpha, font, themed, useTheme } from "../theme";
 import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { machineOf } from "./context";
+import { draftSent, draftTyped, useInputSync } from "./input-sync";
 import type { ChatKey } from "./key";
 import { PickSheet } from "./PickSheet";
 import { loadHistory, loadSnippets, nextChipId, removeSnippet, saveSnippet, sendMessage, setChips, useChips, useHistory, useSnippets, type Chip } from "./store";
@@ -76,6 +77,8 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
   // web preview only: the text's height (phones size the box natively, see the TextInput below)
   const [height, setHeight] = useState(40);
   const machine = machineOf(address);
+  // the draft and the agent's input box in the terminal, both ways
+  useInputSync(session, feed, address, chatKey);
 
   useEffect(() => {
     loadHistory(chatKey);
@@ -186,6 +189,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
   /** The message as it goes out: the words first, then the attachments' paths (already quoted) on their own line. */
   const compose = () => [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
   const clear = () => {
+    draftSent(chatKey);
     setDraft(chatKey, "");
     setChips(chatKey, () => []);
   };
@@ -296,7 +300,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             {suggestions.map((c, i) => (
               <View key={c.key}>
                 {i > 0 && <View style={s.suggestSep} />}
-                <Tap style={s.suggestRow} scale={0.99} onPress={() => setDraft(chatKey, c.fill)} accessibilityLabel={`${c.name}${c.hint ? `: ${c.hint}` : ""}`}>
+                <Tap style={s.suggestRow} scale={0.99} onPress={() => (setDraft(chatKey, c.fill), draftTyped(chatKey))} accessibilityLabel={`${c.name}${c.hint ? `: ${c.hint}` : ""}`}>
                   {c.dir !== undefined && (c.dir ? <Folder size={15} color={t.colors.accent} /> : <FileIcon size={15} color={t.colors.muted} />)}
                   <Text style={s.suggestName} numberOfLines={1}>{c.name}</Text>
                   <Text style={s.suggestHint} numberOfLines={1}>{c.hint ?? ""}</Text>
@@ -346,7 +350,10 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
             onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
-            onChangeText={(v) => setDraft(chatKey, v)}
+            onChangeText={(v) => {
+              setDraft(chatKey, v);
+              draftTyped(chatKey);
+            }}
             onFocus={lookAtClipboard}
             placeholder={working ? "Message to queue…" : placeholder}
             placeholderTextColor={t.colors.dim}
@@ -386,6 +393,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           onClose={() => setPicker(null)}
           onPick={(row) => {
             setDraft(chatKey, row.title);
+            draftTyped(chatKey);
             setPicker(null);
           }}
         />
@@ -399,6 +407,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           onClose={() => setPicker(null)}
           onPick={(row) => {
             setDraft(chatKey, text.trim() ? `${text.trimEnd()} ${row.title}` : row.title);
+            draftTyped(chatKey);
             setPicker(null);
           }}
           footer={
