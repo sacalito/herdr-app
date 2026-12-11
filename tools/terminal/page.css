@@ -1,5 +1,5 @@
 /* The terminal WebView's page (tools/terminal/build.ts). Colors come from the theme the bridge is given. */
-:root { --bg: #21252b; }
+:root { --bg: #21252b; --fg: #abb2bf; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0; height: 100%; width: 100%; overflow: hidden; position: fixed; inset: 0;
@@ -22,3 +22,12 @@ html, body {
 .xterm .xterm-decoration-overview-ruler { display: none; }
 /* rows clip their glyphs, which leaves hairline gaps in box-drawing lines between rows */
 .xterm .xterm-rows > div { overflow: visible !important; }
+/* the screen's copy (bridge.ts): over the terminal while its history is replayed, cells like xterm's */
+#copy {
+  display: none; position: absolute; inset: 6px 4px 4px 8px; overflow: hidden; pointer-events: none;
+  background: var(--bg); color: var(--fg); white-space: pre;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace; font-weight: 500; font-size: var(--fs, 12px);
+  font-variant-ligatures: none;
+}
+#copy.on { display: block; }
+#copy > div { height: var(--ch, 15px); line-height: var(--ch, 15px); overflow: hidden; }

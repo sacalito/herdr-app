@@ -57,7 +57,8 @@ phone ──ssh (your key)──> host ── hc connect ──> herdr-core ─�
   the agent wrote since is read, when herdr-core says its terminal changed. Messages written offline wait on the
   phone and go out on reconnect. The live answer comes from a watch-only `terminal.attach` (never types or
   resizes), only while the chat is on screen.
-- **Terminal view**: xterm.js over `terminal.attach`.
+- **Terminal view**: xterm.js over `terminal.attach`. Each terminal's last screen is kept on the phone and shown at once when it opens, until the
+  history replay is in.
 
 ## Updates
 

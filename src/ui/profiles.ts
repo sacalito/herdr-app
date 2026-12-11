@@ -9,6 +9,7 @@ import { publicKeyOf } from "./keygen";
 import { prefs, setPrefs } from "./prefs";
 import { deleteOutbox } from "./chat/outbox-file";
 import { deleteChatCopies } from "./chat-copies";
+import { deleteTerminalCopies } from "./terminal-copies";
 import { deleteFileCache } from "./files/io";
 import { deleteSnapshot } from "./snapshots";
 import { keyRead } from "./unlock";
@@ -112,6 +113,7 @@ export async function deleteProfile(id: string): Promise<void> {
   deleteFileCache(id);
   deleteSnapshot(id);
   deleteChatCopies(id);
+  deleteTerminalCopies(id);
   deleteOutbox(id);
   if (prefs().keepConnected.includes(id)) setPrefs({ keepConnected: prefs().keepConnected.filter((x) => x !== id) });
   changed();

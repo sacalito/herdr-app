@@ -67,6 +67,8 @@ export type PageInit = {
   scrollback?: number;
   /** "webgl" (default) draws on the GPU and falls back to "dom" by itself when it cannot */
   renderer?: "webgl" | "dom";
+  /** the screen's copy saved on the phone (HTML, page "copy"): shown until the first replay is in */
+  copy?: string;
 };
 
 /** A hardware keyboard's Cmd shortcut the page hands to the app. */
@@ -84,8 +86,13 @@ export type TermCommand =
 export type ToPage =
   /** program output */
   | { t: "out"; d: string }
-  /** a (re)attach starts: wipe the screen, draw the replay hidden. keep = hold the reader's place ("Load more history") */
-  | { t: "begin"; keep?: boolean }
+  /** a (re)attach starts: wipe the screen, draw the replay hidden. keep = hold the reader's place ("Load more history"),
+   * hold = the same terminal again: its screen stays up (as a copy) until the replay is in */
+  | { t: "begin"; keep?: boolean; hold?: boolean }
+  /** another terminal in this view: show its copy ("" = none) until its replay is in */
+  | { t: "copy"; html: string }
+  /** post the screen's copy now (the app is leaving) */
+  | { t: "snapshot" }
   /** a dim note at the end of the output, e.g. "[exit 0]" */
   | { t: "note"; text: string }
   | { t: "key"; k: KeyName }
@@ -147,4 +154,6 @@ export type FromPage =
   | ({ t: "cmd" } & TermCommand)
   | { t: "bell" }
   | { t: "error"; message: string }
-  | { t: "pong"; n: number };
+  | { t: "pong"; n: number }
+  /** the bottom screen as HTML, to keep on the phone (3 s after output, or asked by "snapshot") */
+  | { t: "copy"; html: string };

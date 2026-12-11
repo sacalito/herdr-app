@@ -49,8 +49,16 @@ export type TerminalHandle = {
   clear(): void;
 };
 
+/** Where each terminal's last screen is kept (HTML from the page): shown at once on open, until the replay is in. */
+export type TermCopies = {
+  load(address: string): string | null;
+  save(address: string, html: string): void;
+};
+
 export type TerminalViewProps = {
   session: HerdrSession;
+  /** the screens' copies on the phone (none: a terminal opens empty until its history is replayed) */
+  copies?: TermCopies;
   /** terminal address: t7, server-1/t7 */
   address: string;
   /** the terminal is on screen: it takes touches and keys, and may size the shared terminal */
@@ -179,6 +187,7 @@ function useKeyboardOverlap(view: RefObject<HostInstance | null>, enabled: boole
 
 export function TerminalView({
   session,
+  copies,
   address,
   active,
   attached = active,
@@ -211,6 +220,11 @@ export function TerminalView({
   const sentSize = useRef("");
   const step = useRef(0);
   const keepPlace = useRef(false);
+  /** the terminal whose copy the page shows or holds (its screen, until a replay of another one) */
+  const copyFor = useRef(address);
+  /** the terminal this view last attached to: a re-attach of it keeps its screen up until the replay is in */
+  const attachedTo = useRef<string | null>(null);
+  const copiesRef = useRef(copies);
   const focusedRef = useRef(false);
   const activeRef = useRef(active);
   const fontRef = useRef(fontSize);
@@ -223,6 +237,7 @@ export function TerminalView({
     fontCb.current = onFontSizeChange;
     viewOnlyRef.current = viewOnly;
     commandCb.current = onCommand;
+    copiesRef.current = copies;
   });
   /** the terminal whose history is loaded to the last step: no "Load more history" for it */
   const [maxed, setMaxed] = useState<{ session: HerdrSession; address: string } | null>(null);
@@ -338,6 +353,13 @@ export function TerminalView({
   useEffect(() => {
     step.current = 0;
   }, [session, address]);
+  // another terminal in this view: the page shows its copy (or nothing) until its replay is in
+  useEffect(() => {
+    if (!ready || copyFor.current === address) return;
+    copyFor.current = address;
+    attachedTo.current = null;
+    send({ t: "copy", html: copiesRef.current?.load(address) ?? "" });
+  }, [address, ready, send]);
 
   const wanted = ready && foreground && (active || (attached && !paused));
   useEffect(() => {
@@ -374,8 +396,10 @@ export function TerminalView({
           failures = 0;
           budget.current = { from: Date.now() + BUDGET_GRACE_MS, bytes: 0 };
           sentSize.current = `${z.cols}x${z.rows}`;
-          // wipe the old screen; the replay is drawn hidden and shown once it is all there ("shown")
-          send({ t: "begin", keep });
+          // wipe the old screen; the replay is drawn hidden and shown once it is all there ("shown"). The same
+          // terminal again (a reconnect, back from the background): its screen stays up meanwhile
+          send({ t: "begin", keep, hold: attachedTo.current === address });
+          attachedTo.current = address;
           setStatus({ kind: "busy", text: "Loading history" });
           // another viewer's size (herdr-web, the Mac app): the output queued so far goes first, it was drawn
           // at the old size. Registered before onData, which hands on what came during the attach.
@@ -480,6 +504,8 @@ export function TerminalView({
       if (state === "background") {
         // a ping not answered before the app left is no sign of a dead page
         clearTimeout(pinging.timer);
+        // the screen as it is now, kept on the phone for the next start
+        if (readyRef.current) send({ t: "snapshot" });
         setForeground(false);
         setPaused((p) => p ?? "background");
         return;
@@ -594,6 +620,10 @@ export function TerminalView({
         case "pong":
           if (m.n === ping.current.n) clearTimeout(ping.current.timer);
           return;
+        case "copy":
+          // only a screen of the terminal this view is attached to
+          if (attachedTo.current && attachedTo.current === copyFor.current) copiesRef.current?.save(attachedTo.current, m.html);
+          return;
         case "searchResult":
           return setFound({ index: m.index, count: m.count });
         case "lastOutput":
@@ -667,7 +697,8 @@ export function TerminalView({
   useImperativeHandle(ref, () => ({ insertText: (t) => void insertText(t), insertPath, loadMoreHistory, focus, blur, scrollToBottom: () => send({ t: "bottom" }), openSearch: () => setSearching(true), copyLastOutput: () => send({ t: "lastOutput" }), clear: () => send({ t: "clear" }) }), [insertText, insertPath, loadMoreHistory, focus, blur, send]);
 
   // the page starts with the font size and theme it is first given; later changes go through the bridge
-  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback, renderer } satisfies PageInit)};true;`);
+  // (and the screen's copy kept on the phone: on screen at once, until the replay is in)
+  const [initScript] = useState(() => `window.__sacherdInit=${JSON.stringify({ fontSize, theme, scrollback, renderer, copy: copies?.load(address) ?? undefined } satisfies PageInit)};true;`);
 
   const moreLeft = !(maxed && maxed.session === session && maxed.address === address);
   return (

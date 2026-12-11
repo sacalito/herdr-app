@@ -87,6 +87,7 @@ const el = document.getElementById("term")!;
 const init = host.__sacherdInit ?? {};
 let theme = init.theme ?? DEFAULT_TERM_THEME;
 document.documentElement.style.setProperty("--bg", theme.background);
+document.documentElement.style.setProperty("--fg", theme.foreground);
 
 const t = new Terminal({
   fontFamily: FONT,
@@ -407,6 +408,7 @@ function show() {
   } else t.scrollToLine(Math.max(0, t.buffer.active.length - keep));
   keep = null;
   wrap.classList.remove("loading");
+  hideCopy();
   // drawn while hidden: some renderers skipped rows then (a blank view on iOS, seen 2026-12-02); all of it again
   t.refresh(0, t.rows - 1);
   reportScroll();
@@ -435,7 +437,9 @@ function settle() {
   clearTimeout(quiet);
   quiet = setTimeout(show, 120);
 }
-function begin(keepPlace: boolean) {
+function begin(keepPlace: boolean, hold: boolean) {
+  // a re-attach of the same terminal (reconnect, back from the background): its screen stays up until the replay is in
+  if (hold && !keepPlace && !copyOn) showCopy(screenHtml());
   const b = t.buffer.active;
   keep = keepPlace ? b.length - b.viewportY : null;
   loading = true;
@@ -464,6 +468,7 @@ function flush() {
   }
   queue.length = 0;
   t.write(all, loading ? settle : undefined);
+  copySoon();
 }
 function schedule() {
   if (scheduled) return;
@@ -472,6 +477,126 @@ function schedule() {
   // a WebView that is not on screen gets no frames: write anyway
   setTimeout(flush, 50);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The screen's copy, kept on the phone (src/ui/terminal-copies.ts): the bottom screen as HTML lines. Shown over
+// the terminal while an attach replays the history (opening it after the app started, a reconnect), gone once the
+// replay is shown. Posted ("copy") 3 s after output, and at once when React Native asks ("snapshot").
+
+const copyEl = document.createElement("div");
+copyEl.id = "copy";
+wrap.appendChild(copyEl);
+let copyOn = false;
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let lastCopy = "";
+const COPY_AFTER_MS = 3000;
+
+/** xterm's cell height in px (its renderer knows it; not public API), else what the view holds per row */
+function cellHeight(): number {
+  const core = (t as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { height?: number } } } } } })._core;
+  const h = core?._renderService?.dimensions?.css?.cell?.height;
+  if (h && h > 0) return h;
+  if (t.element && el.clientHeight && t.rows) return el.clientHeight / t.rows;
+  return Math.ceil((t.options.fontSize ?? FONT_SIZE_DEFAULT) * 1.2);
+}
+function copyMetrics() {
+  copyEl.style.setProperty("--fs", `${t.options.fontSize}px`);
+  copyEl.style.setProperty("--ch", `${cellHeight()}px`);
+}
+function showCopy(html: string) {
+  copyEl.innerHTML = html;
+  copyMetrics();
+  copyOn = true;
+  copyEl.classList.add("on");
+}
+function hideCopy() {
+  if (!copyOn) return;
+  copyOn = false;
+  copyEl.classList.remove("on");
+  copyEl.textContent = "";
+}
+
+const xterm256 = (n: number): string => {
+  if (n < 16) return theme.ansi[n] ?? theme.foreground;
+  if (n < 232) {
+    const v = [0, 95, 135, 175, 215, 255];
+    const i = n - 16;
+    return `rgb(${v[Math.floor(i / 36)]},${v[Math.floor(i / 6) % 6]},${v[i % 6]})`;
+  }
+  const g = 8 + (n - 232) * 10;
+  return `rgb(${g},${g},${g})`;
+};
+const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
+const escHtml = (s: string) => s.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
+
+/** The screen at the bottom of the buffer (what a replay shows) as one <div> per row, styled runs as <span>s. */
+function screenHtml(): string {
+  const b = t.buffer.active;
+  const cell = b.getNullCell();
+  const rows: string[] = [];
+  for (let y = b.baseY; y < b.baseY + t.rows; y++) {
+    const line = b.getLine(y);
+    if (!line) {
+      rows.push("<div></div>");
+      continue;
+    }
+    let html = "";
+    let run = "";
+    let style = "";
+    let tailSpaces = 0;
+    const end = () => {
+      if (run) html += style ? `<span style="${style}">${escHtml(run)}</span>` : escHtml(run);
+      run = "";
+    };
+    for (let x = 0; x < t.cols; x++) {
+      line.getCell(x, cell);
+      if (cell.getWidth() === 0) continue;
+      const ch = cell.getChars() || " ";
+      const bold = !!cell.isBold();
+      let fg = cell.isFgDefault() ? "" : cell.isFgRGB() ? hex(cell.getFgColor()) : xterm256(bold && cell.getFgColor() < 8 ? cell.getFgColor() + 8 : cell.getFgColor());
+      let bg = cell.isBgDefault() ? "" : cell.isBgRGB() ? hex(cell.getBgColor()) : xterm256(cell.getBgColor());
+      if (cell.isInverse()) [fg, bg] = [bg || theme.background, fg || theme.foreground];
+      if (cell.isInvisible()) fg = bg || theme.background;
+      let st = "";
+      if (fg) st += `color:${fg};`;
+      if (bg) st += `background:${bg};`;
+      if (bold) st += "font-weight:700;";
+      if (cell.isDim()) st += "opacity:.6;";
+      if (cell.isItalic()) st += "font-style:italic;";
+      if (cell.isUnderline() || cell.isStrikethrough()) st += `text-decoration:${cell.isUnderline() ? "underline" : ""}${cell.isStrikethrough() ? " line-through" : ""};`;
+      if (st !== style) {
+        end();
+        style = st;
+      }
+      run += ch;
+      tailSpaces = !st && ch === " " ? tailSpaces + 1 : 0;
+    }
+    // trailing plain spaces are not kept
+    if (tailSpaces && !style) run = run.slice(0, run.length - tailSpaces);
+    end();
+    rows.push(`<div>${html}</div>`);
+  }
+  return rows.join("");
+}
+
+function postCopy(now: boolean) {
+  clearTimeout(copyTimer);
+  copyTimer = undefined;
+  // mid-replay the screen is half drawn: once it is shown
+  if (loading || !t.element) {
+    if (!now) copySoon();
+    return;
+  }
+  const html = screenHtml();
+  if (html === lastCopy) return;
+  lastCopy = html;
+  post({ t: "copy", html });
+}
+function copySoon() {
+  if (copyTimer) return;
+  copyTimer = setTimeout(() => postCopy(false), COPY_AFTER_MS);
+}
+if (init.copy) showCopy(init.copy);
 
 // ---------------------------------------------------------------------------------------------
 // Size. The page only reports what fits; React Native decides when the shared terminal is resized.
@@ -753,7 +878,14 @@ function recv(m: ToPage) {
       queue.push(b64ToBytes(m.d));
       return schedule();
     case "begin":
-      return begin(!!m.keep);
+      return begin(!!m.keep, !!m.hold);
+    case "copy":
+      // another terminal in this view: its copy (or none) until its replay is in
+      clearTimeout(copyTimer);
+      copyTimer = undefined;
+      return m.html ? showCopy(m.html) : hideCopy();
+    case "snapshot":
+      return postCopy(true);
     case "note":
       queue.push(new TextEncoder().encode(`\r\n\x1b[0;2m[${m.text}]\x1b[0m\r\n`));
       return schedule();
@@ -798,6 +930,7 @@ function recv(m: ToPage) {
     case "theme":
       theme = m.theme;
       document.documentElement.style.setProperty("--bg", theme.background);
+      document.documentElement.style.setProperty("--fg", theme.foreground);
       t.options.theme = xtermTheme(theme);
       return;
     case "bottom":
@@ -827,6 +960,7 @@ function start() {
   t.textarea?.addEventListener("focus", () => post({ t: "focus", on: true }));
   t.textarea?.addEventListener("blur", () => post({ t: "focus", on: false }));
   lastSize = `${t.cols}x${t.rows}`;
+  if (copyOn) copyMetrics();
   post({ t: "ready", cols: t.cols, rows: t.rows });
   reportModes();
 }

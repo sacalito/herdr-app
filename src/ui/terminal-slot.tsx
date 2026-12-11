@@ -5,7 +5,7 @@
 // (The web preview uses terminal-slot.web.tsx: a WebView does not exist there.)
 import { router, useIsFocused, useNavigation } from "expo-router";
 import { Copy, Eraser, Eye, EyeOff, Keyboard as KeyboardIcon, Search } from "lucide-react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dimensions, Keyboard, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { HerdrSession } from "../core/contract";
@@ -31,6 +31,7 @@ import {
   type PooledTerminal,
   type TermCommand,
   type TerminalHandle,
+  type TermCopies,
 } from "../terminal";
 import { clipboardImage } from "./chat/attach";
 import { useChatKey } from "./chat/context";
@@ -39,6 +40,7 @@ import { attempt, sheet, toast } from "./overlay";
 import { setPrefs, usePrefs } from "./prefs";
 import { useSession, useSessionControl, useWorld } from "./session-context";
 import { getJson, setJson } from "./storage";
+import { terminalCopies } from "./terminal-copies";
 import { MacroEditor, openMacroEditor } from "./terminal-slot-macros";
 import { font, useTheme } from "./theme";
 
@@ -154,7 +156,9 @@ export function TerminalPool() {
     pruneTerminals((address) => there.has(address));
   }, [world]);
 
-  const render = useCallback((p: PooledTerminal) => (session ? <Pooled session={session} {...p} /> : null), [session]);
+  // each terminal's last screen, kept on the phone per host
+  const copies = useMemo(() => (profile ? terminalCopies(profile) : undefined), [profile]);
+  const render = useCallback((p: PooledTerminal) => (session ? <Pooled session={session} copies={copies} {...p} /> : null), [session, copies]);
   return (
     <>
       {session ? <TerminalPoolHost render={render} /> : null}
@@ -163,7 +167,7 @@ export function TerminalPool() {
   );
 }
 
-function Pooled({ session, address, active, order }: PooledTerminal & { session: HerdrSession }) {
+function Pooled({ session, copies, address, active, order }: PooledTerminal & { session: HerdrSession; copies?: TermCopies }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const { termFontSize, haptics } = usePrefs();
@@ -228,6 +232,7 @@ function Pooled({ session, address, active, order }: PooledTerminal & { session:
     <TerminalView
       ref={term}
       session={session}
+      copies={copies}
       address={address}
       active={active}
       // hidden in the pool: still attached, so its screen is current when it is shown again
