@@ -38,7 +38,7 @@ function fakeMachine() {
         calls.push("fail");
         return { code: 1, stdout: "", stderr: base64Encode(utf8Encode("ssh: connect to host: timed out")) };
       }
-      if (script!.startsWith('f="$1"')) {
+      if (script!.includes('f="$1"; from="$2"')) {
         // READ_NEW: sessionId line, size line (-1 = missing), new bytes; long-poll when wait > 0
         const [path, from, max, wait, want, ...pids] = args;
         calls.push(Number(wait) > 0 ? "poll" : "new");

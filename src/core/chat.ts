@@ -167,18 +167,26 @@ export const CLAUDE_CFG = String.raw`cfgof() { c="$lab"
 `;
 
 /**
+ * The top-level sessionId of a Claude sessions/<pid>.json (shell function `sidin <file>`): the FIRST one. Claude Code
+ * 2.1.345+ also lists older sessionIds there (`formerNames`, after a rename), last on the line (2026-12-11: a greedy
+ * sed took one of those, so a /clear was never noticed).
+ */
+export const CLAUDE_SID = String.raw`sidin() { grep -o '"sessionId" *: *"[A-Za-z0-9_-]*"' "$1" 2>/dev/null | head -n 1 | sed 's/.*"\([A-Za-z0-9_-]*\)"$/\1/'; }
+`;
+
+/**
  * One exec: the Claude session file of the first pid that has one -> its transcript path + size.
  * Exit 4 (sessionId known, file not written yet): the path it will have, size -1. Exit 3: nothing.
  * args: the claude.config_dir label (may be empty), then the pids.
  */
-export const CLAUDE_FIND = CLAUDE_CFG + String.raw`lab="$1"; shift
+export const CLAUDE_FIND = CLAUDE_CFG + CLAUDE_SID + String.raw`lab="$1"; shift
 s=""; d=""; for p in "$@"; do d=$(cfgof "$p"); [ -f "$d/sessions/$p.json" ] && { s="$d/sessions/$p.json"; break; }; done
 [ -n "$s" ] || exit 3
-sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1)
+sid=$(sidin "$s")
 [ -n "$sid" ] || exit 3
 f=$(ls -t "$d"/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
 if [ -n "$f" ]; then printf '%s\n' "$f"; wc -c < "$f"; exit 0; fi
-cwd=$(sed -n 's/.*"cwd" *: *"\([^"]*\)".*/\1/p' "$s" | head -n 1)
+cwd=$(grep -o '"cwd" *: *"[^"]*"' "$s" | head -n 1 | sed 's/^"cwd" *: *"//; s/"$//')
 [ -n "$cwd" ] || exit 3
 printf '%s/projects/%s/%s.jsonl\n-1\n' "$d" "$(printf %s "$cwd" | tr -c 'A-Za-z0-9' '-')" "$sid"; exit 4`;
 const CODEX_FIND = String.raw`cwd="$1"; pin="$2"; shift 2
@@ -214,13 +222,13 @@ const READ_RANGE = `tail -c +"$2" "$1" | head -c "$3"`;
  * Long-poll (item 5): with wait > 0 it first waits up to `wait` seconds (checking every 0.25 s) for the
  * file to grow past `from` or the sessionId to stop being `want` (a /clear), all inside one exec.
  */
-export const READ_NEW = String.raw`f="$1"; from="$2"; max="$3"; wait="$4"; want="$5"; shift 5
+export const READ_NEW = CLAUDE_SID + String.raw`f="$1"; from="$2"; max="$3"; wait="$4"; want="$5"; shift 5
 cfg=$(dirname "$(dirname "$(dirname "$f")")")
 case "$want" in codex:*)
   cwd=$(printf %s "$want" | sed 's/^codex://'); want="codex"
   sidof() { for g in $(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -newer "$f" 2>/dev/null); do head -n 1 "$g" | grep -qF "\"cwd\":\"$cwd\"" && { printf '%s' "$g"; return; }; done; }
   set -- codex;;
-*) sidof() { for p in "$@"; do s="$cfg/sessions/$p.json"; [ -f "$s" ] && { sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9_-]*\)".*/\1/p' "$s" | head -n 1; return; }; done; };;
+*) sidof() { for p in "$@"; do s="$cfg/sessions/$p.json"; [ -f "$s" ] && { sidin "$s"; return; }; done; };;
 esac
 sz() { if [ -f "$f" ]; then wc -c < "$f" | tr -d ' '; else echo -1; fi; }
 n=0; lim=$((wait * 4))

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { COMMANDS, SEARCH, parseCommands, parseSearch, registerPushDoc, unregisterPushDoc, startAgent, builtinCommands } from "../../src/core/extras";
-import { CODEX_SINCE, READ_NEW } from "../../src/core/chat";
+import { CLAUDE_FIND, CODEX_SINCE, READ_NEW } from "../../src/core/chat";
 import type { Caller } from "../../src/core/layout";
 import { toLines, turn, user } from "./fixtures/claude";
 
@@ -109,6 +109,41 @@ describe("codex /clear typed anywhere", () => {
       const lines = read();
       expect(lines[0]).toEndWith("rollout-new.jsonl");
       expect(Number(lines[1])).toBeGreaterThan(0);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("claude /clear typed anywhere", () => {
+  test("the top-level sessionId is read, not one in formerNames (Claude Code 2.1.345)", () => {
+    const home = mkdtempSync(join(tmpdir(), "sacherd-claude-"));
+    try {
+      const cfg = join(home, ".claude");
+      const proj = join(cfg, "projects/-w-app");
+      mkdirSync(join(cfg, "sessions"), { recursive: true });
+      mkdirSync(proj, { recursive: true });
+      const now = "22222222-0000-4000-8000-000000000002";
+      const old = "11111111-0000-4000-8000-000000000001";
+      const renamed = "33333333-0000-4000-8000-000000000003";
+      writeFileSync(join(proj, `${old}.jsonl`), "{}\n");
+      writeFileSync(join(proj, `${now}.jsonl`), "{}\n{}\n");
+      writeFileSync(join(proj, `${renamed}.jsonl`), "{}\n");
+      writeFileSync(
+        join(cfg, "sessions/42.json"),
+        JSON.stringify({ pid: 42, sessionId: now, cwd: "/w/app", status: "idle", formerNames: [{ name: "x", until: 1, sessionId: renamed, cwd: "/w/other" }] }),
+      );
+      const env = { CLAUDE_CONFIG_DIR: "" };
+      const find = spawnSync("sh", ["-c", CLAUDE_FIND, "sh", cfg, "42"], { encoding: "utf8", env: { ...process.env, ...env, HOME: home } });
+      expect(find.stdout.split("\n")[0]).toBe(join(proj, `${now}.jsonl`));
+      // following the old file: line 1 names the new session
+      const read = sh(READ_NEW, [join(proj, `${old}.jsonl`), "4", "4096", "0", old, "42"], home).stdout.split("\n");
+      expect(read[0]).toBe(now);
+      // not written yet: the path it will have comes from the top-level cwd
+      rmSync(join(proj, `${now}.jsonl`));
+      const later = spawnSync("sh", ["-c", CLAUDE_FIND, "sh", cfg, "42"], { encoding: "utf8", env: { ...process.env, HOME: home } });
+      expect(later.status).toBe(4);
+      expect(later.stdout.split("\n")[0]).toBe(join(proj, `${now}.jsonl`));
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
