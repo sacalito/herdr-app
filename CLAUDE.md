@@ -16,6 +16,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   crash reports to `sacherd.sacal.dev/crashes` (all below).
 - Built to work with herdr-web (`~/github/sacalito/herdr-web`) on one hub: same core, same spaces/tabs, push sent by
   herdr-web (below). A change to either side of that = check the other repo.
+- herdr-web has this app's chat mode (2026-12-12): `src/core` copied verbatim to herdr-web `web/core/`, `src/ui/chat` ported to
+  `web/chat/` (same file names). A fix to the chat core or chat UI here = copy it to herdr-web too.
 - Look = the Herdr app's, like herdr-web (`~/github/sacalito/herdr-web`): reuse its themes, icons and
   TypeScript (`server/hc/connection.ts`, `server/herdr.ts`, `server/layout.ts`) instead of rewriting them.
 
