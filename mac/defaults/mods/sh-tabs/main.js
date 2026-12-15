@@ -68,9 +68,13 @@ function mix(background, foreground, weight) {
 // Where a dragged tab lands among the `others` (their widths, in order, the dragged one taken
 // out): the slot it holds now, moved on while its `center` is past the middle of the tab next to
 // the gap. That neighbor then takes the freed place, `width` away, so going back takes as far
-// again: the tabs never flicker at a boundary.
+// again: the tabs never flicker at a boundary. Held against either end of the strip, it lands
+// there: its center can never pass the middle of an end tab as narrow as it or narrower.
 export function landing(others, width, center, slot) {
   slot = Math.max(0, Math.min(others.length, slot));
+  const total = others.reduce((sum, w) => sum + w, 0) + width;
+  if (center - width / 2 <= 0.5) return 0;
+  if (center + width / 2 >= total - 0.5) return others.length;
   let gap = others.slice(0, slot).reduce((sum, w) => sum + w, 0);
   for (;;) {
     if (slot < others.length && center > gap + width + others[slot] / 2) gap += others[slot++];
