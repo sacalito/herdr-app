@@ -40,6 +40,13 @@ describe("reconcile", () => {
     expect(matches(o, user("u", "", T + 500))).toBe(false);
   });
 
+  test("a /clear drops what was delivered before it, not what is waiting or sent after", () => {
+    const list = [out("old", "'/tmp/a.png'"), out("wait", "hi", { state: "waiting" }), out("new", "later", { sentAt: T + 9000, time: T + 9000 })];
+    const r = settle(list, [user("c", "/clear", T + 5000)], new Set(), T + 10_000);
+    expect(r.left.map((o) => o.id)).toEqual(["wait", "new"]);
+    expect(r.expired).toBe(true);
+  });
+
   test("the same text sent twice settles one entry per message", () => {
     const list = [out("a", "continue"), out("b", "continue", { sentAt: T + 2000, time: T + 2000 })];
     const first = settle(list, [user("m1", "continue", T + 100)], new Set(), T + 5000);
