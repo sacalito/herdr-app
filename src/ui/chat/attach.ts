@@ -42,6 +42,13 @@ export async function clipboardImage(): Promise<PickedNow | null> {
   }
 }
 
+/** An image the system handed over (Apple's paste button, the text box's Paste): a data URL or bare base64. */
+export function pastedImage(data: string): PickedNow {
+  const bytes = base64ToBytes(data);
+  const preview = data.startsWith("data:") ? data : `data:image/png;base64,${data}`;
+  return { name: screenshotName("png"), bytes, size: bytes.length, preview, read: async () => bytes };
+}
+
 const IMAGE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif)$/i;
 
 export async function pickPhotos(): Promise<Picked[]> {

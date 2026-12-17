@@ -17,7 +17,7 @@ const STATES: OutState[] = ["waiting", "sending", "queued", "sent", "failed", "u
 export type Out = {
   id: string;
   text: string;
-  /** the typed words alone when attachment paths follow them (the agent may turn a path into an image) */
+  /** the typed words alone when attachment paths follow them (the agent may turn a path into an image); "" = attachments only */
   words?: string;
   /** when it was written (ms) */
   time: number;
@@ -52,8 +52,11 @@ export function matches(out: Out, m: ChatMessage): boolean {
   // Claude Code puts "[Image #N]" where an attached image was, before or after the typed words
   const have = norm(textOf(m).replace(/\[Image #\d+\]/g, " "));
   if (have === norm(out.text)) return true;
-  const words = out.words ? norm(out.words) : "";
-  return !!words && have.startsWith(words);
+  if (out.words === undefined) return false;
+  const words = norm(out.words);
+  // attachments alone (no words): the agent's message is only its images ("[Image #10]" + the picture)
+  if (!words) return !have && (/\[Image #\d+\]/.test(textOf(m)) || m.blocks.some((b) => b.kind === "image"));
+  return have.startsWith(words);
 }
 
 /**

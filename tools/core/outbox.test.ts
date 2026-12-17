@@ -32,6 +32,14 @@ describe("reconcile", () => {
     expect(matches(o, user("u", "[Image #17]look at this", T + 500))).toBe(true);
   });
 
+  test("attachments alone match a message that is only their images", () => {
+    const o = out("o", "'/tmp/a.png'", { words: "" });
+    expect(matches(o, user("u", "[Image #10]", T + 500))).toBe(true);
+    expect(matches(o, { id: "u", role: "user", time: T + 500, blocks: [{ kind: "image", mediaType: "image/png" }] } as ChatMessage)).toBe(true);
+    expect(matches(o, user("u", "something else [Image #10]", T + 500))).toBe(false);
+    expect(matches(o, user("u", "", T + 500))).toBe(false);
+  });
+
   test("the same text sent twice settles one entry per message", () => {
     const list = [out("a", "continue"), out("b", "continue", { sentAt: T + 2000, time: T + 2000 })];
     const first = settle(list, [user("m1", "continue", T + 100)], new Set(), T + 5000);

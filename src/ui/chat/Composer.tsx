@@ -5,6 +5,7 @@
 // shows as a chip; its path is added after the text when the message is sent.
 // A sent message goes to the outbox (store.ts): it is on screen at once and the box is free again. A failed
 // send stays there as a bubble with Retry, so it never comes back over what was typed since.
+import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
 import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, Eraser, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, Square, Trash2, Undo2, X } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,7 +20,7 @@ import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
 import { clearAgent } from "../push-clear";
 import { alpha, font, themed, useTheme } from "../theme";
-import { clipboardHasImage, clipboardImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
+import { clipboardHasImage, clipboardImage, pastedImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { machineOf } from "./context";
 import { draftSent, draftTyped, useInputSync } from "./input-sync";
@@ -28,6 +29,8 @@ import { PickSheet } from "./PickSheet";
 import { loadHistory, loadSnippets, nextChipId, removeSnippet, saveSnippet, sendMessage, setChips, useChips, useHistory, useSnippets, type Chip } from "./store";
 
 // the agent's commands and its folders' listings, fetched once per chat visit (per host + address)
+/** iOS 16+: Apple's paste button, which pastes without asking (Clipboard.isPasteButtonAvailable). */
+const SYSTEM_PASTE = Platform.OS === "ios" && Clipboard.isPasteButtonAvailable;
 const commandCache = new Map<ChatKey, SlashCommand[]>();
 const lsCache = new Map<string, FileEntry[]>();
 
@@ -62,6 +65,7 @@ const useStyles = themed((t) => ({
   suggestSep: { height: StyleSheet.hairlineWidth, backgroundColor: t.colors.border, marginLeft: 13 },
   instead: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
   paste: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: t.colors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border, marginBottom: 8, marginLeft: 4 },
+  systemPaste: { alignSelf: "flex-start", height: 34, width: 104, marginBottom: 8, marginLeft: 4 },
   pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
 }));
 
@@ -182,6 +186,15 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
 
   const removeChip = (chip: Chip) => setChips(chatKey, (c) => c.filter((x) => x.id !== chip.id));
 
+  // iOS: Apple's paste button (UIPasteControl) reads the clipboard without the "Allow Paste" question each time
+  const systemPaste = (data: Clipboard.PasteEventPayload) =>
+    run("Paste", async () => {
+      pasted.current = true;
+      setCanPaste(false);
+      if (data.type !== "image") throw new Error("There is no image on the clipboard");
+      return [pastedImage(data.data)];
+    });
+
   const uploading = chips.some((c) => !c.path && !c.failed);
   const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
   const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading;
@@ -280,10 +293,24 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     <View>
       {canPaste && (
         <Animated.View entering={FadeInDown.duration(200)} exiting={FadeOutDown.duration(140)}>
-          <Tap style={s.paste} onPress={paste}>
-            <ClipboardPaste size={15} color={t.colors.accent} />
-            <Text style={s.pasteText}>Paste image</Text>
-          </Tap>
+          {SYSTEM_PASTE ? (
+            <Clipboard.ClipboardPasteButton
+              style={s.systemPaste}
+              onPress={systemPaste}
+              acceptedContentTypes={["image"]}
+              imageOptions={{ format: "png" }}
+              backgroundColor={t.colors.popover}
+              foregroundColor={t.colors.foreground}
+              cornerStyle="capsule"
+              displayMode="iconAndLabel"
+              accessibilityLabel="Paste image"
+            />
+          ) : (
+            <Tap style={s.paste} onPress={paste}>
+              <ClipboardPaste size={15} color={t.colors.accent} />
+              <Text style={s.pasteText}>Paste image</Text>
+            </Tap>
+          )}
         </Animated.View>
       )}
       {working && canSend && !promptOpen && (
