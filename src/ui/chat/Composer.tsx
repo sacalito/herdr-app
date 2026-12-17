@@ -11,6 +11,7 @@ import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLe
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ZoomIn, ZoomOut } from "react-native-reanimated";
+import { onPasteImage } from "../../../modules/sacherd-paste";
 import type { ChatFeed, FileEntry, HerdrSession, SlashCommand } from "../../core/contract";
 import { Spinner } from "../bits";
 import { setDraft, useDraft } from "../drafts";
@@ -194,6 +195,19 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
       if (data.type !== "image") throw new Error("There is no image on the clipboard");
       return [pastedImage(data.data)];
     });
+
+  // the box's own menu (long press -> Paste) with an image on the clipboard: only the focused box takes it
+  const focused = useRef(false);
+  useEffect(
+    () =>
+      onPasteImage((data) => {
+        if (!focused.current) return;
+        pasted.current = true;
+        setCanPaste(false);
+        void add([pastedImage(data)]);
+      }),
+    [add],
+  );
 
   const uploading = chips.some((c) => !c.path && !c.failed);
   const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
@@ -381,7 +395,13 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
               setDraft(chatKey, v);
               draftTyped(chatKey);
             }}
-            onFocus={lookAtClipboard}
+            onFocus={() => {
+              focused.current = true;
+              lookAtClipboard();
+            }}
+            onBlur={() => {
+              focused.current = false;
+            }}
             placeholder={working ? "Message to queue…" : placeholder}
             placeholderTextColor={t.colors.dim}
             selectionColor={t.colors.accent}

@@ -168,8 +168,14 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it).
 - **Claude Code rewrites what it gets** (seen 2026-12-01), so matching reads past it: pastes are wrapped in
   `<pasted_content id="x">…</pasted_content id="x">` (stripped in `classifyUserText`, `src/core/transcript.ts`),
-  images become `[Image #N]` before or after the words (ignored in `matches`, `outbox-logic.ts`). A new wrapper =
+  images become `[Image #N]` before or after the words (ignored in `matches`, `outbox-logic.ts`; attachments with no
+  words = `words: ""`, matched by a message that is only images). A new wrapper =
   bubbles stuck on Sent / Queued: look at the raw transcript line first.
+- **Pasting images (iOS, 2026-12-17)**: the "Paste" pill = Apple's `ClipboardPasteButton` (UIPasteControl: no "Allow
+  Paste" question); the text box's long-press Paste with only an image on the clipboard = `modules/sacherd-paste`
+  (hooks `canPerformAction`/`paste:` of `RCTUITextView`/`RCTUITextField`, event `onPasteImage`, the focused Composer
+  takes it). `Clipboard.getImageAsync` (+ menu "Paste image") asks every time unless iOS Settings > Apps > Sac Herd >
+  Paste from Other Apps = Allow.
 - **Feeds read fast only while watched**: `ChatFeed.watch(on)` from a visible chat (`ChatView active`), not from a
   subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
   (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s
