@@ -93,6 +93,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   `versionCode` comes from the version (1.2.3 -> 1002003). A version bump does not change the OTA runtime.
   Runs on our own Linux runner (label `sacherd-android`, 32 cores, since 2026-12-01: ~10 min vs 35+ min hosted). It
   has no preinstalled tools like a hosted runner: every tool comes from a setup step BEFORE its first use (node too).
+  Pushing `main` and the tag together races CI's Android build on the same box: the release can die with "Gradle
+  build daemon has been stopped" (2026-12-17, v1.0.3). Fix: `gh run rerun <id> --failed` after CI ends.
 - **Checks**: `ci.yml` on every push / PR: typecheck, lint, core tests; native Android build (`sacherd-android`
   runner on pushes, hosted on pull requests) and native iOS build (Mac mini runner, pushes only). Public repo: a
   self-hosted runner never takes a `pull_request` job. Two runners with that label on one box (2026-12-01): two jobs at once, a third waits.
