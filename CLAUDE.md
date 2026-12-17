@@ -165,7 +165,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Outbox** (`src/ui/chat/store.ts`, rules in `outbox-logic.ts`): waiting (offline, sent on reconnect if < 10 min,
   older = "Send now"), unsure (killed / timed out mid-send), failed. Retry re-reads the transcript first: there is no
   message id in `terminal.send`, that check is the only dedupe. Queued / sent ones that never show up (a `/clear`
-  moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it).
+  moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it); a `/clear` in the
+  transcript drops the delivered ones sent before it at once (2026-12-17).
 - **Claude Code rewrites what it gets** (seen 2026-12-01), so matching reads past it: pastes are wrapped in
   `<pasted_content id="x">…</pasted_content id="x">` (stripped in `classifyUserText`, `src/core/transcript.ts`),
   images become `[Image #N]` before or after the words (ignored in `matches`, `outbox-logic.ts`; attachments with no
