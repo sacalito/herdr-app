@@ -7,7 +7,7 @@
 // send stays there as a bubble with Retry, so it never comes back over what was typed since.
 import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
-import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, Eraser, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, Square, Trash2, Undo2, X } from "lucide-react-native";
+import { ArrowUp, BookMarked, BookmarkPlus, Camera, ClipboardPaste, CornerDownLeft, Eraser, File as FileIcon, Folder, History, Image as ImageIcon, Paperclip, Plus, RotateCw, Square, Trash2, Undo2, X } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ZoomIn, ZoomOut } from "react-native-reanimated";
@@ -34,6 +34,23 @@ import { VoiceNote } from "./VoiceNote";
 /** iOS 16+: Apple's paste button, which pastes without asking (Clipboard.isPasteButtonAvailable). */
 const SYSTEM_PASTE = Platform.OS === "ios" && Clipboard.isPasteButtonAvailable;
 const commandCache = new Map<ChatKey, SlashCommand[]>();
+/** what each chip was made from, so a failed upload can be tried again (chip id -> picked) */
+const pickedOf = new Map<number, Picked>();
+const LINK_WAIT_MS = 30_000;
+
+/** Resolves once the session is connected (at once when it is), false after `ms` without it. */
+function whenConnected(session: HerdrSession, ms = LINK_WAIT_MS): Promise<boolean> {
+  if (session.state.kind === "connected") return Promise.resolve(true);
+  return new Promise((done) => {
+    const off = session.subscribe(() => {
+      if (session.state.kind !== "connected") return;
+      clearTimeout(timer);
+      off();
+      done(true);
+    });
+    const timer = setTimeout(() => (off(), done(false)), ms);
+  });
+}
 const lsCache = new Map<string, FileEntry[]>();
 
 /** "@src/ro" at the end of the text -> { dir: "src/", prefix: "ro" }; null when no @ is being typed. */
@@ -109,23 +126,53 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
 
   // An attachment is sent to the agent's machine right away and stays a chip. Its path is NOT typed into the
   // box (typing next to it used to land inside the path): the paths are added after the text when it is sent.
-  const add = useCallback(
-    async (picked: Picked[]) => {
-      for (const p of picked) {
-        const id = nextChipId();
-        setChips(chatKey, (c) => [...c, { id, name: p.name, preview: p.preview }]);
+  // Coming back from the camera or the photo picker, the link is often being checked or redialed: the upload waits
+  // for it (30 s) and tries once more after a failure. A chip that still fails stays red, blocks Send, and a tap
+  // tries it again (2026-12-18: a failed photo was dropped by Send and only the words went).
+  const upload = useCallback(
+    async (id: number, p: Picked) => {
+      const progress = (done: number) => setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, progress: done } : x)));
+      const once = async () => {
+        if (!(await whenConnected(session))) throw new Error("not connected to the machine");
+        return sendBeside(session, address, p, progress);
+      };
+      try {
+        let path: string;
         try {
-          const path = await sendBeside(session, address, p, (done) => setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, progress: done } : x))));
-          setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path), progress: undefined } : x)));
-          haptics.success();
-        } catch (e) {
-          setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, failed: true } : x)));
-          toast(`Send ${p.name}: ${e instanceof Error ? e.message : String(e)}`);
+          path = await once();
+        } catch {
+          path = await once();
         }
+        setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, path: quote(path), progress: undefined } : x)));
+        pickedOf.delete(id);
+        haptics.success();
+      } catch (e) {
+        setChips(chatKey, (c) => c.map((x) => (x.id === id ? { ...x, failed: true, progress: undefined } : x)));
+        toast(`Send ${p.name}: ${e instanceof Error ? e.message : String(e)}. Tap it to try again.`);
       }
     },
     [session, address, chatKey],
   );
+
+  const add = useCallback(
+    async (picked: Picked[]) => {
+      for (const p of picked) {
+        const id = nextChipId();
+        pickedOf.set(id, p);
+        setChips(chatKey, (c) => [...c, { id, name: p.name, preview: p.preview }]);
+        await upload(id, p);
+      }
+    },
+    [upload, chatKey],
+  );
+
+  const retryChip = (chip: Chip) => {
+    const p = pickedOf.get(chip.id);
+    if (!p) return toast(`${chip.name} cannot be sent again: remove it and add it once more`);
+    haptics.tap();
+    setChips(chatKey, (c) => c.map((x) => (x.id === chip.id ? { ...x, failed: undefined } : x)));
+    void upload(chip.id, p);
+  };
 
   const run = async (what: string, pick: () => Promise<Picked[]>) => {
     try {
@@ -186,7 +233,10 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
       ],
     });
 
-  const removeChip = (chip: Chip) => setChips(chatKey, (c) => c.filter((x) => x.id !== chip.id));
+  const removeChip = (chip: Chip) => {
+    pickedOf.delete(chip.id);
+    setChips(chatKey, (c) => c.filter((x) => x.id !== chip.id));
+  };
 
   // iOS: Apple's paste button (UIPasteControl) reads the clipboard without the "Allow Paste" question each time
   const systemPaste = (data: Clipboard.PasteEventPayload) =>
@@ -211,14 +261,17 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
   );
 
   const uploading = chips.some((c) => !c.path && !c.failed);
+  // a failed attachment is never dropped by Send: tap it to try again, or remove it
+  const failed = chips.some((c) => c.failed);
   const paths = chips.flatMap((c) => (c.path ? [c.path] : []));
-  const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading;
+  const canSend = (text.trim().length > 0 || paths.length > 0) && !uploading && !failed;
 
   /** The message as it goes out: the words first, then the attachments' paths (already quoted) on their own line. */
   const compose = () => [text.trim(), paths.join(" ")].filter(Boolean).join("\n");
   const clear = () => {
     draftSent(chatKey);
     setDraft(chatKey, "");
+    for (const c of chips) pickedOf.delete(c.id);
     setChips(chatKey, () => []);
   };
 
@@ -381,6 +434,11 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
                     <FileIcon size={18} color={t.colors.muted} />
                     <Text style={s.chipName} numberOfLines={2}>{c.name}</Text>
                   </>
+                )}
+                {c.failed && (
+                  <Tap style={s.chipBusy} onPress={() => retryChip(c)} accessibilityLabel={`Send ${c.name} again`}>
+                    <RotateCw size={20} color={t.colors.foreground} />
+                  </Tap>
                 )}
                 {!c.path && !c.failed && (
                   <View style={s.chipBusy}>
