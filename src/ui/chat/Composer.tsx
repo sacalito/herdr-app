@@ -162,8 +162,8 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     );
   };
 
-  const clearChat = async () => {
-    if (!(await confirm({ title: "Clear the conversation?", message: "Sends /clear: the agent starts a new conversation. The old one stays in /resume.", confirm: "Clear" }))) return;
+  // no confirm: Clear sends /clear at once (the old conversation stays in /resume)
+  const clearChat = () => {
     haptics.bump();
     runCommand("/clear", "/clear");
     onSent?.();
