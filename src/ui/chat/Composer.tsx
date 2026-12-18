@@ -499,7 +499,7 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
           )}
           {phone && !recording && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
-              <Tap style={s.round} onPress={() => run("Camera", takePhoto)} scale={0.88} accessibilityLabel="Take a photo">
+              <Tap style={s.round} onPress={() => run("Camera", takePhoto)} scale={0.88} accessibilityLabel="Take a photo or video">
                 <Camera size={21} color={t.colors.muted} />
               </Tap>
             </Animated.View>

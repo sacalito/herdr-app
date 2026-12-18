@@ -71,9 +71,15 @@ export async function pickPhotos(): Promise<Picked[]> {
 export async function takePhoto(): Promise<Picked[]> {
   const perm = await ImagePicker.requestCameraPermissionsAsync();
   if (!perm.granted) throw new Error("The camera is not allowed for Sac Herd. Turn it on in Settings.");
-  const r = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.9 });
+  // photo or video (the camera's own Photo / Video switch); a video goes like one picked from Photos (sendBeside
+  // uploads it in pieces), its sound needs the microphone permission (in the build since 1.0.3)
+  const r = await ImagePicker.launchCameraAsync({ mediaTypes: ["images", "videos"], quality: 0.9 });
   if (r.canceled || !r.assets[0]) return [];
   const a = r.assets[0];
+  if (a.type === "video") {
+    const ext = (/\.([a-z0-9]+)$/i.exec(a.uri)?.[1] ?? "mov").toLowerCase();
+    return [{ name: screenshotName(ext).replace("screenshot-", "video-"), size: a.fileSize, read: () => readUri(a.uri, a.file) }];
+  }
   return [{ name: screenshotName("jpg").replace("screenshot-", "photo-"), size: a.fileSize, preview: a.uri, read: () => readUri(a.uri, a.file) }];
 }
 
