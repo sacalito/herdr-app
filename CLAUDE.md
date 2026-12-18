@@ -174,6 +174,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   images become `[Image #N]` before or after the words (ignored in `matches`, `outbox-logic.ts`; attachments with no
   words = `words: ""`, matched by a message that is only images). A new wrapper =
   bubbles stuck on Sent / Queued: look at the raw transcript line first.
+- **The agent's box before a send (2026-12-18)**: Stop (Esc) puts the stopped message back into Claude Code's box,
+  `[Image #N]` included, and input-sync mirrors drafts into it with a 400 ms delay. `session.send` therefore waits for
+  pending `typeInto` writes (one queue per address), clears whatever the box shows (`inputBoxHeld`, images and folded
+  pastes included) and waits until it reads empty; otherwise hc types after the leftover (seen: "hello/clear",
+  doubled messages stuck on Queued). Attachments: upload waits for the link; a failed chip blocks Send, a tap retries.
 - **Pasting images (iOS, 2026-12-17)**: the "Paste" pill = Apple's `ClipboardPasteButton` (UIPasteControl: no "Allow
   Paste" question); the text box's long-press Paste with only an image on the clipboard = `modules/sacherd-paste`
   (hooks `canPerformAction`/`paste:` of `RCTUITextView`/`RCTUITextField`, event `onPasteImage`, the focused Composer
