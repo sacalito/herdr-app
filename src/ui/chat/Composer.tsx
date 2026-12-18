@@ -490,11 +490,6 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
             textAlignVertical="center"
             accessibilityLabel="Message"
           />
-          {!recording && !hasContent && !working && history.length > 0 && (
-            <Tap style={s.round} onPress={() => setPicker("history")} scale={0.88} accessibilityLabel="Prompt history">
-              <History size={19} color={t.colors.dim} />
-            </Tap>
-          )}
           {working && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: hasContent ? t.colors.hover : t.colors.solid }, hasContent && { borderWidth: StyleSheet.hairlineWidth, borderColor: t.colors.border }]} onPress={stop} scale={0.88} haptic={false} accessibilityLabel="Stop">
