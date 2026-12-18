@@ -406,6 +406,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             placeholderTextColor={t.colors.dim}
             selectionColor={t.colors.accent}
             keyboardAppearance={t.light ? "light" : "dark"}
+            autoCapitalize="none"
             multiline
             textAlignVertical="center"
             accessibilityLabel="Message"
