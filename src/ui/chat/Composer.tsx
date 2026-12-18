@@ -316,7 +316,9 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
 
   // while the agent works Stop is always there; with something to send, Send (it queues) sits beside it
   const hasContent = text.trim().length > 0 || chips.length > 0;
-  const showCapture = Platform.OS !== "web" && !hasContent;
+  // phones: the camera stays while typing (a photo can join the words); the mic only on an empty box (it turns into Send)
+  const phone = Platform.OS !== "web";
+  const showMic = phone && !hasContent;
 
   return (
     <View>
@@ -442,17 +444,17 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
               </Tap>
             </Animated.View>
           )}
-          {showCapture && !recording && (
+          {phone && !recording && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={s.round} onPress={() => run("Camera", takePhoto)} scale={0.88} accessibilityLabel="Take a photo">
                 <Camera size={21} color={t.colors.muted} />
               </Tap>
             </Animated.View>
           )}
-          {(showCapture || recording) && (
+          {(showMic || recording) && (
             <VoiceNote active={active} round={s.round} onRecording={setRecording} onSend={sendVoice} />
           )}
-          {!recording && !showCapture && (!working || hasContent) && (
+          {!recording && !showMic && (!working || hasContent) && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: canSend ? t.colors.accent : t.colors.hover }]} onPress={send} disabled={!canSend} scale={0.88} haptic={false} accessibilityLabel={working ? "Queue message" : "Send"}>
                 {uploading ? <Spinner size={16} color={t.colors.muted} /> : <ArrowUp size={21} color={canSend ? t.colors.accent_foreground : t.colors.dim} strokeWidth={2.6} />}
