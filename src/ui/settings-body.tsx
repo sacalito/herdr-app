@@ -2,6 +2,7 @@
 // Shown on one page (src/app/settings.tsx).
 import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
+import * as Updates from "expo-updates";
 import { ArrowDown, ArrowUp, Bell, BellRing, Bug, Check, Copy, Download, Ellipsis, Fingerprint, Globe, LifeBuoy, LogOut, Pencil, Play, Plus, Scale, Send, Server, ShieldCheck, Trash2, Vibrate } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -60,7 +61,8 @@ function Swatch({ theme, system, on, onPress }: { theme: Theme; system?: boolean
   );
 }
 
-export function SettingsBody() {
+/** checkNow: opened from a "Sac Herd update ready" notification: look for the update (and offer Restart) at once */
+export function SettingsBody({ checkNow }: { checkNow?: boolean } = {}) {
   const s = useStyles();
   const t = useTheme();
   const p = usePrefs();
@@ -126,6 +128,7 @@ export function SettingsBody() {
     if (await authenticate(on ? "Turn on the lock" : "Turn off the lock")) setPrefs({ lock: on });
   };
 
+  const { isUpdatePending } = Updates.useUpdates();
   const checkUpdate = async () => {
     setChecking(true);
     try {
@@ -133,13 +136,21 @@ export function SettingsBody() {
       const found = Platform.OS === "android" ? await checkForUpdate() : null;
       if (found) {
         if (await confirm({ title: `Sac Herd ${found.version} is out`, message: "Download the new APK and open it to update. Your hosts and keys stay.", confirm: "Download" })) openUpdate(found.url);
-      } else if (!(await fetchOta())) toast(`Sac Herd ${appVersion()} is the latest.`, "ok");
+      } else if (!isUpdatePending && !(await fetchOta())) toast(`Sac Herd ${appVersion()} is the latest.`, "ok");
       else if (await confirm({ title: "Update downloaded", message: "Restart Sac Herd now to use it? Otherwise it is used the next time the app starts.", confirm: "Restart" })) restartIntoOta();
     } catch (e) {
       toast(`Updates: ${e instanceof Error ? e.message : String(e)}`);
     }
     setChecking(false);
   };
+
+  useEffect(() => {
+    if (!checkNow || Platform.OS === "web") return;
+    // once, when the page opens from the notification (after the scroll down to it)
+    const id = setTimeout(() => void checkUpdate(), 600);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkNow]);
 
   const swatches = (
     <>

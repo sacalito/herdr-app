@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { clearKeys, inputEdit, joinInputRows, PIECE, sameInput, typable } from "../../src/core/input";
-import { headless, inputBox } from "../../src/core/screen";
+import { headless, inputBox, inputBoxHeld } from "../../src/core/screen";
 
 const screen = async (name: string) => {
   const Term = headless()!;
@@ -17,6 +17,14 @@ const screen = async (name: string) => {
 };
 
 describe("input box on screen", () => {
+  test("an image in the box: not followed for sync, but seen so it is emptied before a send", async () => {
+    const Term = headless()!;
+    const term = new Term({ cols: 80, rows: 10, scrollback: 0, allowProposedApi: true });
+    const rule = "─".repeat(80);
+    await new Promise<void>((r) => term.write(`\r\n\r\n${rule}\r\n❯ [Image #3] can tou see\r\n${rule}\r\n`, r));
+    expect(inputBox(term)).toBeNull();
+    expect(inputBoxHeld(term)).toBe("[Image #3] can tou see");
+  });
   test("the dim placeholder is no text", async () => {
     expect(inputBox(await screen("empty"))).toBe("");
   });

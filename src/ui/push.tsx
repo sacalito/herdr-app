@@ -10,7 +10,7 @@
 // The categories and action ids are the native side's (targets/notifications.ts). Everything here also works
 // with a local notification: Settings > Notifications > "Send a test notification".
 // The same token also goes to the update server (src/ui/update-push.ts) for "Sac Herd update ready" pushes
-// (data {kind: "ota"}): a tap on one only opens the app.
+// (data {kind: "ota"}): a tap on one opens Settings at Check for updates (src/app/settings.tsx ?update=1).
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
@@ -253,6 +253,14 @@ export function PushBridge() {
       const key = `${r.notification.request.identifier}:${r.notification.date}:${r.actionIdentifier}`;
       if (handled.current.has(key)) return;
       handled.current.add(key);
+      if ((r.notification.request.content.data as { kind?: unknown } | null)?.kind === "ota") {
+        // after the first frame: the tap that started the app comes before the router is ready
+        setTimeout(() => {
+          if (router.canDismiss()) router.dismissAll();
+          router.push({ pathname: "/settings", params: { update: "1" } });
+        }, 300);
+        return;
+      }
       const a = toAnswer(r);
       if (a) runRef.current(a);
     };
