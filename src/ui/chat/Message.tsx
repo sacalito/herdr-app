@@ -117,13 +117,13 @@ function useActions(m: ChatMessage) {
 }
 
 /** What a message on its way says under it, and what can be done with it. */
-function outStatus(out: Out, now: number): { label: string; busy?: boolean; alert?: "bad" | "warn"; action?: string; canDrop?: boolean } {
+function outStatus(out: Out, now: number): { label: string; busy?: boolean; alert?: "bad" | "warn"; action?: string; canDrop?: boolean; canPush?: boolean } {
   if (out.checking) return { label: "Checking the chat…", busy: true };
   switch (out.state) {
     case "sending":
       return { label: now - (out.sentAt ?? out.time) > 5000 ? "Still sending…" : "Sending…", busy: true };
     case "queued":
-      return { label: "Queued: it reads this when the turn ends", canDrop: true };
+      return { label: "Queued: it reads this when the turn ends", canDrop: true, canPush: true };
     case "sent":
       return { label: "Sent", canDrop: true };
     case "waiting":
@@ -137,7 +137,7 @@ function outStatus(out: Out, now: number): { label: string; busy?: boolean; aler
 }
 
 /** A message that was just sent and is not in the transcript yet, with where it is. */
-export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop }: { out: Out; now: number; onRetry: () => void; onDrop: () => void }) {
+export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop, onPush }: { out: Out; now: number; onRetry: () => void; onDrop: () => void; /** queued: ctrl+b, like the terminal */ onPush?: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const st = outStatus(out, now);
@@ -147,12 +147,18 @@ export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop }: 
       <View style={[s.bubble, { opacity: color ? 1 : 0.72 }, !!color && { borderWidth: 1, borderColor: color }]}>
         <Text style={s.userText} selectable>{out.text}</Text>
       </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: st.action || st.canDrop ? 12 : 6, marginRight: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: st.action || st.canDrop || st.canPush ? 12 : 6, marginRight: 4 }}>
         {st.busy && <Spinner size={11} color={t.colors.dim} />}
         <Text style={[s.time, color && { color }, { flexShrink: 1 }]} numberOfLines={3}>{st.label}</Text>
         {!!st.action && (
           <Tap onPress={onRetry} hitSlop={10} accessibilityLabel={st.action === "Send now" ? "Send this message now" : "Check the chat, then send it if it is not there"}>
             <Text style={[s.outAction, { color: t.colors.accent }]}>{st.action}</Text>
+          </Tap>
+        )}
+        {/* Claude Code's ctrl+b: the running command goes to the background, so the queued message is read now */}
+        {st.canPush && !!onPush && (
+          <Tap onPress={onPush} hitSlop={10} accessibilityLabel="Send it now: ctrl+b, the running command goes on in the background">
+            <Text style={[s.outAction, { color: t.colors.accent }]}>Send now</Text>
           </Tap>
         )}
         {st.canDrop && !st.busy && (

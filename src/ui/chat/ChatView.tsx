@@ -26,6 +26,7 @@ import { SelectText } from "./SelectText";
 import { splitKey } from "./key";
 import { dropOut, reconcile, resumeOutbox, retryOut, setSearching, useOutbox, useSearching, type Out } from "./store";
 import { TodoStrip } from "./TodoStrip";
+import { toast } from "../overlay";
 
 const useStyles = themed((t) => ({
   list: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 18 },
@@ -138,7 +139,7 @@ const RowView = memo(function RowView({ row, now }: { row: Row; now: number }) {
   if (row.kind === "out")
     return (
       <View style={[s.item, s.gapLive]}>
-        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.key, row.out.id)} onDrop={() => chat && dropOut(chat.key, row.out.id)} />
+        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.key, row.out.id)} onDrop={() => chat && dropOut(chat.key, row.out.id)} onPush={() => chat && chat.session.keys(chat.address, ["ctrl+b"]).catch((e) => toast(`Send now: ${e instanceof Error ? e.message : String(e)}`))} />
       </View>
     );
   return (
