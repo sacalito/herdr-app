@@ -20,7 +20,8 @@ const CANCEL = 88;
 const LOCK = 70;
 
 const useStyles = themed((t) => ({
-  bar: { flex: 1, height: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10 },
+  // drawn over the row (text box included, which stays focused so the keyboard stays up), leaving the mic uncovered
+  bar: { position: "absolute", left: 0, top: 0, bottom: 0, right: 44, zIndex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 10, backgroundColor: t.colors.popover },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: t.colors.ansi1 },
   timer: { fontFamily: font.medium, fontVariant: ["tabular-nums"], fontSize: 16, color: t.colors.foreground },
   center: { flex: 1, alignItems: "center", overflow: "hidden" },

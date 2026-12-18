@@ -178,7 +178,6 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
       actions: [
         { label: "Paste image", icon: ClipboardPaste, onPress: paste },
         { label: "Photos", icon: ImageIcon, onPress: () => run("Photos", pickPhotos) },
-        ...(Platform.OS !== "web" ? [{ label: "Take a photo", icon: Camera, onPress: () => run("Camera", takePhoto) }] : []),
         { label: "Files", icon: Paperclip, onPress: () => run("Files", pickFiles) },
         { label: "Prompt history", icon: History, hint: history.length ? String(history.length) : undefined, onPress: () => setPicker("history") },
         { label: "Snippets", icon: BookMarked, hint: snippets.length ? String(snippets.length) : undefined, onPress: () => setPicker("snippets") },
@@ -406,10 +405,9 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
             // scroll reports its own frame as its content size: each report made the box taller, until the max
             // turned scrolling on, the real (small) size came back, the box shrank, and round again.
             // Only the web preview needs the height worked out (a textarea does not grow by itself).
-            // Keep the focused input mounted so the keyboard and the mic stay under the finger.
-            pointerEvents={recording ? "none" : "auto"}
-            aria-hidden={recording}
-            style={[s.input, recording && { position: "absolute", opacity: 0 }, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
+            // Recording changes nothing here (the voice bar is drawn over it): hiding or disabling the focused box
+            // made iOS drop the keyboard, and the mic moved down from under the finger (2026-12-18).
+            style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
             onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
             onChangeText={(v) => {
