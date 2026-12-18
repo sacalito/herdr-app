@@ -396,7 +396,7 @@ export function ChatView({ session, address, agent, folder, onOpenTerminal, acti
           <View style={[s.item, { gap: 8 }]}>
             {todos && !prompt && <TodoStrip todos={todos} working={working} />}
             {prompt && <PromptCard key={prompt.question} prompt={prompt} feed={feed} session={session} address={address} />}
-            <Composer session={session} feed={feed} address={address} chatKey={key} working={working} promptOpen={!!prompt} feedKey={feedKey} folder={folder} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={toBottom} />
+            <Composer key={key} active={active} session={session} feed={feed} address={address} chatKey={key} working={working} promptOpen={!!prompt} feedKey={feedKey} folder={folder} placeholder={prompt ? "Or tell it what to do instead" : agent ? `Message ${agent.program.name}` : "Message"} onSent={toBottom} />
           </View>
         </Animated.View>
         {resume && <ResumeSheet key={resume.n} session={session} address={address} query={resume.query} feedKey={feedKey} onClose={closeResume} />}

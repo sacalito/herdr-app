@@ -76,6 +76,7 @@
       [
         "expo-audio",
         {
+          "microphonePermission": "Sac Herd records the voice notes you send to your own machines.",
           "enableBackgroundPlayback": false
         }
       ],
@@ -91,7 +92,7 @@
         {
           "photosPermission": "Sac Herd sends the photos you pick to your own machines.",
           "cameraPermission": "Sac Herd sends the photos you take to your own machines.",
-          "microphonePermission": false
+          "microphonePermission": "Sac Herd records the voice notes you send to your own machines."
         }
       ],
       "expo-document-picker",

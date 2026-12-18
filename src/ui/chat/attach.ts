@@ -77,6 +77,13 @@ export async function takePhoto(): Promise<Picked[]> {
   return [{ name: screenshotName("jpg").replace("screenshot-", "photo-"), size: a.fileSize, preview: a.uri, read: () => readUri(a.uri, a.file) }];
 }
 
+export function voiceNote(uri: string): Picked {
+  const name = screenshotName("m4a").replace("screenshot-", "voice-");
+  const file = new File(uri);
+  if (!file.size) throw new Error("The recording is empty");
+  return { name, size: file.size, read: () => file.bytes() };
+}
+
 export async function pickFiles(): Promise<Picked[]> {
   const r = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
   if (r.canceled) return [];

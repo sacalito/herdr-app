@@ -21,13 +21,14 @@ import { Tap } from "../kit";
 import { confirm, sheet, toast } from "../overlay";
 import { clearAgent } from "../push-clear";
 import { alpha, font, themed, useTheme } from "../theme";
-import { clipboardHasImage, clipboardImage, pastedImage, pickFiles, pickPhotos, sendBeside, takePhoto, type Picked } from "./attach";
+import { clipboardHasImage, clipboardImage, pastedImage, pickFiles, pickPhotos, sendBeside, takePhoto, voiceNote, type Picked } from "./attach";
 import { SLASH_COMMANDS, clearRunning, openResume, resumeQuery, setRunning, slashCommand } from "./commands";
 import { machineOf } from "./context";
 import { draftSent, draftTyped, useInputSync } from "./input-sync";
 import type { ChatKey } from "./key";
 import { PickSheet } from "./PickSheet";
 import { loadHistory, loadSnippets, nextChipId, removeSnippet, saveSnippet, sendMessage, setChips, useChips, useHistory, useSnippets, type Chip } from "./store";
+import { VoiceNote } from "./VoiceNote";
 
 // the agent's commands and its folders' listings, fetched once per chat visit (per host + address)
 /** iOS 16+: Apple's paste button, which pastes without asking (Clipboard.isPasteButtonAvailable). */
@@ -70,13 +71,14 @@ const useStyles = themed((t) => ({
   pasteText: { color: t.colors.foreground, fontFamily: font.medium, fontSize: 13.5 },
 }));
 
-export function Composer({ session, feed, address, chatKey, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { session: HerdrSession; feed: ChatFeed; address: string; /** this host's agent (key.ts) */ chatKey: ChatKey; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
+export function Composer({ active, session, feed, address, chatKey, working, promptOpen, placeholder = "Message", feedKey, folder, onSent }: { active: boolean; session: HerdrSession; feed: ChatFeed; address: string; /** this host's agent (key.ts) */ chatKey: ChatKey; working: boolean; /** a menu is open on the agent: Send says "no, do this instead" */ promptOpen: boolean; placeholder?: string; /** what the conversation looks like now (a slash command shows as running until it changes) */ feedKey: string; /** the agent's folder, absolute (for @file) */ folder?: string; onSent?: () => void }) {
   const s = useStyles();
   const t = useTheme();
   const text = useDraft(chatKey);
   const chips = useChips(chatKey);
   const history = useHistory(chatKey);
   const snippets = useSnippets();
+  const [recording, setRecording] = useState(false);
   const [canPaste, setCanPaste] = useState(false);
   const [picker, setPicker] = useState<"history" | "snippets" | null>(null);
   // web preview only: the text's height (phones size the box natively, see the TextInput below)
@@ -221,6 +223,18 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     setChips(chatKey, () => []);
   };
 
+  const deliver = (body: string, words?: string) => {
+    void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
+    onSent?.();
+  };
+
+  // A voice note goes straight to the outbox. Leave any draft or chips that arrived meanwhile alone.
+  const sendVoice = async (uri: string) => {
+    const path = await sendBeside(session, address, voiceNote(uri));
+    haptics.bump();
+    deliver(quote(path));
+  };
+
   const send = () => {
     if (!canSend) return;
     // /resume is the app's own picker: nothing is sent until a session is chosen
@@ -236,9 +250,10 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
     haptics.bump();
     clear();
     const command = paths.length || promptOpen ? null : slashCommand(body);
-    if (command) runCommand(command, body);
-    else void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
-    onSent?.();
+    if (command) {
+      runCommand(command, body);
+      onSent?.();
+    } else deliver(body, words);
   };
 
   const stop = () => {
@@ -302,10 +317,11 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
 
   // while the agent works Stop is always there; with something to send, Send (it queues) sits beside it
   const hasContent = text.trim().length > 0 || chips.length > 0;
+  const showCapture = Platform.OS !== "web" && !hasContent;
 
   return (
     <View>
-      {canPaste && (
+      {!recording && canPaste && (
         <Animated.View entering={FadeInDown.duration(200)} exiting={FadeOutDown.duration(140)}>
           {SYSTEM_PASTE ? (
             <Clipboard.ClipboardPasteButton
@@ -327,7 +343,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           )}
         </Animated.View>
       )}
-      {working && canSend && !promptOpen && (
+      {!recording && working && canSend && !promptOpen && (
         <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(120)}>
           <Tap style={s.instead} onPress={instead} haptic={false} accessibilityLabel="Stop the agent and send this message instead">
             <CornerDownLeft size={14} color={t.colors.working} />
@@ -335,7 +351,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           </Tap>
         </Animated.View>
       )}
-      {suggestions.length > 0 && (
+      {!recording && suggestions.length > 0 && (
         <Animated.View entering={FadeInDown.duration(160)} exiting={FadeOutDown.duration(120)} style={s.suggest}>
           <ScrollView keyboardShouldPersistTaps="always" nestedScrollEnabled showsVerticalScrollIndicator={false}>
             {suggestions.map((c, i) => (
@@ -353,7 +369,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
         </Animated.View>
       )}
       <Animated.View layout={LinearTransition.duration(160)} style={s.box}>
-        {chips.length > 0 && (
+        {!recording && chips.length > 0 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips} keyboardShouldPersistTaps="handled">
             {chips.map((c) => (
               <Animated.View key={c.id} entering={ZoomIn.duration(160)} exiting={ZoomOut.duration(120)} style={[s.chip, !c.preview && s.chipFile, c.failed && { borderColor: t.colors.blocked }]}>
@@ -378,9 +394,11 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
           </ScrollView>
         )}
         <View style={s.row}>
-          <Tap style={s.round} onPress={more} scale={0.88} accessibilityLabel="Add: attachments, history, snippets">
-            <Plus size={23} color={t.colors.muted} strokeWidth={2.1} />
-          </Tap>
+          {!recording && (
+            <Tap style={s.round} onPress={more} scale={0.88} accessibilityLabel="Add: attachments, history, snippets">
+              <Plus size={23} color={t.colors.muted} strokeWidth={2.1} />
+            </Tap>
+          )}
           <TextInput
             // On phones the box sizes itself: a multiline input grows with its text between the style's minHeight
             // (one line) and maxHeight (about six), then scrolls. No height is set from JS there. It used to be
@@ -388,7 +406,10 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             // scroll reports its own frame as its content size: each report made the box taller, until the max
             // turned scrolling on, the real (small) size came back, the box shrank, and round again.
             // Only the web preview needs the height worked out (a textarea does not grow by itself).
-            style={[s.input, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
+            // Keep the focused input mounted so the keyboard and the mic stay under the finger.
+            pointerEvents={recording ? "none" : "auto"}
+            aria-hidden={recording}
+            style={[s.input, recording && { position: "absolute", opacity: 0 }, Platform.OS === "web" && ({ height: text ? Math.max(40, Math.min(148, height)) : 40, outlineStyle: "none" } as object)]}
             onContentSizeChange={Platform.OS === "web" ? (e) => setHeight(Math.ceil(e.nativeEvent.contentSize.height)) : undefined}
             value={text}
             onChangeText={(v) => {
@@ -411,7 +432,7 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
             textAlignVertical="center"
             accessibilityLabel="Message"
           />
-          {!hasContent && !working && history.length > 0 && (
+          {!recording && !hasContent && !working && history.length > 0 && (
             <Tap style={s.round} onPress={() => setPicker("history")} scale={0.88} accessibilityLabel="Prompt history">
               <History size={19} color={t.colors.dim} />
             </Tap>
@@ -423,7 +444,17 @@ export function Composer({ session, feed, address, chatKey, working, promptOpen,
               </Tap>
             </Animated.View>
           )}
-          {(!working || hasContent) && (
+          {showCapture && !recording && (
+            <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
+              <Tap style={s.round} onPress={() => run("Camera", takePhoto)} scale={0.88} accessibilityLabel="Take a photo">
+                <Camera size={21} color={t.colors.muted} />
+              </Tap>
+            </Animated.View>
+          )}
+          {(showCapture || recording) && (
+            <VoiceNote active={active} round={s.round} onRecording={setRecording} onSend={sendVoice} />
+          )}
+          {!recording && !showCapture && (!working || hasContent) && (
             <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(100)}>
               <Tap style={[s.round, { backgroundColor: canSend ? t.colors.accent : t.colors.hover }]} onPress={send} disabled={!canSend} scale={0.88} haptic={false} accessibilityLabel={working ? "Queue message" : "Send"}>
                 {uploading ? <Spinner size={16} color={t.colors.muted} /> : <ArrowUp size={21} color={canSend ? t.colors.accent_foreground : t.colors.dim} strokeWidth={2.6} />}
