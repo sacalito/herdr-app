@@ -2,10 +2,9 @@
 // thinking folded, tool calls as rows, images as thumbnails.
 import { Image } from "expo-image";
 import * as Clipboard from "expo-clipboard";
-import { ChevronRight, Copy, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon, TextSelect } from "lucide-react-native";
-import { memo, useState, type ReactNode } from "react";
-import { Platform, Pressable, Share, Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { GestureDetector, useLongPressGesture } from "react-native-gesture-handler";
+import { ChevronRight, Copy, Ellipsis, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon, TextSelect } from "lucide-react-native";
+import { memo, useState } from "react";
+import { Platform, Pressable, Share, Text, View } from "react-native";
 import Animated, { FadeIn, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import type { ChatBlock, ChatMessage } from "../../core/contract";
 import { Spinner } from "../bits";
@@ -27,6 +26,7 @@ const useStyles = themed((t) => ({
   bubble: { backgroundColor: t.colors.raised, borderRadius: 21, borderBottomRightRadius: 7, paddingHorizontal: 15, paddingVertical: 10 },
   userText: { color: t.colors.foreground, fontFamily: font.regular, fontSize: 16, lineHeight: 23 },
   assistant: { gap: 12 },
+  more: { alignSelf: "flex-start", paddingVertical: 2, marginTop: -4 },
   system: { alignSelf: "center", color: t.colors.dim, fontFamily: font.medium, fontSize: 12.5, paddingVertical: 2 },
   time: { color: t.colors.dim, fontFamily: font.regular, fontSize: 11.5, alignSelf: "flex-end", marginRight: 4 },
   think: { flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start", paddingVertical: 3 },
@@ -53,7 +53,7 @@ function Thinking({ text }: { text: string }) {
       </Tap>
       {open && (
         <Animated.View entering={FadeIn.duration(180)} style={s.thinkBody}>
-          <Markdown text={text} dim />
+          <Markdown text={text} dim selectable />
         </Animated.View>
       )}
     </View>
@@ -188,19 +188,9 @@ function parts(blocks: ChatBlock[]): Part[] {
   return out;
 }
 
-/** Long press around an answer. Not a Pressable: on iOS a pressed Pressable is the JS responder, and React Native then
- *  stops every scroll view inside it (_shouldDisableScrollInteraction), so code, diffs and tables could not be swiped. */
-function Hold({ onHold, style, children }: { onHold: () => void; style?: StyleProp<ViewStyle>; children: ReactNode }) {
-  const gesture = useLongPressGesture({ minDuration: 350, runOnJS: true, onActivate: onHold });
-  return (
-    <GestureDetector gesture={gesture}>
-      <View style={style} collapsable={false}>{children}</View>
-    </GestureDetector>
-  );
-}
-
 export const Message = memo(function Message({ message: m, now, found }: { message: ChatMessage; now: number; /** the in-chat search is on this message */ found?: boolean }) {
   const s = useStyles();
+  const t = useTheme();
   const actions = useActions(m);
   if (m.role === "system") {
     const text = m.blocks.map((b) => (b.kind === "text" ? b.text : "")).join(" ").trim();
@@ -221,19 +211,28 @@ export const Message = memo(function Message({ message: m, now, found }: { messa
       </View>
     );
   }
+  const shown = parts(m.blocks);
+  const last = shown[shown.length - 1];
   return (
-    <Hold style={[s.assistant, found && s.foundWide]} onHold={actions}>
-      {parts(m.blocks).map((p) =>
+    // No Pressable here: on iOS a pressed Pressable is the JS responder, and React Native then stops every scroll view
+    // inside it (code, diffs, tables). A long press selects text; the actions are the ⋯ under the answer.
+    <View style={[s.assistant, found && s.foundWide]}>
+      {shown.map((p) =>
         p.kind === "tools" ? (
           <ToolGroup key={p.key} tools={p.tools} />
         ) : p.block.kind === "text" ? (
-          <Markdown key={p.key} text={p.block.text} />
+          <Markdown key={p.key} text={p.block.text} selectable />
         ) : p.block.kind === "thinking" ? (
           <Thinking key={p.key} text={p.block.text} />
         ) : (
           <Picture key={p.key} block={p.block} />
         ),
       )}
-    </Hold>
+      {last?.kind === "block" && last.block.kind === "text" && (
+        <Tap style={s.more} onPress={actions} haptic={false} hitSlop={8} accessibilityLabel="Copy, share or quote this answer">
+          <Ellipsis size={17} color={t.colors.dim} />
+        </Tap>
+      )}
+    </View>
   );
 });

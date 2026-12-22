@@ -5,7 +5,10 @@ import * as Clipboard from "expo-clipboard";
 import { Check, Copy } from "lucide-react-native";
 import { lexer, type Token, type Tokens } from "marked";
 import { memo, useMemo, useState, type ReactNode } from "react";
-import { Linking, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
+import { Linking, ScrollView, StyleSheet, View, type TextStyle } from "react-native";
+// On iOS a selectable <Text> only copies all of itself; this one is a UITextView: hold, drag the handles, Copy.
+// Without `selectable` + `uiTextView` (and on Android) it is React Native's own Text.
+import { UITextView as Text } from "@bsky.app/react-native-uitextview";
 import * as haptics from "../haptics";
 import { Tap } from "../kit";
 import { font, themed, useTheme } from "../theme";
@@ -136,15 +139,15 @@ function blocks(tokens: Token[], s: S, key: string, sel: boolean, textStyle?: Te
         return;
       case "heading": {
         const h = tok as Tokens.Heading;
-        node = <Text key={k} style={[h.depth <= 1 ? s.h1 : h.depth === 2 ? s.h2 : s.h3, first ? undefined : s.headGap]} selectable={sel}>{inline(h.tokens, s, k)}</Text>;
+        node = <Text key={k} style={[h.depth <= 1 ? s.h1 : h.depth === 2 ? s.h2 : s.h3, first ? undefined : s.headGap]} selectable={sel} uiTextView>{inline(h.tokens, s, k)}</Text>;
         break;
       }
       case "paragraph":
-        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel}>{inline((tok as Tokens.Paragraph).tokens, s, k)}</Text>;
+        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel} uiTextView>{inline((tok as Tokens.Paragraph).tokens, s, k)}</Text>;
         break;
       case "text": {
         const tx = tok as Tokens.Text;
-        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel}>{tx.tokens ? inline(tx.tokens, s, k) : unescape(tx.text)}</Text>;
+        node = <Text key={k} style={[s.p, textStyle, gap]} selectable={sel} uiTextView>{tx.tokens ? inline(tx.tokens, s, k) : unescape(tx.text)}</Text>;
         break;
       }
       case "code": {
@@ -193,7 +196,7 @@ function blocks(tokens: Token[], s: S, key: string, sel: boolean, textStyle?: Te
               {tb.rows.map((row, r) => (
                 <View key={r} style={[s.tr, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: s.cell.borderRightColor }]}>
                   {row.map((cell, n) => (
-                    <View key={n} style={[s.cell, { width: widths[n] }]}><Text style={s.cellText} selectable={sel}>{inline(cell.tokens, s, `${k}r${r}c${n}`)}</Text></View>
+                    <View key={n} style={[s.cell, { width: widths[n] }]}><Text style={s.cellText} selectable={sel} uiTextView>{inline(cell.tokens, s, `${k}r${r}c${n}`)}</Text></View>
                   ))}
                 </View>
               ))}
@@ -203,10 +206,10 @@ function blocks(tokens: Token[], s: S, key: string, sel: boolean, textStyle?: Te
         break;
       }
       case "html":
-        node = <Text key={k} style={[s.p, gap]} selectable={sel}>{(tok as Tokens.HTML).text.trim()}</Text>;
+        node = <Text key={k} style={[s.p, gap]} selectable={sel} uiTextView>{(tok as Tokens.HTML).text.trim()}</Text>;
         break;
       default:
-        node = "raw" in tok && tok.raw.trim() ? <Text key={k} style={[s.p, gap]} selectable={sel}>{tok.raw}</Text> : null;
+        node = "raw" in tok && tok.raw.trim() ? <Text key={k} style={[s.p, gap]} selectable={sel} uiTextView>{tok.raw}</Text> : null;
     }
     if (node) {
       out.push(node);
@@ -234,11 +237,11 @@ function lex(text: string): Token[] | null {
   return tokens;
 }
 
-export const Markdown = memo(function Markdown({ text, dim, selectable = false }: { text: string; dim?: boolean; /** let the text be selected (off in the chat: a long press there opens the message actions) */ selectable?: boolean }) {
+export const Markdown = memo(function Markdown({ text, dim, selectable = false }: { text: string; dim?: boolean; /** let any part of the text be selected (off for the live preview, which changes under the finger) */ selectable?: boolean }) {
   const s = useStyles();
   const t = useTheme();
   const tokens = useMemo(() => lex(text), [text]);
-  if (!tokens) return <Text style={s.p} selectable>{text}</Text>;
+  if (!tokens) return <Text style={s.p} selectable={selectable} uiTextView>{text}</Text>;
   return <View>{blocks(tokens, s, "b", selectable, dim ? { color: t.colors.muted, fontSize: 14.5, lineHeight: 22 } : undefined)}</View>;
 });
 
