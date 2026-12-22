@@ -189,6 +189,11 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
 - **Answers are selectable in place (2026-12-22)**: `Markdown selectable` draws `@bsky.app/react-native-uitextview` (native;
   React Native's own selectable Text only copies all of it). One selection = one paragraph or bullet. Message actions
   (copy all, share, quote) = the ⋯ under the answer; your own bubbles keep the long press.
+- **Try a native change in the simulator before TestFlight** (2026-12-22, ~12 min): copy the tree without `mac/` to the Mac,
+  then the `native-ios` steps of `ci.yml` with `-configuration Release` (JS inside, no Metro), `xcrun simctl boot | install |
+  launch`, "Try the demo". Put test text in the final answer of `src/core/mock.ts` in the copy only. Xcode 27: the
+  simulator window is `Xcode.app/Contents/Applications/DeviceHub.app` (no Simulator.app). Checks without looking:
+  `simctl pbpaste` (what Copy took), `simctl spawn <id> launchctl list` (did a link open Safari).
 - **Feeds read fast only while watched**: `ChatFeed.watch(on)` from a visible chat (`ChatView active`), not from a
   subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
   (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s
