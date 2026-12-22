@@ -184,6 +184,8 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   (hooks `canPerformAction`/`paste:` of `RCTUITextView`/`RCTUITextField`, event `onPasteImage`, the focused Composer
   takes it). `Clipboard.getImageAsync` (+ menu "Paste image") asks every time unless iOS Settings > Apps > Sac Herd >
   Paste from Other Apps = Allow.
+- **No `Pressable` / `Tap` around a scroll view (iOS, 2026-12-22)**: while pressed it is the JS responder and React Native
+  blocks every scroll view inside it. Use a gesture-handler long press (`Hold`, `src/ui/chat/Message.tsx`).
 - **Feeds read fast only while watched**: `ChatFeed.watch(on)` from a visible chat (`ChatView active`), not from a
   subscription. Live preview = `terminal.attach {observe: true}` (never types or resizes) into `@xterm/headless`
   (`src/core/screen.ts`); it needs `navigator.userAgent` lent during the lazy load under Hermes; fallback = 1 s

@@ -3,8 +3,9 @@
 import { Image } from "expo-image";
 import * as Clipboard from "expo-clipboard";
 import { ChevronRight, Copy, FileCode2, Lightbulb, Quote, RotateCcw, Share as ShareIcon, TextSelect } from "lucide-react-native";
-import { memo, useState } from "react";
-import { Platform, Pressable, Share, Text, View } from "react-native";
+import { memo, useState, type ReactNode } from "react";
+import { Platform, Pressable, Share, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { GestureDetector, useLongPressGesture } from "react-native-gesture-handler";
 import Animated, { FadeIn, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import type { ChatBlock, ChatMessage } from "../../core/contract";
 import { Spinner } from "../bits";
@@ -187,6 +188,17 @@ function parts(blocks: ChatBlock[]): Part[] {
   return out;
 }
 
+/** Long press around an answer. Not a Pressable: on iOS a pressed Pressable is the JS responder, and React Native then
+ *  stops every scroll view inside it (_shouldDisableScrollInteraction), so code, diffs and tables could not be swiped. */
+function Hold({ onHold, style, children }: { onHold: () => void; style?: StyleProp<ViewStyle>; children: ReactNode }) {
+  const gesture = useLongPressGesture({ minDuration: 350, runOnJS: true, onActivate: onHold });
+  return (
+    <GestureDetector gesture={gesture}>
+      <View style={style} collapsable={false}>{children}</View>
+    </GestureDetector>
+  );
+}
+
 export const Message = memo(function Message({ message: m, now, found }: { message: ChatMessage; now: number; /** the in-chat search is on this message */ found?: boolean }) {
   const s = useStyles();
   const actions = useActions(m);
@@ -210,7 +222,7 @@ export const Message = memo(function Message({ message: m, now, found }: { messa
     );
   }
   return (
-    <Pressable style={[s.assistant, found && s.foundWide]} onLongPress={actions} delayLongPress={350}>
+    <Hold style={[s.assistant, found && s.foundWide]} onHold={actions}>
       {parts(m.blocks).map((p) =>
         p.kind === "tools" ? (
           <ToolGroup key={p.key} tools={p.tools} />
@@ -222,6 +234,6 @@ export const Message = memo(function Message({ message: m, now, found }: { messa
           <Picture key={p.key} block={p.block} />
         ),
       )}
-    </Pressable>
+    </Hold>
   );
 });
