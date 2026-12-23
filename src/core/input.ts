@@ -64,6 +64,29 @@ export function clearKeys(cur: string): string {
 }
 
 /**
+ * The writes that make a box seen holding `held` now hold `next`. `was` = the exact text put there last (the screen
+ * loses spaces): built on only when the screen agrees with it, else the box is cleared and all of it typed.
+ */
+export function boxEdit(held: string, was: string, next: string): string[] {
+  if (sameInput(held, was)) return inputEdit(was, next);
+  if (sameInput(held, next)) return [];
+  return [...(held.trim() ? [clearKeys(held)] : []), ...inputEdit("", next)];
+}
+
+/**
+ * The live screen shows `box`: does it become the chat's draft? `synced` = the last text both sides were known to
+ * hold; `shown` = this screen has shown it since (until then it is behind our own write).
+ * - same: both hold the same
+ * - keep: the draft stays (the box never had all of it, the screen is behind, or the chat just opened on an empty box)
+ * - take: the draft was in the box as it is, so somebody changed it in the terminal
+ */
+export function fromBox(box: string, draft: string, synced: string, shown: boolean, first: boolean): "same" | "keep" | "take" {
+  if (sameInput(box, draft)) return "same";
+  if (!shown || !sameInput(draft, synced) || sameInput(box, synced)) return "keep";
+  return first && !box.trim() ? "keep" : "take";
+}
+
+/**
  * The writes that turn the box from `cur` into `next` (cursor at the end, as typing leaves it): the new end typed,
  * a few Backspaces, or the box cleared and typed again. Each piece at most PIECE characters, never splitting a key.
  */

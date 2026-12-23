@@ -181,6 +181,11 @@ export class ScreenStream {
     return s;
   }
 
+  /** the terminal's size as drawn here */
+  get size() {
+    return { cols: this.term?.cols ?? 0, rows: this.term?.rows ?? 0 };
+  }
+
   onEnd(cb: (why: string) => void) {
     if (this.ended) cb("ended");
     else this.endCbs.push(cb);
@@ -221,9 +226,11 @@ export class ScreenStream {
       if (this.ended || !this.term) return;
       this.lastAt = Date.now();
       const text = screenText(this.term);
-      if (text === this.text) return;
+      const drawn = inputBoxHeld(this.term);
+      // the box too: ghost text typed for real reads the same, only no longer dim
+      if (text === this.text && drawn === this.boxDrawn) return;
       this.text = text;
-      this.boxDrawn = inputBoxHeld(this.term);
+      this.boxDrawn = drawn;
       this.input = this.boxDrawn !== null && FOLDED.test(this.boxDrawn) ? null : this.boxDrawn;
       this.onScreen(text);
     }, wait);

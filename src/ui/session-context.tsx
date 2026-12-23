@@ -234,7 +234,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         // back in front: check every link now, redial at once if it died while the phone slept
-        for (const e of entries) if (typeof (e.session as Partial<HerdrSession>).wake === "function") e.session.wake();
+        for (const e of entries) {
+          if (typeof (e.session as Partial<HerdrSession>).wake === "function") e.session.wake();
+          // what may have arrived before the phone slept is looked for now
+          if (e.profile.id !== DEMO_PROFILE.id) resumeOutbox(e.profile.id, e.session);
+        }
         return;
       }
       for (const [entry, timer] of timers) {

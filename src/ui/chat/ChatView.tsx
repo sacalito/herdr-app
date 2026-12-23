@@ -133,13 +133,24 @@ type Row = { key: string; kind: "msg"; message: ChatMessage; divider: string | n
 const dividerOf = (time: number) => new Date(time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 const searchable = (m: ChatMessage) => m.blocks.map((b) => (b.kind === "text" ? b.text : b.kind === "tool" ? `${b.name} ${b.summary}` : "")).join("\n").toLowerCase();
 
+/** A message on its way, with what can be done about it. */
+function OutRow({ out, now }: { out: Out; now: number }) {
+  const { session, address, key } = useChat()!;
+  const online = useSyncExternalStore(
+    useCallback((fn: () => void) => session.subscribe(fn), [session]),
+    () => session.state.kind === "connected",
+    () => false,
+  );
+  const sendNow = () => session.sendQueued(address).catch((e) => toast(`Send now: ${e instanceof Error ? e.message : String(e)}`));
+  return <OutBubble out={out} now={now} online={online} onRetry={() => void retryOut(session, key, out.id)} onDrop={() => dropOut(key, out.id)} onPush={sendNow} />;
+}
+
 const RowView = memo(function RowView({ row, now }: { row: Row; now: number }) {
   const s = useStyles();
-  const chat = useChat();
   if (row.kind === "out")
     return (
       <View style={[s.item, s.gapLive]}>
-        <OutBubble out={row.out} now={now} onRetry={() => chat && void retryOut(chat.session, chat.key, row.out.id)} onDrop={() => chat && dropOut(chat.key, row.out.id)} onPush={() => chat && chat.session.keys(chat.address, ["ctrl+b"]).catch((e) => toast(`Send now: ${e instanceof Error ? e.message : String(e)}`))} />
+        <OutRow out={row.out} now={now} />
       </View>
     );
   return (

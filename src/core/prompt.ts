@@ -280,6 +280,29 @@ export function parsePartial(screen: string): string | null {
   return text || null;
 }
 
+/**
+ * The messages waiting in Claude Code's queue, as its screen shows them (rows joined with a space; "" = one is
+ * queued, its text cannot be read):
+ *
+ *   ❯ the message, its next rows
+ *     indented
+ *     ⎿  Queued · ctrl+enter to send now
+ */
+export function parseQueued(screen: string): string[] {
+  const lines = screen.split("\n").map((l) => l.replace(/\u00a0/g, " "));
+  const mark = /^\s*⎿\s+Queued\b/;
+  return lines.flatMap((l, i) => {
+    if (!mark.test(l)) return [];
+    const rows: string[] = [];
+    for (let j = i - 1; j >= 0 && !mark.test(lines[j]!) && !/^\s*─{3,}/.test(lines[j]!); j--) {
+      const start = /^\s*❯(?:\s+(.*))?$/.exec(lines[j]!);
+      rows.unshift((start ? (start[1] ?? "") : lines[j]!).trim());
+      if (start) return [rows.join(" ").trim()];
+    }
+    return [""];
+  });
+}
+
 /** Whitespace-free form, to tell whether a screen preview is already in the transcript. */
 export const squash = (s: string) => s.replace(/\s+/g, "");
 

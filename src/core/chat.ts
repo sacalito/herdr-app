@@ -29,7 +29,7 @@
 // Watched = a view that is on screen said so (watch(true): the chat shown, the app in the foreground);
 // a view that only subscribes (a Home row, a notification's answer) reads at the unwatched pace.
 import type { ChatActivity, ChatFeed, ChatMessage, ChatMeta, ChatPrompt, TodoItem } from "./contract";
-import type { HcClient } from "./hc";
+import { SUBMIT, unsent, type HcClient } from "./hc";
 import { base64Decode, b64text, concat, utf8Decode } from "./bytes";
 import { Transcript, parseLines, type TranscriptState } from "./transcript";
 import { enrichPrompt, keysOnScreen, parseActivity, parseContinue, parseLogin, parsePartial, parsePrompt, parseResumePicker, parseSelectMenu, parseSetup, squash } from "./prompt";
@@ -293,6 +293,8 @@ export class AgentChat implements ChatFeed {
   partial: string | null = null;
   /** why the transcript can't be read right now (it keeps retrying); null = fine */
   readError: string | null = null;
+  /** `messages` has all that was in the transcript at this time (ms): when the last read that worked began */
+  freshAt = 0;
   /** true while older messages are still being read in the background after the first paint */
   backfilling = false;
   /** while watched: what is typed in the agent's input box (live screen), null = unknown */
@@ -572,7 +574,7 @@ export class AgentChat implements ChatFeed {
     if (now !== this.screenSig) {
       this.screenSig = now;
       if (this.watched) this.screenSoon(0);
-    }
+    } else if (t && !this.stream && !this.screenTimer && this.followsInput(t)) this.screenSoon(0); // a new link: followed again
     // hc that does not send RESIZE itself: the size the world sees
     if (this.stream && !this.stream.notifies && t?.cols && t.rows) this.stream.resize(t.cols, t.rows);
     if (this.busy) return;
@@ -605,7 +607,7 @@ export class AgentChat implements ChatFeed {
     if (!hc?.alive) throw new Error("not connected");
     const seen = this.prompt;
     const t = this.deps.terminal(this.address);
-    const screen = (await hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 })).text ?? "";
+    const screen = (await unsent(hc.call<{ text: string }>("terminal.read", { terminal: this.address, lines: 0 }))).text ?? "";
     const now0 = screenPrompt(screen, statusOf(t ?? ({} as HcTerminal)) === "blocked", t?.status?.msg, false);
     const now = now0 ? enrichPrompt(now0, this.transcript?.pendingTool() ?? null) : null;
     let keys: string[] | null = null;
@@ -614,10 +616,10 @@ export class AgentChat implements ChatFeed {
       keys = keysOnScreen(seen, index, now);
       if (!keys) throw new Error("the question changed: look again");
     } else if (text !== undefined && now) keys = now.tellInsteadKeys ?? null;
-    if (keys?.length) await hc.call("terminal.keys", { terminal: this.address, keys }, { timeoutMs: 30_000 });
+    if (keys?.length) await unsent(hc.call("terminal.keys", { terminal: this.address, keys }, { timeoutMs: 30_000 }));
     if (text !== undefined && text.trim()) {
       if (keys?.length) await new Promise((r) => setTimeout(r, 400));
-      await hc.call("terminal.send", { terminal: this.address, text }, { timeoutMs: 120_000 });
+      await hc.call("terminal.send", { terminal: this.address, text }, SUBMIT);
     }
     this.prompt = null;
     this.emit();
@@ -737,6 +739,7 @@ export class AgentChat implements ChatFeed {
         });
         this.readSig = sig;
         this.readAt = Date.now();
+        this.freshAt = began;
         done = true;
         this.failures = 0;
         this.setReadError(null);
@@ -1136,8 +1139,8 @@ export class AgentChat implements ChatFeed {
         opened.onEnd((why) => {
           if (this.stream !== opened) return;
           this.stream = null;
-          // it ended on its own (terminal gone, link lost): screen reads, another try later
-          if (why !== "closed") this.streamRetryAt = Date.now() + STREAM_RETRY_MS;
+          // it ended on its own (terminal gone): screen reads, another try later; with its link: at once on the next one
+          if (why !== "closed" && hc.alive) this.streamRetryAt = Date.now() + STREAM_RETRY_MS;
           this.screenSoon(0);
         });
         if (opened.text) this.onStreamScreen(opened.text);

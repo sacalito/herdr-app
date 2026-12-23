@@ -63,6 +63,9 @@ class MockFeed implements ChatFeed {
   todos: TodoItem[] | null = null;
   partial: string | null = null;
   readError: string | null = null;
+  get freshAt() {
+    return this.loading ? 0 : Date.now();
+  }
   /** the session answers a choice (it knows the agent) */
   onChoose: (index: number | null, text?: string) => Promise<void> = async () => {};
   choose(index: number | null, text?: string) {
@@ -841,6 +844,15 @@ export class MockSession implements HerdrSession {
         this.streams.set(address, stop);
       });
     });
+  }
+
+  async look(address: string) {
+    const agent = this.panes.get(address)?.program.key === "claude";
+    return agent ? { text: "", box: "" } : { text: "" };
+  }
+
+  async sendQueued(): Promise<void> {
+    await wait(60);
   }
 
   async keys(address: string, keys: string[]): Promise<void> {

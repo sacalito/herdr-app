@@ -180,6 +180,8 @@ export interface ChatFeed {
   watch(on: boolean): void;
   /** why the transcript can't be read right now (machine offline, reconnecting); it keeps retrying. null = fine */
   readonly readError?: string | null;
+  /** `messages` has all that was in the transcript at this time (ms; 0 = not read yet): only then "not there" means it */
+  readonly freshAt: number;
   /** pick prompt option `index` (re-reads the screen first so the keys are right). With `text`: picks the
    *  "tell it what to do instead" option, then sends the text */
   choose(index: number | null, text?: string): Promise<void>;
@@ -259,12 +261,21 @@ export interface HerdrSession {
   do(cmd: LayoutCommand): Promise<void>;
 
   chat(address: string): ChatFeed;
-  /** paste + Enter (terminal.send) */
-  /** true = a stopped message (Claude Code put it back into the box) went in front of this one (Session.send) */
+  /** paste + Enter (terminal.send), once the link answers and the agent's box is seen empty.
+   *  true = a stopped message (Claude Code put it back into the box) went in front of this one.
+   *  Rejects with `kind` "unsent" (the link) or "box" (the agent's box) when nothing was typed; "timeout" / "closed" =
+   *  it may have arrived (`joined` on the error: as above) */
   send(address: string, text: string): Promise<boolean | void>;
-  /** keys typed into the terminal's input box (input.ts inputEdit pieces), through a short attach at the
-   *  terminal's own size (it never resizes it); no Enter. Missing = no chat <-> terminal sync */
-  typeInto?(address: string, writes: string[]): Promise<void>;
+  /** the agent's screen and its input box ("" = empty, null = not on screen, missing = not Claude Code), read now */
+  look(address: string): Promise<{ text: string; box?: string | null }>;
+  /** Claude Code's ctrl+enter: it reads its queued messages now. It would submit what is in its box with them, so the box
+   *  is emptied first; rejects without pressing when it is not seen empty */
+  sendQueued(address: string): Promise<void>;
+  /** makes the agent's input box hold `text`, no Enter (`was` = the exact text put there last). Resolves only once its
+   *  screen shows it; rejects = what the box holds is not known. Missing = no chat <-> terminal sync */
+  typeInto?(address: string, text: string, was: string): Promise<void>;
+  /** how often the app itself emptied this box (send, sendQueued): a box emptied since is not the person's doing */
+  boxTaken?(address: string): number;
   /** named keys (terminal.keys): "enter", "esc", "up", "ctrl+c", "1" */
   keys(address: string, keys: string[]): Promise<void>;
   interrupt(address: string): Promise<void>;

@@ -241,7 +241,7 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
   };
 
   const deliver = (body: string, words?: string) => {
-    void sendMessage(session, feed, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
+    void sendMessage(session, chatKey, body, { busy: working, viaPrompt: promptOpen, words });
     onSent?.();
   };
 
@@ -292,7 +292,7 @@ export function Composer({ active, session, feed, address, chatKey, working, pro
     } catch (e) {
       toast(`Stop: ${e instanceof Error ? e.message : String(e)}`);
     }
-    void sendMessage(session, feed, chatKey, body, { busy: false, words });
+    void sendMessage(session, chatKey, body, { busy: false, words });
   };
 
   // -- suggestions: "/" = the agent's commands and skills; "@" = files in its folder

@@ -164,10 +164,14 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   (conversation copies, `src/ui/chat-copies.ts`), `Documents/outbox/<profile>.json` (unsent messages),
   `cache/files/<profile>/` (downloads, written piece by piece). Deleting a host deletes all of its.
 - Per-agent UI state is keyed `chatKey(profile, address)` (`src/ui/chat/key.ts`): two hosts can have the same `t4`.
-- **Outbox** (`src/ui/chat/store.ts`, rules in `outbox-logic.ts`): waiting (offline, sent on reconnect if < 10 min,
-  older = "Send now"), unsure (killed / timed out mid-send), failed. Retry re-reads the transcript first: there is no
-  message id in `terminal.send`, that check is the only dedupe. Queued / sent ones that never show up (a `/clear`
-  moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it); a `/clear` in the
+- **Outbox** (`src/ui/chat/store.ts`, rules in `outbox-logic.ts`, 2026-12-22): one entry at a time per agent, in the
+  order written. waiting (nothing typed: offline, or the agent's box is taken; goes by itself if < 10 min, older =
+  "Send now"), unsure (killed / link lost mid-send), failed. There is no message id in `terminal.send`: the transcript
+  and Claude Code's queue on screen are the only dedupe. Unsure settles by itself (`verdict`): in the transcript = done,
+  queued on screen = queued, on neither 90 s after its link was gone (`RESEND_AFTER_MS`; hc types what it got up to
+  ~63 s later) = sent again. The screen is looked at before the transcript (a queued message moves that way). Slash
+  commands, > 10 min, another conversation or any unknown message since = "Send again" asks; such an entry holds
+  nobody. Queued / sent ones that never show up (a `/clear` moved the agent to a new transcript) go after 1 h, or by hand with Delete (every state has it); a `/clear` in the
   transcript drops the delivered ones sent before it at once (2026-12-17).
 - **Claude Code rewrites what it gets** (seen 2026-12-01), so matching reads past it: pastes are wrapped in
   `<pasted_content id="x">…</pasted_content id="x">` (stripped in `classifyUserText`, `src/core/transcript.ts`),
@@ -175,10 +179,17 @@ scheme, file names). Never "Herdr" or its logo in the app name or icon: they bel
   words = `words: ""`, matched by a message that is only images). A new wrapper =
   bubbles stuck on Sent / Queued: look at the raw transcript line first.
 - **The agent's box before a send (2026-12-18)**: Stop (Esc) puts the stopped message back into Claude Code's box,
-  `[Image #N]` included, and input-sync mirrors drafts into it with a 400 ms delay. `session.send` therefore waits for
-  pending `typeInto` writes (one queue per address), clears whatever the box shows (`inputBoxHeld`, images and folded
-  pastes included) and waits until it reads empty; otherwise hc types after the leftover (seen: "hello/clear",
-  doubled messages stuck on Queued). Attachments: upload waits for the link; a failed chip blocks Send, a tap retries.
+  `[Image #N]` included, and input-sync mirrors drafts into it. `session.send` therefore takes its turn after pending
+  `typeInto` writes (one queue per address), clears whatever the box shows (`inputBoxHeld`, images and folded pastes
+  included) and waits until it reads empty; otherwise hc types after the leftover (seen: "hello/clear", doubled
+  messages stuck on Queued). 2026-12-22: the box is always read on a fresh watch-only attach over the current link
+  (`src/core/box.ts`), never from the chat's live screen (it lags: a draft was retyped over itself), after a ping when
+  the link was quiet for 2 s. Not seen empty = nothing typed, the entry waits. Attachments: upload waits for the link;
+  a failed chip blocks Send, a tap retries.
+- **Input sync** (`src/ui/chat/input-sync.ts`, 2026-12-22): one write at a time, done only when the box shows it; the box
+  replaces the draft only when it held all of that draft (`fromBox`). Nothing is mirrored while not connected or while
+  an unsure message may still land. **Send now** = ctrl+enter (`session.sendQueued`; ctrl+b leaves it queued); it submits
+  the box too, so the box is emptied first and the draft goes back after (`boxTaken`).
 - **Pasting images (iOS, 2026-12-17)**: the "Paste" pill = Apple's `ClipboardPasteButton` (UIPasteControl: no "Allow
   Paste" question); the text box's long-press Paste with only an image on the clipboard = `modules/sacherd-paste`
   (hooks `canPerformAction`/`paste:` of `RCTUITextView`/`RCTUITextField`, event `onPasteImage`, the focused Composer

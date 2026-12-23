@@ -109,7 +109,7 @@ function useActions(m: ChatMessage) {
                   setDraft(chat.key, `${now ? `${now.trimEnd()}\n\n` : ""}${quoted}\n\n`);
                 },
               },
-              ...(m.role === "user" ? [{ label: "Send this prompt again", icon: RotateCcw, onPress: () => void sendMessage(chat.session, chat.feed, chat.key, body) }] : []),
+              ...(m.role === "user" ? [{ label: "Send this prompt again", icon: RotateCcw, onPress: () => void sendMessage(chat.session, chat.key, body) }] : []),
             ]
           : []),
       ],
@@ -118,8 +118,7 @@ function useActions(m: ChatMessage) {
 }
 
 /** What a message on its way says under it, and what can be done with it. */
-function outStatus(out: Out, now: number): { label: string; busy?: boolean; alert?: "bad" | "warn"; action?: string; canDrop?: boolean; canPush?: boolean } {
-  if (out.checking) return { label: "Checking the chat…", busy: true };
+function outStatus(out: Out, now: number, online: boolean): { label: string; busy?: boolean; alert?: "bad" | "warn"; action?: string; canDrop?: boolean; canPush?: boolean } {
   switch (out.state) {
     case "sending":
       return { label: now - (out.sentAt ?? out.time) > 5000 ? "Still sending…" : "Sending…", busy: true };
@@ -129,8 +128,10 @@ function outStatus(out: Out, now: number): { label: string; busy?: boolean; aler
       return { label: "Sent", canDrop: true };
     case "waiting":
       // never sent by itself after 10 minutes: the agent may have moved on
-      return stale(out, now) ? { label: "Not sent yet", alert: "warn", action: "Send now", canDrop: true } : { label: "Waiting for the connection", canDrop: true };
+      return stale(out, now) ? { label: "Not sent yet", alert: "warn", action: "Send now", canDrop: true } : { label: !online ? "Waiting for the connection" : out.error ? `Waiting: ${out.error}` : "Waiting to be sent", canDrop: true };
     case "unsure":
+      // it settles by itself (outbox-logic.ts verdict); the person is only asked when it cannot
+      if (!out.ask) return online ? { label: "Checking if it arrived…", busy: true, canDrop: true } : { label: "Waiting for the connection", canDrop: true };
       return { label: out.error ? `May not have arrived. ${out.error}` : "May not have arrived", alert: "warn", action: "Send again", canDrop: true };
     case "failed":
       return { label: `Not sent${out.error ? `: ${out.error}` : ""}`, alert: "bad", action: "Retry", canDrop: true };
@@ -138,10 +139,10 @@ function outStatus(out: Out, now: number): { label: string; busy?: boolean; aler
 }
 
 /** A message that was just sent and is not in the transcript yet, with where it is. */
-export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop, onPush }: { out: Out; now: number; onRetry: () => void; onDrop: () => void; /** queued: ctrl+b, like the terminal */ onPush?: () => void }) {
+export const OutBubble = memo(function OutBubble({ out, now, online, onRetry, onDrop, onPush }: { out: Out; now: number; /** the host is connected */ online: boolean; onRetry: () => void; onDrop: () => void; /** queued: ctrl+enter, like the terminal */ onPush?: () => void }) {
   const s = useStyles();
   const t = useTheme();
-  const st = outStatus(out, now);
+  const st = outStatus(out, now, online);
   const color = st.alert === "bad" ? t.colors.blocked : st.alert === "warn" ? t.colors.working : undefined;
   return (
     <View style={s.user}>
@@ -156,13 +157,13 @@ export const OutBubble = memo(function OutBubble({ out, now, onRetry, onDrop, on
             <Text style={[s.outAction, { color: t.colors.accent }]}>{st.action}</Text>
           </Tap>
         )}
-        {/* Claude Code's ctrl+b: the running command goes to the background, so the queued message is read now */}
+        {/* Claude Code's ctrl+enter: the queued message is read now (ctrl+b left it queued, 2026-12-22) */}
         {st.canPush && !!onPush && (
-          <Tap onPress={onPush} hitSlop={10} accessibilityLabel="Send it now: ctrl+b, the running command goes on in the background">
+          <Tap onPress={onPush} hitSlop={10} accessibilityLabel="Send it now: ctrl+enter, the agent reads it without waiting for the turn to end">
             <Text style={[s.outAction, { color: t.colors.accent }]}>Send now</Text>
           </Tap>
         )}
-        {st.canDrop && !st.busy && (
+        {st.canDrop && (
           <Tap onPress={onDrop} hitSlop={10} accessibilityLabel="Delete this message">
             <Text style={s.outAction}>Delete</Text>
           </Tap>
